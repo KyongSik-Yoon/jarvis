@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 자비스의 고리 문양: HUD 코어를 줄인 것(분절 고리, 눈금, 안쪽 밝은 고리, 육각형, 가운데 빛). 자체 디자인. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path
+        android:pathData="M58.04,25.28 A29,29 0 0 1 81.58,45.04 M82.72,58.04 A29,29 0 0 1 62.96,81.58 M49.96,82.72 A29,29 0 0 1 26.42,62.96 M25.28,49.96 A29,29 0 0 1 45.04,26.42"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeAlpha="1.0"
+        android:strokeWidth="2.6"
+        android:strokeLineCap="round"
+        android:fillColor="#00000000" />
+    <path
+        android:pathData="M60.08,31.30 L60.60,29.37 M65.75,33.65 L66.75,31.92 M70.62,37.38 L72.03,35.97 M74.35,42.25 L76.08,41.25 M76.70,47.92 L78.63,47.40 M76.70,60.08 L78.63,60.60 M74.35,65.75 L76.08,66.75 M70.62,70.62 L72.03,72.03 M65.75,74.35 L66.75,76.08 M60.08,76.70 L60.60,78.63 M47.92,76.70 L47.40,78.63 M42.25,74.35 L41.25,76.08 M37.38,70.62 L35.97,72.03 M33.65,65.75 L31.92,66.75 M31.30,60.08 L29.37,60.60 M31.30,47.92 L29.37,47.40 M33.65,42.25 L31.92,41.25 M37.38,37.38 L35.97,35.97 M42.25,33.65 L41.25,31.92 M47.92,31.30 L47.40,29.37"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeAlpha="0.7"
+        android:strokeWidth="0.9"
+        android:strokeLineCap="round"
+        android:fillColor="#00000000" />
+    <path
+        android:pathData="M33.5,54.0 a20.5,20.5 0 1 1 41.0,0 a20.5,20.5 0 1 1 -41.0,0"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeAlpha="0.55"
+        android:strokeWidth="1.0"
+        android:strokeLineCap="round"
+        android:fillColor="#00000000" />
+    <path
+        android:pathData="M39.5,54.0 a14.5,14.5 0 1 1 29.0,0 a14.5,14.5 0 1 1 -29.0,0"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeAlpha="1.0"
+        android:strokeWidth="2.6"
+        android:strokeLineCap="round"
+        android:fillColor="#00000000" />
+    <path
+        android:pathData="M54.00,46.80 L60.24,50.40 L60.24,57.60 L54.00,61.20 L47.76,57.60 L47.76,50.40 Z"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeAlpha="1.0"
+        android:strokeWidth="1.6"
+        android:strokeLineCap="round"
+        android:fillColor="#00000000" />
+    <path
+        android:pathData="M51.4,54.0 a2.6,2.6 0 1 1 5.2,0 a2.6,2.6 0 1 1 -5.2,0"
+        android:fillColor="#FFFFFFFF" />
+</vector>

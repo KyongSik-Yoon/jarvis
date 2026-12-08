@@ -1,0 +1,545 @@
+package com.ksyoon.jarvis
+
+import android.Manifest
+import android.app.Activity
+import android.app.AlertDialog
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.os.Bundle
+import android.os.SystemClock
+import android.text.InputType
+import android.view.Gravity
+import android.view.ViewGroup.LayoutParams.MATCH_PARENT
+import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
+import android.view.WindowInsets
+import android.widget.EditText
+import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.SeekBar
+import android.widget.Switch
+import android.widget.TextView
+import kotlin.concurrent.thread
+import kotlin.math.roundToInt
+
+/**
+ * 설정: 준비 상태, Agent World 연결, 목소리, 듣기(이어 듣기·되읽기), 보고 모드. 시험 도구와 로그는 맨 아래의 진단으로 간다.
+ * HUD 의 SETUP 에서 연다. `askLink` 를 실어 열면 바로 연결 주소를 묻는다(HUD 의 준비 상태 줄에서).
+ */
+class SettingsActivity : Activity() {
+    private lateinit var readiness: LinearLayout
+    private lateinit var linkDot: TextView
+    private lateinit var linkStatus: TextView
+    private lateinit var voiceStatus: TextView
+    private lateinit var wakeWord: Switch
+    private lateinit var wakeBluetooth: Switch
+    private val modeButtons = LinkedHashMap<WakeWordMode, TextView>()
+    private lateinit var wakeThresholdLabel: TextView
+    private lateinit var wakeThresholdBar: SeekBar
+    private lateinit var wakeMeterRow: LinearLayout
+    private lateinit var wakeMeterLabel: TextView
+    private lateinit var wakeMeterFill: android.view.View
+    private lateinit var followUp: Switch
+    private lateinit var voiceAck: Switch
+    private lateinit var readBack: Switch
+    private lateinit var watch: Switch
+    private var rendering = false
+    private var peakScore = 0f
+    private val dp by lazy { resources.displayMetrics.density }
+    private val scoreListener: (Float) -> Unit = { score -> updateScoreMeter(score) }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        HudTheme.edgeToEdge(window)
+
+        val column = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(px(18), px(6), px(18), px(28))
+        }
+        column.addView(HudTheme.header(this, "SETUP", "설정"))
+
+        // 준비 상태
+        column.addView(HudTheme.sectionHeader(this, "READINESS", "준비 상태"))
+        readiness = HudTheme.card(this, padDp = 12)
+        column.addView(readiness)
+
+        // Agent World 연결
+        column.addView(HudTheme.sectionHeader(this, "LINK", "Agent World 연결"))
+        val linkCard = HudTheme.card(this)
+        val linkRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        linkDot = TextView(this).apply {
+            text = "●"
+            textSize = 11f
+            setPadding(0, 0, px(8), 0)
+        }
+        linkStatus = TextView(this).apply {
+            textSize = 13.5f
+            setTextColor(HudColors.ICE)
+            typeface = Typeface.MONOSPACE
+        }
+        linkRow.addView(linkDot)
+        linkRow.addView(linkStatus, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+        linkCard.addView(linkRow)
+        linkCard.addView(HudTheme.buttonRow(
+            this,
+            HudTheme.button(this, "주소 넣기", primary = true) { askLink() },
+            HudTheme.button(this, "연결 시험") { testLink() },
+            topMarginDp = 12,
+        ))
+        column.addView(linkCard)
+
+        // 목소리
+        column.addView(HudTheme.sectionHeader(this, "VOICE", "목소리"))
+        val voiceCard = HudTheme.card(this)
+        voiceStatus = note(color = HudColors.ICE, size = 13.5f).also(voiceCard::addView)
+        // 창 안에서 Gemini 키를 넣거나 끄면 이 화면은 멈추지 않으므로 onResume 이 오지 않는다: 닫힐 때 다시 그린다.
+        voiceCard.addView(
+            HudTheme.button(this, "목소리와 신호음", primary = true) { VoicePicker(this) { render() }.show() },
+            LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = px(10) },
+        )
+        column.addView(voiceCard)
+
+        // 듣기
+        column.addView(HudTheme.sectionHeader(this, "LISTENING", "듣기"))
+        val listenCard = HudTheme.card(this)
+        wakeWord = switch("호출어로 깨우기 (헤이 자비스)") { on ->
+            if (on) {
+                if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                    Readiness.fix(this, Need.MIC) {}
+                    render()
+                    return@switch
+                }
+                WakeWord.setEnabled(this, true)
+                WakeWordService.start(this)
+            } else {
+                WakeWord.setEnabled(this, false)
+                WakeWordService.stop(this)
+            }
+            render()
+        }.also(listenCard::addView)
+        listenCard.addView(note().apply {
+            text = "앱 밖에서도 “헤이 자비스”라고 부르면 자동으로 깨어납니다(온디바이스 openWakeWord). " +
+                "켜 둔 동안 알림창에 표시되며 거기서 바로 끌 수 있습니다."
+        })
+        // 대기 조건 3단 선택(화면·충전 / 충전 중만 / 항상)
+        listenCard.addView(note(color = HudColors.ICE, size = 12f).apply {
+            text = "대기 조건"
+            setPadding(0, px(10), 0, px(6))
+        })
+        val modeRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        WakeWordMode.entries.forEachIndexed { idx, m ->
+            val tab = TextView(this).apply {
+                text = m.label
+                textSize = 12f
+                typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+                gravity = Gravity.CENTER
+                setPadding(px(6), px(8), px(6), px(8))
+                isClickable = true
+                setOnClickListener {
+                    WakeWord.setMode(this@SettingsActivity, m)
+                    Diagnostics.log(this@SettingsActivity, "· 호출어 대기 조건: ${m.label}")
+                    render()
+                }
+            }
+            modeButtons[m] = tab
+            modeRow.addView(tab, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply {
+                if (idx > 0) leftMargin = px(6)
+            })
+        }
+        listenCard.addView(modeRow)
+
+        // 블루투스 이어폰 호출어 대기(옵션, 기본 끔)
+        wakeBluetooth = switch("이어폰 마이크로 호출어 대기") { on ->
+            WakeWord.setBluetoothMic(this, on)
+            Diagnostics.log(this, "· 이어폰 호출어 대기: ${if (on) "켬" else "끔"}")
+            render()
+        }.also { sw ->
+            listenCard.addView(sw, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = px(12) })
+        }
+        listenCard.addView(note().apply {
+            text = "블루투스 이어폰이 연결되고 음악·영상이 꺼져 있을 때만 이어폰 마이크로 “헤이 자비스”를 기다립니다. " +
+                "음악을 틀면 즉시 일반 음질로 돌려주며, 통화 프로파일 특성상 이어폰 배터리가 더 닳을 수 있습니다."
+        })
+
+        // 민감도 슬라이더 (0.25 ~ 0.80, 낮을수록 예민)
+        val steps = ((WakeWordDetector.MAX_THRESHOLD - WakeWordDetector.MIN_THRESHOLD) / WakeWordDetector.THRESHOLD_STEP).roundToInt()
+        wakeThresholdLabel = TextView(this).apply {
+            textSize = 12f
+            typeface = Typeface.MONOSPACE
+            setTextColor(HudColors.ICE)
+            setPadding(0, px(12), 0, px(2))
+        }
+        wakeThresholdBar = SeekBar(this).apply {
+            max = steps
+            HudTheme.styleSeekBar(this)
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(s: SeekBar, p: Int, fromUser: Boolean) {
+                    val v = thresholdAt(p)
+                    wakeThresholdLabel.text = thresholdText(v)
+                    if (fromUser && !rendering) WakeWord.setThreshold(this@SettingsActivity, v)
+                }
+                override fun onStartTrackingTouch(s: SeekBar) {}
+                override fun onStopTrackingTouch(s: SeekBar) {
+                    val v = thresholdAt(s.progress)
+                    Diagnostics.log(this@SettingsActivity, "· 호출어 임계값: ${"%.2f".format(v)}")
+                }
+            })
+        }
+        listenCard.addView(wakeThresholdLabel)
+        listenCard.addView(wakeThresholdBar)
+
+        // 실시간 점수 확인 막대(호출어 대기 켜졌을 때만 보임)
+        wakeMeterLabel = TextView(this).apply {
+            textSize = 11.5f
+            typeface = Typeface.MONOSPACE
+            setTextColor(HudColors.DIM)
+            setPadding(0, px(6), 0, px(4))
+        }
+        wakeMeterFill = android.view.View(this).apply {
+            background = GradientDrawable().apply {
+                setColor(HudColors.CYAN)
+                cornerRadius = 3 * dp
+            }
+        }
+        val meterTrack = FrameLayout(this).apply {
+            background = GradientDrawable().apply {
+                setColor(HudTheme.SWITCH_OFF_TRACK)
+                cornerRadius = 3 * dp
+            }
+            addView(wakeMeterFill, FrameLayout.LayoutParams(0, MATCH_PARENT))
+        }
+        wakeMeterRow = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(wakeMeterLabel)
+            addView(meterTrack, LinearLayout.LayoutParams(MATCH_PARENT, px(6)))
+        }
+        listenCard.addView(wakeMeterRow)
+        listenCard.addView(HudTheme.divider(this))
+        followUp = switch("답이 끝나면 이어서 듣기") { on ->
+            Conversation.setFollowUp(this, on)
+            Diagnostics.log(this, "· 이어 듣기: ${if (on) "켬" else "끔"}")
+        }.also(listenCard::addView)
+        listenCard.addView(note().apply {
+            text = "카드·HUD 화면이 떠 있거나 블루투스 오디오·이어폰으로 부른 대화에서 답이 끝난 뒤 5초 동안 자동으로 이어서 듣습니다(직접 호출은 8초 대기). 아무 말도 없으면 조용히 대기로 돌아갑니다."
+        })
+        listenCard.addView(HudTheme.divider(this))
+        voiceAck = switch("불렀을 때 말로 응답 (네, 보스.)") { on ->
+            Conversation.setVoiceAck(this, on)
+            Diagnostics.log(this, "· 호출 음성 응답: ${if (on) "켬" else "끔"}")
+        }.also(listenCard::addView)
+        listenCard.addView(note().apply {
+            text = "켜면 직접 불렀을 때 뽕 소리 대신 “${Conversation.VOICE_ACK_TEXT}”라고 짧게 답한 뒤 듣습니다(한 번 저장되면 지연·할당량 소모 없음). 끄면 짧은 신호음으로 알립니다."
+        })
+        listenCard.addView(HudTheme.divider(this))
+        readBack = switch("보내기 전에 들은 말을 읽어 주기") { on ->
+            Conversation.setReadBack(this, on)
+            Diagnostics.log(this, "· 되읽기: ${if (on) "켬" else "끔"}")
+        }.also(listenCard::addView)
+        listenCard.addView(note().apply {
+            text = "끄면 들은 말은 화면에만 보이고 2초 뒤에 보냅니다. 켜면 기기 목소리로 읽어 드린 뒤 2초 뒤에 보냅니다. " +
+                "보내기 전에 취소 버튼을 누르거나 측면 버튼·코어를 다시 누르면 전송을 취소합니다."
+        })
+        column.addView(listenCard)
+
+        // 보고 모드
+        column.addView(HudTheme.sectionHeader(this, "WATCH", "보고 모드"))
+        val watchCard = HudTheme.card(this)
+        watch = switch("세션이 끝나면 소리로 알리기") { on ->
+            if (!on) Watch.stop(this)
+            else if (!Watch.start(this)) Diagnostics.log(this, "· 보고 모드: 연결이 설정되지 않음")
+            render()
+        }.also(watchCard::addView)
+        watchCard.addView(note().apply { text = "PC 의 세션이 일을 마치거나 확인을 기다리면 알려 드립니다. 알림창에서도 끌 수 있습니다." })
+        column.addView(watchCard)
+
+        // 진단
+        column.addView(HudTheme.sectionHeader(this, "DIAGNOSTICS", "진단"))
+        val diagCard = HudTheme.card(this)
+        diagCard.addView(note().apply { text = "실시간 로그, 부를 속삭 선택, 마이크 점검과 시험 도구를 엽니다." })
+        diagCard.addView(
+            HudTheme.button(this, "진단과 시험 도구") { startActivity(Intent(this, DiagnosticsActivity::class.java)) },
+            LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = px(10) },
+        )
+        column.addView(diagCard)
+
+        column.addView(TextView(this).apply {
+            val ver = runCatching { packageManager.getPackageInfo(packageName, 0).versionName }.getOrNull() ?: "?"
+            text = "JARVIS  v$ver"
+            textSize = 11f
+            typeface = Typeface.MONOSPACE
+            letterSpacing = 0.2f
+            gravity = Gravity.CENTER
+            setTextColor(HudColors.alpha(HudColors.DIM, 0.7f))
+            setPadding(0, px(22), 0, px(4))
+        })
+
+        val scroll = ScrollView(this).apply {
+            addView(column)
+            clipToPadding = false
+            isVerticalScrollBarEnabled = false
+        }
+        val root = FrameLayout(this).apply {
+            background = HudBackdrop(dp)
+            addView(scroll, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+            setOnApplyWindowInsetsListener { _, insets ->
+                val bars = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
+                scroll.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+                insets
+            }
+        }
+        setContentView(root)
+        if (savedInstanceState == null && intent.getBooleanExtra(ASK_LINK, false)) askLink()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        Diagnostics.appVisible = true
+        WakeWordService.resumeIfEnabled(this)
+        peakScore = 0f
+        WakeWord.watchScore(scoreListener)
+        render()
+    }
+
+    override fun onPause() {
+        WakeWord.unwatchScore(scoreListener)
+        Diagnostics.appVisible = false
+        super.onPause()
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        render()
+    }
+
+    private fun render() {
+        rendering = true
+        readiness.removeAllViews()
+        val facts = Readiness.facts(this)
+        val missing = Readiness.missing(facts)
+        if (missing.isEmpty()) {
+            readiness.addView(TextView(this).apply {
+                text = "✓  모두 준비됐습니다"
+                textSize = 14f
+                typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+                setTextColor(HudColors.CYAN)
+                setPadding(px(4), px(4), px(4), px(4))
+            })
+        } else {
+            missing.forEachIndexed { idx, need ->
+                val row = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    setPadding(px(10), px(10), px(10), px(10))
+                    background = if (need != Need.SOKSAK_APP) {
+                        HudTheme.rippleRounded(dp, HudColors.alpha(HudColors.AMBER, 0.09f), HudColors.alpha(HudColors.AMBER, 0.35f), 10f)
+                    } else {
+                        GradientDrawable().apply {
+                            setColor(HudColors.alpha(HudColors.AMBER, 0.08f))
+                            cornerRadius = 10 * dp
+                            setStroke(px(1), HudColors.alpha(HudColors.AMBER, 0.3f))
+                        }
+                    }
+                    if (need != Need.SOKSAK_APP) {
+                        isClickable = true
+                        setOnClickListener { Readiness.fix(this@SettingsActivity, need) { askLink() } }
+                    }
+                }
+                row.addView(TextView(this).apply {
+                    text = "▲  ${need.say}"
+                    textSize = 13f
+                    setTextColor(HudColors.AMBER)
+                    setLineSpacing(0f, 1.2f)
+                }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+                if (need != Need.SOKSAK_APP) {
+                    row.addView(TextView(this).apply {
+                        text = "›"
+                        textSize = 18f
+                        setTextColor(HudColors.alpha(HudColors.AMBER, 0.85f))
+                        setPadding(px(8), 0, px(2), 0)
+                    })
+                }
+                readiness.addView(row, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply {
+                    if (idx > 0) topMargin = px(8)
+                })
+            }
+        }
+        val link = AgentWorld.load(this)
+        if (link != null) {
+            linkDot.setTextColor(HudColors.CYAN)
+            linkStatus.text = link.host
+            linkStatus.setTextColor(HudColors.ICE)
+        } else {
+            linkDot.setTextColor(HudColors.AMBER)
+            linkStatus.text = "연결 안 됨 — 들은 말을 보내지 못합니다"
+            linkStatus.setTextColor(HudColors.DIM)
+        }
+        voiceStatus.text = when {
+            GeminiVoice.isOn(this) -> {
+                val count = GeminiVoice.keyCount(this)
+                val tail = GeminiVoice.activeKeyTail(this)
+                val dsp = GeminiVoice.dspMode(this)
+                val dspTag = if (dsp == VoiceDspMode.RAW) "" else " · ${dsp.label}"
+                val keyInfo = if (tail != null) " · 키 ${count}개, …$tail" else ""
+                "Gemini (${GeminiVoice.preset(this).label}$dspTag$keyInfo) — 한도·오프라인 시 기기 목소리"
+            }
+            GeminiVoice.hasKey(this) -> "기기 목소리 (Gemini 꺼짐 · 키 ${GeminiVoice.keyCount(this)}개)"
+            else -> "기기 목소리 (Gemini 키 없음)"
+        }
+        wakeWord.isChecked = WakeWord.isEnabled(this)
+        wakeBluetooth.isChecked = WakeWord.bluetoothMic(this)
+        val curMode = WakeWord.mode(this)
+        modeButtons.forEach { (m, tab) ->
+            val selected = m == curMode
+            tab.setTextColor(if (selected) HudColors.ICE else HudColors.DIM)
+            tab.background = HudTheme.rippleRounded(
+                dp,
+                fill = if (selected) HudColors.alpha(HudColors.CYAN, 0.18f) else HudTheme.TERMINAL_BG,
+                stroke = if (selected) HudColors.alpha(HudColors.CYAN, 0.7f) else HudColors.alpha(HudColors.CYAN, 0.2f),
+                radiusDp = 8f,
+            )
+        }
+        val th = WakeWord.threshold(this)
+        wakeThresholdLabel.text = thresholdText(th)
+        wakeThresholdBar.progress = ((th - WakeWordDetector.MIN_THRESHOLD) / WakeWordDetector.THRESHOLD_STEP).roundToInt().coerceIn(0, wakeThresholdBar.max)
+        wakeMeterRow.visibility = if (WakeWord.isEnabled(this)) android.view.View.VISIBLE else android.view.View.GONE
+        if (WakeWord.isEnabled(this)) updateScoreMeter(WakeWord.lastScore)
+        followUp.isChecked = Conversation.followUp(this)
+        voiceAck.isChecked = Conversation.voiceAck(this)
+        readBack.isChecked = Conversation.readBack(this)
+        watch.isChecked = Watch.isOn(this)
+        watch.isEnabled = facts.linked || Watch.isOn(this)
+        rendering = false
+    }
+
+    /** 열쇠가 붙은 주소를 사용자가 직접 붙여넣는다. 열쇠는 로그에 남기지 않는다. */
+    private fun askLink() {
+        val input = EditText(this).apply {
+            hint = "https://…:4780/#k=…"
+            // 자판이 이 글을 배우거나 추천에 띄우지 않게 한다.
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
+        }
+        HudTheme.styleInput(this, input)
+        val wrap = FrameLayout(this).apply {
+            setPadding(px(20), px(8), px(20), px(4))
+            addView(input, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        }
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("Agent World 주소")
+            .setMessage("열쇠가 붙은 주소를 붙여넣으세요. 이 열쇠는 PC의 모든 세션을 조종합니다.")
+            .setView(wrap)
+            .setPositiveButton("저장") { _, _ ->
+                val link = Link.parse(input.text.toString())
+                if (link == null) {
+                    linkDot.setTextColor(HudColors.AMBER)
+                    linkStatus.text = "주소를 읽지 못했습니다 — https 주소와 #k= 열쇠가 있어야 합니다"
+                } else {
+                    AgentWorld.save(this, link)
+                    Diagnostics.log(this, "· 연결 설정: 저장함")
+                    render()
+                    testLink()
+                }
+            }
+            .setNeutralButton("연결 지우기") { _, _ ->
+                AgentWorld.forget(this)
+                Diagnostics.log(this, "· 연결 설정: 지움")
+                render()
+            }
+            .setNegativeButton("취소", null)
+            .show()
+        HudTheme.styleDialog(this, dialog)
+    }
+
+    /** 스냅샷을 한 번 받아 본다: 테일넷 주소로 닿는지, 자비스 세션이 있는지. 결과는 화면과 로그에. */
+    private fun testLink() {
+        val link = AgentWorld.load(this) ?: run {
+            linkDot.setTextColor(HudColors.AMBER)
+            linkStatus.text = "연결이 설정되지 않았습니다"
+            return
+        }
+        linkDot.setTextColor(HudColors.DIM)
+        linkStatus.text = "시험 중…"
+        val app = applicationContext
+        thread(name = "jarvis-link-test") {
+            val startedAt = SystemClock.elapsedRealtime()
+            val (ok, result) = try {
+                val agents = AgentWorld.snapshot(link).getJSONArray("agents")
+                val jarvis = when (val pick = Turn.pick((0 until agents.length()).map(agents::getJSONObject))) {
+                    is Turn.Pick.Found -> "자비스 세션 ${pick.agent.optString("status")}"
+                    is Turn.Pick.Many -> "자비스 세션이 ${pick.count}개 — 하나만 두세요"
+                    Turn.Pick.None -> "자비스 세션 없음 — PC 에서 jarvis 세션을 띄우세요"
+                }
+                true to "닿음 — 세션 ${agents.length()}개, $jarvis"
+            } catch (e: AgentWorldError) {
+                false to "실패 — ${e.say}"
+            } catch (e: Exception) {
+                false to "실패 — PC 에 닿지 못했습니다 (${e.javaClass.simpleName})"
+            }
+            val ms = SystemClock.elapsedRealtime() - startedAt
+            Diagnostics.log(app, "· 연결 시험: ${if (ok) "OK" else "FAIL"} $result ($ms ms)")
+            runOnUiThread {
+                if (!isFinishing) {
+                    linkDot.setTextColor(if (ok) HudColors.CYAN else HudColors.AMBER)
+                    linkStatus.text = "$result (${ms} ms)"
+                }
+            }
+        }
+    }
+
+    private fun note(color: Int = HudColors.DIM, size: Float = 12.5f) = TextView(this).apply {
+        textSize = size
+        setTextColor(color)
+        setLineSpacing(0f, 1.25f)
+        setPadding(0, px(4), 0, 0)
+    }
+
+    private fun switch(label: String, changed: (Boolean) -> Unit) = Switch(this).apply {
+        text = label
+        textSize = 14.5f
+        typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        HudTheme.styleSwitch(this)
+        setPadding(0, px(2), 0, px(2))
+        setOnCheckedChangeListener { _, on -> if (!rendering) changed(on) }
+    }
+
+    private fun thresholdAt(progress: Int): Float =
+        ((WakeWordDetector.MIN_THRESHOLD + progress * WakeWordDetector.THRESHOLD_STEP) * 100).roundToInt() / 100f
+
+    private fun thresholdText(v: Float): String =
+        "감지 임계값  ${"%.2f".format(v)}  (낮을수록 예민 · 높을수록 엄격)"
+
+    private fun updateScoreMeter(score: Float) {
+        if (score > peakScore) peakScore = score
+        val th = WakeWord.threshold(this)
+        val stateTag = when {
+            !WakeWordService.running -> "시작 중…"
+            WakeWordService.bluetoothActive -> "이어폰 대기"
+            WakeWordService.micPaused && WakeWordService.mediaYielding -> "음악 재생 중"
+            WakeWordService.micPaused -> "일시중지"
+            else -> "대기 중"
+        }
+        wakeMeterLabel.text = "[$stateTag]  점수 ${"%.2f".format(score)}  (최고 ${"%.2f".format(peakScore)})"
+        wakeMeterLabel.setTextColor(if (score >= th) HudColors.CYAN else HudColors.DIM)
+        val track = wakeMeterFill.parent as? android.view.View ?: return
+        val full = track.width
+        if (full > 0) {
+            val lp = wakeMeterFill.layoutParams
+            lp.width = (full * score.coerceIn(0f, 1f)).toInt()
+            wakeMeterFill.layoutParams = lp
+        }
+    }
+
+    private fun px(v: Int) = (v * dp).toInt()
+
+    companion object {
+        const val ASK_LINK = "askLink"
+
+        fun open(ctx: Context, askLink: Boolean = false) =
+            ctx.startActivity(Intent(ctx, SettingsActivity::class.java).putExtra(ASK_LINK, askLink))
+    }
+}

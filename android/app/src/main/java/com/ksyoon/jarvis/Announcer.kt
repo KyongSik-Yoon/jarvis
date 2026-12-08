@@ -1,0 +1,131 @@
+package com.ksyoon.jarvis
+
+import org.json.JSONObject
+
+/** 폰이 먼저 알릴 일 하나: 세션이 끝났거나, 사람 확인을 기다리며 멈췄다. */
+data class Notice(
+    val id: String,
+    val kind: Kind,
+    /** 어느 공간인지(workspace 이름)와 세션 이름, 그리고 위쪽 타이틀(사용자/auto-title). 말할 때 세션을 가리키는 데 쓴다. */
+    val where: String,
+    val name: String,
+    /** 자비스 세션인지. 그 세션의 말은 음성용이라 내용을 그대로 읽는다. */
+    val jarvis: Boolean,
+    /** 확인 필요면 무엇을 묻는지, 자비스 세션이 끝났으면 마지막 답. 다른 세션이 끝난 것에는 없다. */
+    val detail: String?,
+    val title: String = "",
+) {
+    enum class Kind { DONE, BLOCKED }
+}
+
+/**
+ * 이벤트 스트림의 프레임을 받아, 직전에 알던 상태와 견줘 알릴 것을 고른다. Agent World 의 푸시 알림과 같은 규칙이다
+ * (`server/push.ts` 의 `observe`): 처음 본 스냅샷과 처음 보는 세션은 알리지 않고, 압축으로 끝난 것도 알리지 않는다.
+ * 하나만 다르다 — `working → idle` 도 끝난 것으로 본다. PC 에 열어 둔 채 자리를 뜬 탭은 `done` 을 거치지 않는다.
+ *
+ * 상태는 연결이 끊겼다 붙어도 들고 있는다: 다시 붙어 받은 전체 스냅샷과 견주면 그사이 끝난 것이 나온다.
+ */
+class Announcer {
+    private val statuses = HashMap<String, String>()
+    private var primed = false
+
+    /** [kind] 는 "snapshot"(전체) 또는 "patch"(바뀐 세션만). */
+    fun feed(kind: String, frame: JSONObject): List<Notice> {
+        val out = ArrayList<Notice>()
+        val agents = frame.optJSONArray("agents")
+        val seen = HashSet<String>()
+        for (i in 0 until (agents?.length() ?: 0)) {
+            val a = agents!!.getJSONObject(i)
+            val id = a.optString("id")
+            val status = a.optString("status")
+            seen += id
+            val before = statuses.put(id, status)
+            if (!primed || before == null || before == status || a.optBoolean("compacted")) continue
+            val what = when {
+                status == "blocked" -> Notice.Kind.BLOCKED
+                status == "done" || (status == "idle" && before == "working") -> Notice.Kind.DONE
+                else -> continue
+            }
+            out += notice(a, what)
+        }
+        // 사라진 세션은 잊는다. 패치는 지금 있는 세션 전부를 `order` 로 싣고, 스냅샷은 세션을 다 싣는다.
+        val present = frame.optJSONArray("order")?.let { o -> (0 until o.length()).map(o::optString).toSet() }
+            ?: seen.takeIf { kind == "snapshot" }
+        present?.let(statuses.keys::retainAll)
+        if (kind == "snapshot") primed = true
+        return out
+    }
+
+    private fun notice(a: JSONObject, kind: Notice.Kind): Notice {
+        val jarvis = a.optString("name") == Turn.NAME
+        val detail = when {
+            kind == Notice.Kind.BLOCKED -> waitingFor(a.optJSONObject("pending"))
+            jarvis -> a.optString("lastReply").ifBlank { null }
+            else -> null
+        }
+        return Notice(
+            id = a.optString("id"),
+            kind = kind,
+            where = a.optString("workspaceLabel"),
+            name = a.optString("name"),
+            jarvis = jarvis,
+            detail = detail,
+            title = a.optString("title"),
+        )
+    }
+
+    /** 사람에게 묻는 것이면 그 질문, 도구 실행 허락이면 어떤 도구인지. 명령 줄 자체는 소리로 읽을 글이 아니다. */
+    private fun waitingFor(pending: JSONObject?): String? {
+        pending ?: return null
+        val question = pending.optJSONArray("questions")?.optJSONObject(0)?.optString("question")?.ifBlank { null }
+        if (question != null) return question
+        if (pending.optBoolean("asksUser")) return pending.optString("detail").ifBlank { null }
+        return pending.optString("tool").ifBlank { null }?.let { "$it 실행을 허락할지 기다립니다" }
+    }
+
+    companion object {
+        private const val LIST_UP_TO = 3
+        private const val QUESTION_CHARS = 80
+        private const val TITLE_CHARS = 48
+
+        /**
+         * 한꺼번에 알릴 것들을 한 번에 말할 글로. 자비스 세션의 것은 여기 넣지 않는다(그 답을 그대로 읽는다).
+         * 다른 세션의 답 내용은 읽지 않는다 — 어디가 끝났는지만 말하고, 궁금하면 물어보게 한다.
+         */
+        fun phrase(notices: List<Notice>): String {
+            val blocked = notices.filter { it.kind == Notice.Kind.BLOCKED }
+            val done = notices.filter { it.kind == Notice.Kind.DONE }
+            val parts = ArrayList<String>()
+            when {
+                blocked.size == 1 -> parts += listOfNotNull(
+                    "${who(blocked[0])}, 확인을 기다립니다.",
+                    blocked[0].detail?.let { Speakable.clean(it, QUESTION_CHARS) }?.ifBlank { null },
+                ).joinToString(" ")
+                blocked.size in 2..LIST_UP_TO -> parts += "확인을 기다리는 세션이 ${blocked.size}개 있습니다. ${blocked.joinToString(". ") { who(it) }}."
+                blocked.size > LIST_UP_TO -> parts += "확인을 기다리는 세션이 ${blocked.size}개 있습니다."
+            }
+            when {
+                done.size == 1 -> parts += "${who(done[0])}, 작업을 마쳤습니다."
+                done.size in 2..LIST_UP_TO -> parts += "세션 ${done.size}개가 작업을 마쳤습니다. ${done.joinToString(". ") { who(it) }}."
+                done.size > LIST_UP_TO -> parts += "세션 ${done.size}개가 작업을 마쳤습니다."
+            }
+            return parts.joinToString(" ")
+        }
+
+        /**
+         * 세션을 부를 이름. 사용자가 붙이거나 auto-title 플러그인이 만든 위쪽 `title` 이 있으면 우선 쓰고,
+         * 없거나 기본 세션 이름(`agy-5` 등)과 똑같으면 `"공간의 세션"`으로 구분한다.
+         * 이름은 영문·숫자가 섞인 아무 글이라 받침에 따라 갈리는 조사(이/가)를 붙이지 않고 뒤를 쉼표로 끊는다.
+         */
+        private fun who(n: Notice): String {
+            val title = n.title.trim().replace(Regex("\\s+"), " ")
+            if (title.isNotBlank() && !title.equals(n.name, ignoreCase = true)) {
+                return title.take(TITLE_CHARS).trimEnd()
+            }
+            return when {
+                n.where.isNotBlank() && n.name.isNotBlank() -> "${n.where}의 ${n.name}"
+                else -> n.where.ifBlank { n.name }.ifBlank { "이름 없는 세션" }
+            }
+        }
+    }
+}

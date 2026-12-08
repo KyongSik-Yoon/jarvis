@@ -1,0 +1,115 @@
+package com.ksyoon.jarvis
+
+/**
+ * 대화 흐름의 순수 판단 규칙(안드로이드 의존 없음).
+ * - 답이 끝난 뒤 이어서 들을지([shouldFollowUp])
+ * - 듣기가 말 없이 끝났을 때 어떻게 반응할지([notHeardAction])
+ * - 같은 말을 연달아 읽지 않는 간격이 실패 안내까지 삼키지 않게 가른다([shouldSuppressDuplicate])
+ */
+object TurnPolicy {
+    enum class NotHeardAction {
+        /** 방금 보내려던 말을 취소했고 아무 말도 안 했다: "취소했습니다."만 알린다. */
+        CANCELLED,
+        /** 답 뒤 자동 이어 듣기에서 아무 말도 없었다: 오류음 없이 조용히 대기로 돌아간다. */
+        SILENT,
+        /** 사용자가 직접 불렀거나 실제 마이크·인식 오류다: 경고 표시와 오류음을 낸다. */
+        ERROR,
+    }
+
+    private val ALWAYS_HANDS_FREE_TRIGGERS = setOf(
+        "voice-command",
+        "wake-word-bt",
+        "wake-word",
+        "headset",
+        "assist-keyguard",
+    )
+
+    private val TOUCH_TRIGGERS = setOf(
+        "hud",
+        "overlay",
+        "assist",
+        "notification",
+        "button",
+    )
+
+    /**
+     * 이 호출 경로가 화면이 꺼지거나 다른 앱으로 가려져도 답 뒤 이어 듣기를 허용할 핸즈프리 턴인지.
+     * 이어폰·호출어·잠금화면 호출은 항상 허용하고, 폰 터치 호출(`hud`, `overlay`, `assist`, `notification`, `button`)은
+     * 차량 블루투스나 블루투스 이어폰 등 블루투스 오디오가 연결된 상태일 때 허용한다.
+     */
+    fun isHandsFreeTrigger(trigger: String, bluetoothAudioConnected: Boolean): Boolean =
+        trigger in ALWAYS_HANDS_FREE_TRIGGERS || (bluetoothAudioConnected && trigger in TOUCH_TRIGGERS)
+
+    /**
+     * 답을 다 말한 뒤 자동으로 다시 들을지.
+     * 옵션이 켜져 있고, 카드나 HUD 화면이 보이거나 핸즈프리 턴([handsFree])인 상태에서,
+     * 소리 있는 정상 답이 중단 없이 끝났고, 다른 작업(듣기·전송·남은 답 기다리기·남은 말하기)이 없을 때만 true.
+     */
+    fun shouldFollowUp(
+        enabled: Boolean,
+        uiVisible: Boolean,
+        isReply: Boolean,
+        silent: Boolean,
+        completed: Boolean,
+        listening: Boolean,
+        userTurn: UserTurn,
+        awaiting: Int,
+        speakerBusy: Boolean,
+        handsFree: Boolean = false,
+    ): Boolean = followUpBlockReason(
+        enabled = enabled,
+        uiVisible = uiVisible,
+        isReply = isReply,
+        silent = silent,
+        completed = completed,
+        listening = listening,
+        userTurn = userTurn,
+        awaiting = awaiting,
+        speakerBusy = speakerBusy,
+        handsFree = handsFree,
+    ) == null
+
+    /** 이어 듣기를 건너뛸 사유(통과하면 null). 진단 로그에 막힌 조건을 그대로 남기기 위해 쓴다. */
+    fun followUpBlockReason(
+        enabled: Boolean,
+        uiVisible: Boolean,
+        isReply: Boolean,
+        silent: Boolean,
+        completed: Boolean,
+        listening: Boolean,
+        userTurn: UserTurn,
+        awaiting: Int,
+        speakerBusy: Boolean,
+        handsFree: Boolean = false,
+    ): String? {
+        val reasons = ArrayList<String>(4)
+        if (!enabled) reasons += "enabled=false"
+        if (!uiVisible && !handsFree) reasons += "uiVisible=false, handsFree=false"
+        if (!isReply) reasons += "isReply=false"
+        if (silent) reasons += "silent=true"
+        if (!completed) reasons += "completed=false"
+        if (listening) reasons += "listening=true"
+        if (userTurn != UserTurn.NONE) reasons += "userTurn=${userTurn.name}"
+        if (awaiting != 0) reasons += "awaiting=$awaiting"
+        if (speakerBusy) reasons += "speakerBusy=true"
+        return if (reasons.isEmpty()) null else reasons.joinToString(", ")
+    }
+
+    fun notHeardAction(cancelled: Boolean, autoListening: Boolean, nothingSaid: Boolean): NotHeardAction = when {
+        cancelled && nothingSaid -> NotHeardAction.CANCELLED
+        autoListening && nothingSaid -> NotHeardAction.SILENT
+        else -> NotHeardAction.ERROR
+    }
+
+    /**
+     * 같은 말을 [windowMs] 안에 또 읽지 않는다(두 턴이 한 답으로 끝났을 때의 중복 방지).
+     * 단, 실패 안내는 매 턴의 결과라 연속으로 실패해도 삼키지 않는다.
+     */
+    fun shouldSuppressDuplicate(
+        text: String,
+        lastSaid: String,
+        elapsedMs: Long,
+        windowMs: Long,
+        isError: Boolean,
+    ): Boolean = !isError && text == lastSaid && elapsedMs in 0 until windowMs
+}

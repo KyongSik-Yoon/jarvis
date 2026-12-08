@@ -1,0 +1,239 @@
+package com.ksyoon.jarvis
+
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+import org.json.JSONObject
+
+/** 사용자의 차례가 어디까지 왔는지. 듣는 중인지는 따로 든다([HudState.listening]). */
+enum class UserTurn { NONE, CONFIRMING, SENDING }
+
+/** 화면에 보이는 단계. 여럿이 함께 일어나면 위에 있는 것이 보인다 — [HudState.phase]. */
+enum class Phase(val code: String, val ko: String) {
+    LISTENING("LISTENING", "듣는 중"),
+    CONFIRMING("CONFIRM", "곧 보냅니다 · 누르면 취소"),
+    SENDING("TRANSMIT", "보내는 중"),
+    SPEAKING("VOICE", "말하는 중"),
+    THINKING("PROCESSING", "답을 기다리는 중"),
+    IDLE("STANDBY", "대기 중"),
+}
+
+/**
+ * HUD 가 그리는 것 한 벌. 대화의 각 부분(듣기, 전송 대기·전송, 답 기다리기, 말하기)이 자기 몫만 고치고,
+ * 화면은 여기서 단계를 이끌어 낸다. 시각은 모두 [SystemClock.elapsedRealtime].
+ */
+data class HudState(
+    val listening: Boolean = false,
+    val user: UserTurn = UserTurn.NONE,
+    /** 전송을 기다리기 시작한 시각과 보낼 시각. 시계를 걸기 전에는 0. */
+    val sendFrom: Long = 0L,
+    val sendAt: Long = 0L,
+    /** 폰이 보낸 말 중 답을 기다리는 것의 수. */
+    val awaiting: Int = 0,
+    /** 지금 소리로 읽고 있는 글과 읽기 시작한 시각, 엔진이 알려 준 읽은 위치(모르면 -1). */
+    val speaking: String? = null,
+    val speakingFrom: Long = 0L,
+    val spokenTo: Int = -1,
+    /** 사용자가 한 말(받아쓴 것)과 자비스가 한 마지막 말. 다음에 듣기 시작할 때까지 남는다. */
+    val heard: String = "",
+    val reply: String = "",
+    /** 문제가 생겼다는 표시(호박색)가 이 시각까지. */
+    val alertUntil: Long = 0L,
+) {
+    fun phase(): Phase = when {
+        listening -> Phase.LISTENING
+        user == UserTurn.CONFIRMING -> Phase.CONFIRMING
+        user == UserTurn.SENDING -> Phase.SENDING
+        speaking != null -> Phase.SPEAKING
+        awaiting > 0 -> Phase.THINKING
+        else -> Phase.IDLE
+    }
+
+    fun alert(now: Long): Boolean = alertUntil > now
+
+    /** 전송까지 남은 몫(1 → 0). 시계를 걸기 전이면 1, 전송 대기가 아니면 0. */
+    fun countdown(now: Long): Float = when {
+        user != UserTurn.CONFIRMING -> 0f
+        sendAt == 0L -> 1f
+        else -> ((sendAt - now).toFloat() / (sendAt - sendFrom).coerceAtLeast(1)).coerceIn(0f, 1f)
+    }
+
+    /** 지금까지 읽은 글자 수. 엔진이 위치를 알려 주면 그것을, 아니면 시간으로 어림한다. */
+    fun spokenChars(now: Long): Int {
+        val text = speaking ?: return 0
+        if (spokenTo >= 0) return spokenTo.coerceAtMost(text.length)
+        return ((now - speakingFrom).coerceAtLeast(0) * CHARS_PER_SECOND / 1000f).toInt().coerceAtMost(text.length)
+    }
+
+    /** 단계 이름 두 줄: 작은 영문 표지와 한국어 설명. */
+    fun label(now: Long): Pair<String, String> {
+        val p = phase()
+        return when {
+            alert(now) && p != Phase.LISTENING -> "ALERT" to "확인이 필요합니다"
+            else -> p.code to p.ko
+        }
+    }
+
+    /** 소리로 읽기 시작한다. 들은 말을 그대로 읽는 것은 자비스의 말로 치지 않는다. 경고 중에 읽는 말은 그 경고의 설명이라 다 읽을 때까지 경고를 둔다. */
+    fun startSpeaking(text: String, now: Long) = copy(
+        speaking = text, speakingFrom = now, spokenTo = -1,
+        reply = if (text == heard) reply else text,
+        alertUntil = if (alert(now)) now + ALERT_WHILE_SPEAKING_MS else alertUntil,
+    )
+
+    /** 다 읽었다. 경고 중이었으면 조금 더 둔다. */
+    fun stopSpeaking(now: Long) = if (speaking == null) this else copy(
+        speaking = null,
+        alertUntil = if (alert(now)) now + ALERT_AFTER_MS else alertUntil,
+    )
+
+    fun raiseAlert(now: Long) = copy(alertUntil = now + ALERT_MS)
+
+    companion object {
+        /** 문제가 생겼다는 표시를 두는 시간. 그 설명을 읽기 시작하면 다 읽을 때까지(최대 1분), 다 읽은 뒤로는 조금 더. */
+        const val ALERT_MS = 6_000L
+        const val ALERT_WHILE_SPEAKING_MS = 60_000L
+        const val ALERT_AFTER_MS = 2_500L
+
+        /** 한국어 TTS 가 1배속으로 읽는 빠르기(공백 포함 글자/초)의 어림. 엔진이 위치를 알려 주지 않을 때만 쓴다. */
+        const val CHARS_PER_SECOND = 7.5f
+
+        /** 속삭이 알리는 최대 음량(dBFS, -90~0)을 0~1 로. 방 소음(-55 쯤)은 0, 가까이서 크게 말하면(-10) 1. */
+        fun levelOf(db: Float): Float = ((db + 55f) / 45f).coerceIn(0f, 1f)
+    }
+}
+
+/** HUD 둘레에 보이는 PC 세션 하나. [updatedAt] 은 세션 로그가 마지막으로 바뀐 시각(ms, 모르면 0). */
+data class HudSession(val id: String, val where: String, val name: String, val status: Status, val updatedAt: Double = 0.0) {
+    enum class Status(val code: String, val ko: String) {
+        BLOCKED("HOLD", "확인 필요"),
+        WORKING("ACTIVE", "작업 중"),
+        DONE("DONE", "끝남"),
+        IDLE("IDLE", "대기"),
+    }
+
+    companion object {
+        /**
+         * Agent World 스냅샷의 세션들. 확인이 필요한 것, 일하는 것, 끝난 것, 쉬는 것 순으로, 같은 상태끼리는 로그가 최근에 바뀐 것부터
+         * (끝난 것이 여럿이면 방금 끝난 것이 위로 온다). 시각을 모르면 스냅샷 순서대로 뒤에.
+         */
+        fun list(snapshot: JSONObject): List<HudSession> {
+            val agents = snapshot.optJSONArray("agents") ?: return emptyList()
+            return (0 until agents.length()).map { i ->
+                val a = agents.getJSONObject(i)
+                val status = when (a.optString("status")) {
+                    "blocked" -> Status.BLOCKED
+                    "working" -> Status.WORKING
+                    "done" -> Status.DONE
+                    else -> Status.IDLE
+                }
+                HudSession(a.optString("id"), a.optString("workspaceLabel"), a.optString("name"), status, a.optDouble("logUpdatedAt", 0.0).takeUnless { it.isNaN() } ?: 0.0)
+            }.sortedWith(compareBy<HudSession> { it.status.ordinal }.thenByDescending { it.updatedAt })
+        }
+    }
+}
+
+/** 긴 답을 읽을 때 읽는 자리가 보이게 잘라 낼 범위(시작, 끝). 시작은 낱말 머리에 맞춘다. */
+fun captionWindow(text: String, spoken: Int, maxChars: Int): IntRange {
+    if (text.length <= maxChars) return text.indices
+    var start = (spoken - maxChars / 3).coerceIn(0, text.length - maxChars)
+    if (start > 0) {
+        val space = text.indexOf(' ', start)
+        if (space in start until start + 12) start = space + 1
+    }
+    return start until minOf(text.length, start + maxChars)
+}
+
+/**
+ * HUD 상태를 들고 있는 곳. 고치는 쪽은 어느 스레드에서 불러도 되고(메인 스레드로 넘겨 고친다), 보는 쪽은 [watch] 로
+ * 바뀔 때마다 메인 스레드에서 듣는다. 마이크 소리 크기는 초에 수십 번 오므로 상태와 따로 [level] 에 둔다.
+ */
+object Hud {
+    private val main = Handler(Looper.getMainLooper())
+    private val watchers = mutableSetOf<() -> Unit>()
+
+    @Volatile var state = HudState()
+        private set
+
+    /** 마이크 소리 크기 0~1. 듣지 않을 때는 0. */
+    @Volatile var level = 0f
+        private set
+
+    /** 속삭이 알린 그대로의 소리 크기(dBFS). 화면의 읽음값에 쓴다. */
+    @Volatile var db = -90f
+        private set
+
+    /** 지금 단계에 들어온 시각. 기다린 시간 같은 것을 여기서 잰다. */
+    @Volatile var since = SystemClock.elapsedRealtime()
+        private set
+
+    /** 연출 모드가 돌고 있으면 실제 대화는 화면을 바꾸지 않는다. */
+    @Volatile var demo = false
+
+    fun watch(w: () -> Unit) { watchers += w }
+    fun unwatch(w: () -> Unit) { watchers -= w }
+
+    fun listening(on: Boolean) = update {
+        if (on) it.copy(listening = true, heard = "", reply = "", alertUntil = 0L) else it.copy(listening = false)
+    }.also {
+        if (!on && !demo) {
+            level = 0f
+            db = -90f
+        }
+    }
+
+    fun level(rmsDb: Float) {
+        if (demo) return
+        db = rmsDb
+        level = HudState.levelOf(rmsDb)
+    }
+
+    fun userTurn(t: UserTurn) = update { it.copy(user = t, sendFrom = 0L, sendAt = 0L) }
+
+    /** 받아쓴 말이 왔다: [ms] 뒤에 보낸다. */
+    fun countdown(ms: Long) = update {
+        val now = SystemClock.elapsedRealtime()
+        it.copy(sendFrom = now, sendAt = now + ms)
+    }
+
+    fun awaiting(n: Int) = update { it.copy(awaiting = n) }
+    fun heard(text: String) = update { it.copy(heard = text) }
+
+    /** 소리로 읽기 시작했다. 들은 말을 그대로 읽는 것(연결이 없을 때)은 자비스의 말로 치지 않는다. */
+    fun speaking(text: String) = update { it.startSpeaking(text, SystemClock.elapsedRealtime()) }
+
+    fun spoken(end: Int) = update { if (it.speaking == null) it else it.copy(spokenTo = end) }
+    fun silent() = update { it.stopSpeaking(SystemClock.elapsedRealtime()) }
+
+    /** 소리 없이 한 말(시험용 조용한 모드): 글로만 남긴다. */
+    fun said(text: String) = update { if (text == it.heard) it else it.copy(reply = text) }
+
+    fun alert() = update { it.raiseAlert(SystemClock.elapsedRealtime()) }
+
+    /** 연출 모드가 상태를 통째로 바꾼다. */
+    internal fun show(s: HudState, lvl: Float = level) {
+        onMain {
+            level = lvl
+            db = lvl * 45f - 55f
+            apply(s)
+        }
+    }
+
+    internal fun showLevel(lvl: Float) { level = lvl }
+
+    private fun update(change: (HudState) -> HudState) {
+        if (demo) return
+        onMain { apply(change(state)) }
+    }
+
+    private fun apply(next: HudState) {
+        val before = state.phase()
+        state = next
+        if (next.phase() != before) since = SystemClock.elapsedRealtime()
+        watchers.toList().forEach { it() }
+    }
+
+    private fun onMain(block: () -> Unit) {
+        if (Looper.myLooper() == Looper.getMainLooper()) block() else main.post(block)
+    }
+}

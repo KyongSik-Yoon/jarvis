@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 자리만 채우는 인식기다. 시스템 기본 인식기로 뽑히면 다른 앱의 음성 입력이 깨지므로 고를 수 없게 한다. -->
+<recognition-service xmlns:android="http://schemas.android.com/apk/res/android"
+    android:selectableAsDefault="false" />

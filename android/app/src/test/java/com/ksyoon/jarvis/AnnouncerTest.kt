@@ -1,0 +1,131 @@
+package com.ksyoon.jarvis
+
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Test
+
+/** 상태가 바뀌는 순서는 2026-12-07 에 실제 스트림에서 본 것들이다(idle→working→done→idle, done→idle, working→idle). */
+class AnnouncerTest {
+    private fun agent(id: String, status: String, name: String = "claude-1", where: String = "agent-world") =
+        JSONObject().put("id", id).put("status", status).put("name", name).put("workspaceLabel", where)
+
+    private fun snapshot(vararg agents: JSONObject) = JSONObject().put("agents", JSONArray(agents.toList()))
+
+    private fun patch(order: List<String>, vararg agents: JSONObject) =
+        JSONObject().put("order", JSONArray(order)).put("agents", JSONArray(agents.toList()))
+
+    private fun kinds(notices: List<Notice>) = notices.map { "${it.id} ${it.kind}" }
+
+    @Test
+    fun theFirstSnapshotAnnouncesNothing() {
+        val a = Announcer()
+        assertEquals(emptyList<Notice>(), a.feed("snapshot", snapshot(agent("a", "done"), agent("b", "blocked"), agent("c", "working"))))
+    }
+
+    @Test
+    fun aSessionThatFinishesOrBlocksIsAnnouncedOnce() {
+        val a = Announcer()
+        val order = listOf("a", "b")
+        a.feed("snapshot", snapshot(agent("a", "idle"), agent("b", "working")))
+        assertEquals(emptyList<String>(), kinds(a.feed("patch", patch(order, agent("a", "working")))))
+        assertEquals(listOf("a DONE"), kinds(a.feed("patch", patch(order, agent("a", "done")))))
+        // 확인함: done → idle 은 새 소식이 아니다.
+        assertEquals(emptyList<String>(), kinds(a.feed("patch", patch(order, agent("a", "idle")))))
+        assertEquals(listOf("b BLOCKED"), kinds(a.feed("patch", patch(order, agent("b", "blocked")))))
+        // 답을 받아 다시 일하다 끝난다.
+        assertEquals(emptyList<String>(), kinds(a.feed("patch", patch(order, agent("b", "working")))))
+        assertEquals(listOf("b DONE"), kinds(a.feed("patch", patch(order, agent("b", "done")))))
+    }
+
+    @Test
+    fun aTabLeftOpenOnThePcFinishesStraightToIdle() {
+        val a = Announcer()
+        a.feed("snapshot", snapshot(agent("a", "working"), agent("b", "blocked")))
+        assertEquals(listOf("a DONE"), kinds(a.feed("patch", patch(listOf("a", "b"), agent("a", "idle")))))
+        // 일하다 끝난 것이 아니면(질문을 닫았다) 끝났다고 하지 않는다.
+        assertEquals(emptyList<String>(), kinds(a.feed("patch", patch(listOf("a", "b"), agent("b", "idle")))))
+    }
+
+    @Test
+    fun newSessionsAndCompactionsAreNotAnnounced() {
+        val a = Announcer()
+        a.feed("snapshot", snapshot(agent("a", "working")))
+        assertEquals(emptyList<String>(), kinds(a.feed("patch", patch(listOf("a", "n"), agent("n", "done")))))
+        assertEquals(emptyList<String>(), kinds(a.feed("patch", patch(listOf("a", "n"), agent("a", "done").put("compacted", true)))))
+    }
+
+    @Test
+    fun whatFinishedWhileDisconnectedComesOutOfTheNextSnapshot() {
+        val a = Announcer()
+        a.feed("snapshot", snapshot(agent("a", "working"), agent("b", "working"), agent("c", "idle"), agent("gone", "working")))
+        val after = a.feed("snapshot", snapshot(agent("a", "done"), agent("b", "blocked"), agent("c", "idle")))
+        assertEquals(listOf("a DONE", "b BLOCKED"), kinds(after))
+        // 사라졌다 같은 id 로 다시 나타난 세션은 처음 보는 것이다.
+        assertEquals(emptyList<String>(), kinds(a.feed("patch", patch(listOf("a", "b", "c", "gone"), agent("gone", "done")))))
+    }
+
+    @Test
+    fun aBlockedSessionSaysWhatItWaitsFor() {
+        val a = Announcer()
+        a.feed("snapshot", snapshot(agent("a", "working"), agent("b", "working"), agent("j", "working", name = "jarvis", where = "jarvis-resident")))
+        val asks = agent("a", "blocked").put("pending", JSONObject().put("tool", "AskUserQuestion").put("asksUser", true)
+            .put("questions", JSONArray().put(JSONObject().put("question", "어느 브랜치에 올릴까요?"))))
+        val permission = agent("b", "blocked").put("pending", JSONObject().put("tool", "Bash").put("detail", "rm -rf build/"))
+        val spoke = agent("j", "done", name = "jarvis", where = "jarvis-resident").put("lastReply", "아까 시작한 기다리기가 끝났어요.")
+        val notices = a.feed("patch", patch(listOf("a", "b", "j"), asks, permission, spoke))
+        assertEquals(listOf("어느 브랜치에 올릴까요?", "Bash 실행을 허락할지 기다립니다", "아까 시작한 기다리기가 끝났어요."), notices.map { it.detail })
+        assertEquals(listOf(false, false, true), notices.map { it.jarvis })
+    }
+
+    @Test
+    fun otherSessionsRepliesAreNotCarried() {
+        val a = Announcer()
+        a.feed("snapshot", snapshot(agent("a", "working")))
+        val n = a.feed("patch", patch(listOf("a"), agent("a", "done").put("lastReply", "## 결과\n- 길고 기호가 많은 글")))
+        assertEquals(null, n.single().detail)
+    }
+
+    private fun done(where: String, name: String, title: String = "") = Notice("x", Notice.Kind.DONE, where, name, false, null, title)
+    private fun blocked(where: String, name: String, detail: String?, title: String = "") = Notice("x", Notice.Kind.BLOCKED, where, name, false, detail, title)
+
+    @Test
+    fun phrasesNameTheSessionAndStayShort() {
+        assertEquals("agent-world의 claude-3, 작업을 마쳤습니다.", Announcer.phrase(listOf(done("agent-world", "claude-3"))))
+        assertEquals("demo-api의 claude-1, 확인을 기다립니다. 어느 브랜치에 올릴까요?", Announcer.phrase(listOf(blocked("demo-api", "claude-1", "어느 **브랜치**에 올릴까요?"))))
+        assertEquals("web-app, 작업을 마쳤습니다.", Announcer.phrase(listOf(done("web-app", ""))))
+        assertEquals("이름 없는 세션, 작업을 마쳤습니다.", Announcer.phrase(listOf(done("", ""))))
+        assertEquals(
+            "세션 2개가 작업을 마쳤습니다. agent-world의 claude-3. web-app의 worker-1.",
+            Announcer.phrase(listOf(done("agent-world", "claude-3"), done("web-app", "worker-1"))),
+        )
+        assertEquals("세션 4개가 작업을 마쳤습니다.", Announcer.phrase(List(4) { done("w$it", "c$it") }))
+        // 확인이 필요한 것을 먼저 말한다 — 사람이 움직여야 풀린다.
+        assertEquals(
+            "demo-api의 claude-1, 확인을 기다립니다. agent-world의 claude-3, 작업을 마쳤습니다.",
+            Announcer.phrase(listOf(done("agent-world", "claude-3"), blocked("demo-api", "claude-1", null))),
+        )
+    }
+
+    @Test
+    fun 세션에_위쪽_타이틀이_있으면_공간과_기본이름_대신_타이틀을_읽는다() {
+        assertEquals(
+            "demo-api-worker, 작업을 마쳤습니다.",
+            Announcer.phrase(listOf(done("demo-api", "worker-5", title = "demo-api-worker"))),
+        )
+        assertEquals(
+            "호출어 대기 수정, 확인을 기다립니다. 진행할까요?",
+            Announcer.phrase(listOf(blocked("jarvis", "worker-1", "진행할까요?", title = "호출어 대기 수정"))),
+        )
+        // 타이틀이 기본 세션 이름(worker-5)과 똑같을 때는 공간 이름을 붙여 구분한다.
+        assertEquals(
+            "demo-api의 worker-5, 작업을 마쳤습니다.",
+            Announcer.phrase(listOf(done("demo-api", "worker-5", title = "worker-5"))),
+        )
+        // 실제 스트림 JSON 의 title 필드가 Notice 로 실린다.
+        val a = Announcer()
+        a.feed("snapshot", snapshot(agent("p5", "working", name = "worker-5", where = "demo-api").put("title", "demo-api-worker")))
+        val notices = a.feed("patch", patch(listOf("p5"), agent("p5", "done", name = "worker-5", where = "demo-api").put("title", "demo-api-worker")))
+        assertEquals("demo-api-worker, 작업을 마쳤습니다.", Announcer.phrase(notices))
+    }
+}

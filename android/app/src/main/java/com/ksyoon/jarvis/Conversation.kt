@@ -1,0 +1,681 @@
+package com.ksyoon.jarvis
+
+import android.content.Context
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
+import android.os.Handler
+import android.os.Looper
+import android.os.PowerManager
+import android.os.SystemClock
+import java.io.IOException
+import kotlin.concurrent.thread
+
+/**
+ * 한 턴의 흐름: 듣기 → 잠깐 기다림(그사이 다시 부르면 취소) → PC 의 자비스 세션에 전송 → 답 기다리기 → 답 읽기.
+ * 들은 말은 기본으로 되읽지 않는다: 화면(HUD·오버레이)에 글로 보이고, 말이 끝났다는 신호음이 알아들었다는 표시다.
+ * 설정에서 되읽기를 켜면([readBack]) 들은 말을 소리로 읽은 뒤 [READBACK_WINDOW_MS] 를 기다려 보낸다.
+ *
+ * 듣기를 시작시키는 모든 것(어시스턴트 호출, 이어폰 버튼, 알림, 화면 버튼)이 [trigger] 로 들어온다.
+ *
+ * 사용자의 차례(듣기·전송 대기·전송)와 답 기다리기는 따로 간다: 답을 기다리는 중에도 새로 말할 수 있고, 그사이에 온 답은
+ * 사용자의 차례가 끝날 때까지 붙잡아 둔다([held]) — 말하는 사람 위로 말하지 않고, 전송 앞에 끼어들어 전송을 늦추지도 않는다.
+ *
+ * 상태는 메인 스레드에서만 바꾼다. 보낸 말마다 스레드 하나가 그 답을 기다린다.
+ *
+ * 소리 없는 시험(`--ez quiet true`)은 사용자의 차례 하나에만 걸린다: [Diagnostics.quiet] 는 차례가 끝날 때([release]) 내린다.
+ * 차례가 끝난 뒤에 나는 그 턴의 소리(답, "생각 중", 멈춤 결과, 보고 켜고 끄기 확인)는 시작할 때 잡아 둔 값을 들고 간다 —
+ * 답은 10분 뒤에도 올 수 있고, 그사이의 보고와 다음 실제 턴은 소리를 내야 한다.
+ */
+/** 사용자의 차례가 어디까지 왔는지. 듣는 중인지는 [Listener.listening] 이 안다. */
+private typealias Mine = UserTurn
+
+object Conversation {
+
+    /**
+     * 받아쓴 말이 온 뒤 전송까지 기다리는 시간. 이 안에 취소 버튼을 누르거나 다시 부르면 전송은 취소된다.
+     */
+    private const val CANCEL_WINDOW_MS = 2_000L
+
+    /** 되읽기를 켰을 때: 다 읽은 뒤 전송까지 기다리는 시간(되읽기가 기본이던 때와 같다). */
+    private const val READBACK_WINDOW_MS = 2_000L
+
+    /** 직접 호출했을 때 뽕 소리 대신 말로 답하는 짧은 문구(캐시돼 지연·할당량 소모가 없다). */
+    const val VOICE_ACK_TEXT = "네, 보스."
+
+    /** 호출 응답("네, 보스.")이 끝난 뒤 마이크를 열기까지의 짧은 여운(스피커/블루투스 잔향이 녹음에 섞이지 않게). */
+    private const val ACK_TO_LISTEN_MS = 120L
+
+    private const val PREFS = "conversation"
+
+    /** 이만큼 기다려도 턴이 안 끝나면 "아직 작업 중"이라고 하고 기다리기를 끝낸다. */
+    private const val WAIT_LIMIT_MS = 10 * 60_000L
+
+    /** 턴은 끝났다는데 로그의 마지막이 세션의 글이 아닐 때, 로그가 한 박자 늦은 것인지 이만큼 더 본다. */
+    private const val SETTLE_MS = 3_000L
+    private const val MAX_DROPS = 30
+
+    /** 같은 말을 연달아 두 번 읽지 않는 간격: 두 턴이 한 답으로 끝나면 둘 다 그 답을 들고 온다. */
+    private const val SAME_REPLY_MS = 10_000L
+
+    /** 시험용으로 넣는 글이 이것이면 말로 치지 않고 보고 알림의 "끄기"를 누른다. */
+    private const val PRESS_WATCH_OFF = "#watch-off-button"
+
+    /** "멈춰" 직후 이만큼은 자비스 세션이 끝났다는 보고를 내지 않는다: 끊긴 턴이 남긴 중간 글이다. */
+    private const val STOP_QUIET_MS = 15_000L
+
+    /** 보낸 뒤 이만큼 답이 없으면 "생각 중" 소리를 한 번 낸다: 화면을 못 볼 때 멈춘 것과 기다리는 것을 가른다. */
+    private const val THINKING_CUE_MS = 4_000L
+
+    /** 답이 끝난 뒤 이어서 듣기를 시작하기까지의 짧은 텀: 스피커 잔향이 마이크에 들어가지 않게. */
+    private const val FOLLOW_UP_DELAY_MS = 350L
+
+    /** 보고가 알린 뒤 이 안에 보내는 말에는 무엇을 알렸는지 한 줄을 붙인다. */
+    private const val ANNOUNCED_CONTEXT_MS = 2 * 60_000L
+
+    private val main = Handler(Looper.getMainLooper())
+    // 바뀔 때마다 HUD 에 알린다.
+    private var mine = Mine.NONE
+        set(v) {
+            field = v
+            Hud.userTurn(v)
+        }
+    private var confirming = 0
+    private var turns = 0
+    private var awaiting = 0
+        set(v) {
+            field = v
+            Hud.awaiting(v)
+        }
+
+    /** 폰이 보낸 말의 답을 기다리는 턴이 있는지. */
+    val waitingForReply: Boolean get() = awaiting > 0
+    private val held = ArrayList<Line>()
+
+    /** 보내고 답을 기다리는 턴들. */
+    private val open = HashSet<Int>()
+
+    /** 할 말 하나. [silent] 면 소리 내지 않고 적기만 한다. [lead] 는 말 앞의 신호음, [followUp] 은 끝난 뒤 이어 들을지, [handsFree] 는 화면 없이 이어 들을지(이어폰 턴). */
+    private data class Line(
+        val text: String,
+        val silent: Boolean = false,
+        val lead: Earcon? = null,
+        val followUp: Boolean = false,
+        val handsFree: Boolean = false,
+    )
+    private var lastSaid = ""
+    private var lastSaidAt = 0L
+    private var wakeLock: PowerManager.WakeLock? = null
+
+    /** 방금 보내려던 말을 취소하고 다시 듣는 중이다. 이때 아무 말도 없으면 오류가 아니라 취소가 끝난 것이다. */
+    private var cancelling = false
+
+    /** 답이 끝나 자동으로 연 듣기인지. 이때 아무 말도 없으면 오류음 없이 조용히 대기로 돌아간다. */
+    private var autoListening = false
+
+    /** 현재 진행 중인 사용자 차례가 핸즈프리 호출(블루투스 오디오 연결 중 터치·이어폰·호출어 등)인지. */
+    private var handsFreeTurn = false
+
+    /** 답 종료 뒤 [FOLLOW_UP_DELAY_MS] 대기 중인지(화면이 꺼진 핸즈프리 턴에서도 CPU 가 잠들지 않게 유지). */
+    private var followUpPending = false
+
+    /** 예약된 이어 듣기가 핸즈프리 턴인지(화면 이탈 시 화면 기반 예약만 취소하기 위해 구분한다). */
+    private var followUpPendingHandsFree = false
+
+    /** 이어 듣기 예약 세대: 새 호출이나 화면 이탈이 오면 올려서 직전 예약을 무효화한다. */
+    private var followUpGen = 0
+
+    /** 호출 음성 응답("네, 보스.") 재생·전환 세대와 대기 상태. */
+    private var ackGen = 0
+    private var ackPending = false
+
+    /** 대화 화면(오버레이 카드 또는 앱 HUD)이 지금 보이는지. 보일 때만 답 뒤 자동 이어 듣기를 연다. */
+    private var overlayVisible = false
+    private var hudVisible = false
+    private val uiVisible: Boolean get() = overlayVisible || hudVisible
+
+    /** "멈춰"로 세션을 끊을 때마다 오른다. 그 전에 보낸 말의 답(끊긴 턴의 중간 글)은 읽지 않는다. */
+    private var stops = 0
+    private var stoppedAt = 0L
+
+    /** 보고 모드가 마지막으로 알린 말과 그 시각. 바로 뒤에 "그거 뭐래?"라고 물으면 세션이 "그거"를 알 수 있게 실어 보낸다. */
+    private var announced = ""
+    private var announcedAt = 0L
+
+    /**
+     * 부르는 동작은 하나뿐이고(어시스턴트 호출은 전원 키를 길게 누르는 것 — 짧게 누르면 화면이 잠길 뿐 앱에는 오지 않는다),
+     * 뜻도 하나다: **하던 말을 멈추고 내 말을 들어라.** 보내기 직전이면 그 전송은 취소된다 — 잘못 들었으면 다시 말하고,
+     * 그만두려면 아무 말도 하지 않는다. 이미 듣는 중이면 그만 듣고 받아쓴다.
+     */
+    fun trigger(ctx: Context, trigger: String, quiet: Boolean = false) {
+        val app = ctx.applicationContext
+        followUpGen++
+        followUpPending = false
+        followUpPendingHandsFree = false
+        if (Listener.listening) return Listener.toggle(app, trigger, quiet)
+        // 이미 세션으로 가는 중이라 되돌릴 수 없다. 닿았는지 알게 된 뒤에 다시 부르게 한다.
+        if (mine == Mine.SENDING) return Diagnostics.log(app, "· 보내는 중 — 기다리세요 (trigger=$trigger)")
+        val wasAckPending = ackPending
+        if (wasAckPending) {
+            ackGen++
+            ackPending = false
+        }
+        var cancelledConfirm = false
+        if (mine == Mine.CONFIRMING) {
+            confirming++
+            mine = Mine.NONE
+            cancelling = true
+            cancelledConfirm = true
+            Diagnostics.log(app, "· 전송 취소, 다시 듣기 (trigger=$trigger)")
+        }
+        autoListening = false
+        val btAudio = bluetoothAudioConnected(app)
+        handsFreeTurn = TurnPolicy.isHandsFreeTrigger(trigger, btAudio)
+        Speaker.stop()
+        // 직접 부른 호출이고 음성 응답이 켜져 있으면 "네, 보스."를 먼저 말한 뒤 마이크를 연다(에코·자기 인식 방지).
+        if (!quiet && !cancelledConfirm && !wasAckPending && voiceAck(app)) {
+            val gen = ++ackGen
+            ackPending = true
+            keepAwake(app)
+            Diagnostics.log(app, "· 호출 응답: \"$VOICE_ACK_TEXT\" (trigger=$trigger)")
+            Speaker.say(app, VOICE_ACK_TEXT) { completed ->
+                if (gen != ackGen) return@say
+                if (!completed) {
+                    ackPending = false
+                    keepAwake(app)
+                    return@say
+                }
+                main.postDelayed({
+                    if (gen != ackGen) return@postDelayed
+                    ackPending = false
+                    Listener.toggle(app, trigger, quiet = false, silentReady = true)
+                    keepAwake(app)
+                }, ACK_TO_LISTEN_MS)
+            }
+            return
+        }
+        Listener.toggle(app, trigger, quiet)
+        keepAwake(app)
+    }
+
+    /** 진행 중인 듣기·호출 응답·전송 대기·말하기를 즉시 완전히 취소한다(받아쓰기나 전송으로 넘어가지 않는다). */
+    fun cancel(ctx: Context, reason: String = "user") {
+        val app = ctx.applicationContext
+        followUpGen++
+        followUpPending = false
+        followUpPendingHandsFree = false
+        ackGen++
+        ackPending = false
+        cancelling = false
+        autoListening = false
+        handsFreeTurn = false
+        var changed = false
+        if (mine == Mine.CONFIRMING) {
+            confirming++
+            mine = Mine.NONE
+            changed = true
+        }
+        if (Listener.listening) {
+            Listener.cancel(app)
+            changed = true
+        }
+        if (Speaker.busy) {
+            Speaker.stop()
+            changed = true
+        }
+        Diagnostics.log(app, "· 취소 ($reason)")
+        if (changed && mine == Mine.NONE) release(app) else keepAwake(app)
+    }
+
+    /** 오버레이 카드가 보이거나 내려갔다. 내려갈 때 화면 기반 자동 이어 듣기가 있으면 조용히 접는다. */
+    fun setOverlayVisible(ctx: Context, visible: Boolean) {
+        overlayVisible = visible
+        if (!visible) cancelScreenAutoListen(ctx)
+    }
+
+    /** 앱 첫 화면(HUD)이 보이거나 가려졌다. 둘 다 보이지 않으면 화면 기반 자동 이어 듣기를 조용히 접는다. */
+    fun setHudVisible(ctx: Context, visible: Boolean) {
+        hudVisible = visible
+        if (!visible && !uiVisible) cancelScreenAutoListen(ctx)
+    }
+
+    /**
+     * 화면 기반으로 예약됐거나 말소리 시작 전인 자동 이어 듣기만 조용히 취소한다.
+     * 답을 읽는 도중 화면이 내려가더라도 `followUpGen`을 미리 올리지 않는다 — 답이 끝날 때
+     * [TurnPolicy.followUpBlockReason]이 `uiVisible || handsFree`를 평가하므로 핸즈프리 턴이 취소되는 레이스를 막는다.
+     */
+    private fun cancelScreenAutoListen(ctx: Context) {
+        if (followUpPending && !followUpPendingHandsFree) {
+            followUpGen++
+            followUpPending = false
+            followUpPendingHandsFree = false
+        }
+        if (autoListening && !handsFreeTurn && Listener.listening && !Listener.spoke) {
+            autoListening = false
+            handsFreeTurn = false
+            Listener.cancel(ctx.applicationContext)
+        }
+        keepAwake(ctx.applicationContext)
+    }
+
+    /** 차량 블루투스·블루투스 이어폰 등 블루투스 오디오 출력 장치가 연결되어 있는지(추가 권한 불필요). */
+    private fun bluetoothAudioConnected(app: Context): Boolean = runCatching {
+        val am = app.getSystemService(AudioManager::class.java) ?: return false
+        am.getDevices(AudioManager.GET_DEVICES_OUTPUTS).any { d ->
+            when (d.type) {
+                AudioDeviceInfo.TYPE_BLUETOOTH_A2DP,
+                AudioDeviceInfo.TYPE_BLUETOOTH_SCO,
+                AudioDeviceInfo.TYPE_BLE_HEADSET,
+                AudioDeviceInfo.TYPE_BLE_SPEAKER,
+                AudioDeviceInfo.TYPE_HEARING_AID,
+                -> true
+                else -> false
+            }
+        }
+    }.getOrDefault(false)
+
+    /** 속삭이 받아쓴 말이 왔다. */
+    fun heard(ctx: Context, text: String) {
+        val app = ctx.applicationContext
+        val link = AgentWorld.load(app)
+        val quiet = Diagnostics.quiet
+        val cancelled = cancelling
+        cancelling = false
+        autoListening = false
+        Hud.heard(text)
+        Spoken.watch(text)?.let { on ->
+            val said = when {
+                !on -> "보고를 끄겠습니다.".also { Watch.stop(app) }
+                Watch.start(app, silent = quiet) -> "보고를 시작합니다, 보스. 세션이 끝나면 알려 드리겠습니다."
+                else -> "Agent World 연결이 아직 없습니다. 설정에서 연결해 주세요."
+            }
+            release(app)
+            say(app, said, silent = quiet)
+            return
+        }
+        if (link == null) {
+            Speaker.say(app, "연결이 없어 보내지 않았습니다. 들은 말은, $text")
+            // 사용자의 차례는 여기서 끝난다.
+            release(app)
+            return
+        }
+        if (Spoken.isCancel(text)) {
+            Diagnostics.log(app, "· 말로 취소: $text")
+            Speaker.say(app, "취소했습니다.")
+            release(app)
+            return
+        }
+        if (Spoken.isStop(text)) {
+            // 방금 취소한 전송을 두고 "그만"이라고 한 것이면 더 할 일이 없다. 세션이 하던 일까지 끊지는 않는다.
+            if (cancelled) {
+                Speaker.say(app, "취소했습니다.")
+                release(app)
+            } else stop(app, link)
+            return
+        }
+        val id = ++confirming
+        mine = Mine.CONFIRMING
+        keepAwake(app)
+        val still = { confirming == id && mine == Mine.CONFIRMING }
+        // 시계는 mine 을 바꾼 뒤에 건다(바꾸면 HUD 의 전송 시각이 지워진다).
+        fun countdown(ms: Long) {
+            Hud.countdown(ms)
+            main.postDelayed({ if (still()) send(app, link, text) }, ms)
+        }
+        if (!readBack(app)) return countdown(CANCEL_WINDOW_MS)
+        // 되읽기: 기기 목소리로 곧바로 읽는다 — 보낼 때마다 거치는 단계라 네트워크를 기다리지 않는다.
+        // 읽는 동안 다시 부르면 Speaker.stop 이 끊고, 그 뒤에는 still() 이 거짓이라 보내지 않는다.
+        Diagnostics.log(app, "· 되읽기 ${text.length} chars")
+        Speaker.say(app, text, cloud = false) { if (still()) countdown(READBACK_WINDOW_MS) }
+    }
+
+    /** 보내기 전에 들은 말을 소리로 읽어 줄지. 기본은 끔. */
+    fun readBack(ctx: Context): Boolean = prefs(ctx).getBoolean("readBack", false)
+
+    fun setReadBack(ctx: Context, on: Boolean) = prefs(ctx).edit().putBoolean("readBack", on).apply()
+
+    /** 답이 끝난 뒤 카드나 HUD 화면이 떠 있으면 자동으로 이어서 들을지. 기본은 켬. */
+    fun followUp(ctx: Context): Boolean = prefs(ctx).getBoolean("followUp", true)
+
+    fun setFollowUp(ctx: Context, on: Boolean) = prefs(ctx).edit().putBoolean("followUp", on).apply()
+
+    /** 직접 불렀을 때 뽕 소리 대신 "네, 보스."라고 말하고 들을지. 기본은 켬. */
+    fun voiceAck(ctx: Context): Boolean = prefs(ctx).getBoolean("voiceAck", true)
+
+    fun setVoiceAck(ctx: Context, on: Boolean) = prefs(ctx).edit().putBoolean("voiceAck", on).apply()
+
+    private fun prefs(ctx: Context) = ctx.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+
+    /**
+     * 듣기가 받아쓴 말 없이 끝났다. [error] 는 그 사유, [nothingSaid] 는 아무 말도 없었다는 뜻(오류가 아니라).
+     * 붙잡아 둔 답이 있으면 이제 읽는다.
+     */
+    fun notHeard(ctx: Context, error: String, nothingSaid: Boolean) {
+        val app = ctx.applicationContext
+        val cancelled = cancelling
+        val auto = autoListening
+        cancelling = false
+        autoListening = false
+        handsFreeTurn = false
+        when (TurnPolicy.notHeardAction(cancelled, auto, nothingSaid)) {
+            TurnPolicy.NotHeardAction.CANCELLED -> {
+                Diagnostics.log(app, "· 취소 끝 — 아무것도 보내지 않음")
+                Speaker.say(app, "취소했습니다.")
+            }
+            TurnPolicy.NotHeardAction.SILENT -> {
+                Diagnostics.log(app, "· 이어 듣기 끝 — 말씀 없어 대기로 돌아감")
+            }
+            TurnPolicy.NotHeardAction.ERROR -> {
+                Hud.alert()
+                Speaker.say(app, error, lead = Earcon.ERROR)
+            }
+        }
+        if (mine == Mine.NONE) release(app)
+    }
+
+    /** 보고 모드: 다른 세션이 끝났거나 확인을 기다린다. 사용자의 차례 중이면 끝난 뒤에 말한다. */
+    fun announce(ctx: Context, text: String) {
+        announced = text
+        announcedAt = SystemClock.elapsedRealtime()
+        // 무엇을 알렸는지는 적지 않는다(다른 세션의 이름이 들어 있다). 어느 세션인지는 Watch 가 id 로 적는다.
+        Diagnostics.log(ctx.applicationContext, "· announce ${text.length} chars")
+        deliver(ctx.applicationContext, text, Watch.silent(ctx))
+    }
+
+    /**
+     * 보고 모드: 자비스 세션의 턴이 끝났다. 폰이 보낸 말의 답은 그 턴이 읽으므로([awaiting]) 여기서는 읽지 않는다 —
+     * 세션이 스스로 한 말(백그라운드 작업이 끝나 덧붙인 말, PC 에서 시킨 일의 답)만 읽는다.
+     */
+    fun jarvisSpoke(ctx: Context, reply: String) {
+        val text = Speakable.clean(reply)
+        val justStopped = stoppedAt > 0 && SystemClock.elapsedRealtime() - stoppedAt < STOP_QUIET_MS
+        val skip = when {
+            awaiting > 0 -> "its turn will read it"
+            justStopped -> "just stopped"
+            text.isBlank() -> "nothing to read"
+            // 폰이 보낸 말의 턴이 방금 읽었거나 읽으려고 붙잡아 둔 글이다. 한참 뒤에 같은 말을 또 한 것은 새 말이다.
+            (text == lastSaid && SystemClock.elapsedRealtime() - lastSaidAt < SAME_REPLY_MS) || held.any { it.text == text } -> "already read"
+            else -> null
+        }
+        Diagnostics.log(ctx.applicationContext, "· jarvis finished on its own: ${skip?.let { "skipped ($it)" } ?: "reading ${text.length} chars"}")
+        if (skip == null) deliver(ctx.applicationContext, text, Watch.silent(ctx))
+    }
+
+    /** 시험용: 들은 것으로 치고 [text] 를 같은 흐름에 넣는다. */
+    fun inject(ctx: Context, text: String, quiet: Boolean) {
+        val app = ctx.applicationContext
+        // 알림의 "끄기"를 누르는 것은 차례가 아니다: 표시를 걸면 내릴 자리가 없다.
+        if (text == PRESS_WATCH_OFF) return Watch.pressOff(app)
+        followUpGen++
+        followUpPending = false
+        followUpPendingHandsFree = false
+        autoListening = false
+        handsFreeTurn = false
+        Diagnostics.quiet = quiet
+        Diagnostics.log(app, "▶ injected ${text.length} chars (quiet=$quiet)")
+        Speaker.stop()
+        heard(app, text)
+    }
+
+    /** "멈춰": 기다리지 않고 바로 세션이 하던 일을 끊는다. 잘못 들어 끊겨도 다시 시키면 되지만, 늦게 끊기면 되돌릴 수 없다. */
+    private fun stop(app: Context, link: Link) {
+        val quiet = Diagnostics.quiet
+        mine = Mine.SENDING
+        keepAwake(app)
+        thread(name = "jarvis-stop") {
+            val result = try {
+                val agents = AgentWorld.snapshot(link).getJSONArray("agents")
+                when (val pick = Turn.pick((0 until agents.length()).map(agents::getJSONObject))) {
+                    is Turn.Pick.Found -> {
+                        AgentWorld.stop(link, pick.agent.getString("id"))
+                        Result("OK stopped", "멈췄습니다.")
+                    }
+                    is Turn.Pick.None -> Result("FAIL no session named ${Turn.NAME}", NO_SESSION)
+                    is Turn.Pick.Many -> Result("FAIL ${pick.count} sessions named ${Turn.NAME}", "${many(pick.count)} 멈추지 않았습니다.")
+                }
+            } catch (e: AgentWorldError) {
+                Result("FAIL ${e.status} ${e.code ?: ""}".trim(), e.say)
+            } catch (e: Exception) {
+                Result("FAIL ${e.javaClass.simpleName}: ${e.message}", UNREACHABLE)
+            }
+            main.post {
+                Diagnostics.log(app, "■ stop ${result.log}")
+                if (result.log.startsWith("OK")) {
+                    stops++
+                    stoppedAt = SystemClock.elapsedRealtime()
+                } else Hud.alert()
+                release(app)
+                result.say?.let { say(app, it, silent = quiet, lead = if (result.log.startsWith("OK")) null else Earcon.ERROR) }
+            }
+        }
+    }
+
+    private fun send(app: Context, link: Link, text: String) {
+        mine = Mine.SENDING
+        val quiet = Diagnostics.quiet
+        val handsFree = handsFreeTurn
+        handsFreeTurn = false
+        val turn = ++turns
+        val stopsAtSend = stops
+        // 화면에 보인 것은 들은 말뿐이다. 세션에는 "방금 그거"가 무엇인지 알 수 있게 한 줄을 덧붙여 보낸다.
+        val wire = if (announcedAt > 0 && startedAtNow() - announcedAt < ANNOUNCED_CONTEXT_MS) {
+            announcedAt = 0
+            "$text\n\n(참고: 폰의 보고 기능이 방금 사용자에게 이렇게 알렸음 — \"$announced\")"
+        } else text
+        val startedAt = SystemClock.elapsedRealtime()
+        thread(name = "jarvis-turn-$turn") {
+            var sent = false
+            val result = try {
+                val agents = AgentWorld.snapshot(link).getJSONArray("agents")
+                when (val pick = Turn.pick((0 until agents.length()).map(agents::getJSONObject))) {
+                    is Turn.Pick.None -> Result("FAIL no session named ${Turn.NAME}", NO_SESSION)
+                    is Turn.Pick.Many -> Result("FAIL ${pick.count} sessions named ${Turn.NAME}", "${many(pick.count)} 보내지 않았습니다.")
+                    is Turn.Pick.Found -> {
+                        val session = SessionView.from(pick.agent)
+                        AgentWorld.prompt(link, session.id, wire)
+                        sent = true
+                        val sentMs = SystemClock.elapsedRealtime() - startedAt
+                        main.post {
+                            awaiting++
+                            open += turn
+                            Speaker.earcon(app, Earcon.SENT, quiet)
+                            Diagnostics.log(app, "· turn $turn sent in $sentMs ms")
+                            release(app)
+                            main.postDelayed({ thinking(app, turn, quiet) }, THINKING_CUE_MS)
+                        }
+                        await(app, link, session.id, Baseline(wire, session.logUpdatedAt), startedAt)
+                    }
+                }
+            } catch (e: AgentWorldError) {
+                Result("FAIL ${e.status} ${e.code ?: ""}".trim(), e.say)
+            } catch (e: IOException) {
+                Result("FAIL ${e.javaClass.simpleName}: ${e.message}", UNREACHABLE)
+            } catch (e: Exception) {
+                Result("FAIL ${e.javaClass.simpleName}: ${e.message}", "예상하지 못한 오류가 났습니다.")
+            }
+            val wasSent = sent
+            main.post {
+                val stopped = stops != stopsAtSend
+                Diagnostics.log(app, "■ turn $turn ${result.log}${if (stopped) " — 멈춘 턴이라 읽지 않음" else ""}")
+                if (wasSent) awaiting-- else release(app)
+                open -= turn
+                val failed = !result.log.startsWith("OK") && !result.log.startsWith("MERGED")
+                if (!stopped && failed) Hud.alert()
+                if (!stopped) result.say?.let {
+                    deliver(app, it, silent = quiet, lead = if (failed) Earcon.ERROR else null, followUp = !failed, handsFree = handsFree)
+                }
+                keepAwake(app)
+            }
+        }
+    }
+
+    private fun startedAtNow() = SystemClock.elapsedRealtime()
+
+    /** 보낸 턴의 답이 아직 없으면 "생각 중" 소리를 한 번. 사용자가 말하는 중이거나 다른 말을 읽는 중이면 내지 않는다. */
+    private fun thinking(app: Context, turn: Int, quiet: Boolean) {
+        if (turn !in open || Listener.listening || mine != Mine.NONE || Speaker.busy) return
+        Speaker.earcon(app, Earcon.THINKING, quiet)
+    }
+
+    private const val NO_SESSION = "PC에서 자비스 세션을 찾지 못했습니다."
+    private const val UNREACHABLE = "PC에 닿지 못했습니다."
+    private fun many(n: Int) = "자비스라는 이름의 세션이 ${n}개라 어느 쪽인지 알 수 없어"
+
+    /** 로그에 남길 말과 소리로 할 말. 할 말이 없는 끝도 있다(뒤에 보낸 말에 합쳐진 턴). */
+    private class Result(val log: String, val say: String?)
+
+    private fun await(app: Context, link: Link, paneId: String, base: Baseline, startedAt: Long): Result {
+        val deadline = startedAt + WAIT_LIMIT_MS
+        val follower = Follower(base, paneId, SETTLE_MS)
+        var outcome: Outcome? = null
+        var drops = 0
+        var longestGap = 0L
+        while (outcome == null && SystemClock.elapsedRealtime() < deadline) {
+            try {
+                follower.reconnected()
+                var lastAt = SystemClock.elapsedRealtime()
+                AgentWorld.events(link) { kind, frame ->
+                    val now = SystemClock.elapsedRealtime()
+                    longestGap = maxOf(longestGap, now - lastAt)
+                    lastAt = now
+                    outcome = follower.feed(kind, frame, now)
+                    outcome == null && now < deadline
+                }
+            } catch (e: IOException) {
+                // 못 받는 사유(열쇠, 거절)는 다시 붙어도 그대로다.
+                if (e is AgentWorldError) throw e
+                drops++
+                Diagnostics.log(app, "· stream dropped ($drops): ${e.javaClass.simpleName} ${e.message}")
+                if (drops >= MAX_DROPS) return Result("FAIL stream dropped $drops times", "PC와의 연결이 계속 끊깁니다.")
+                Thread.sleep(2_000)
+            }
+        }
+        val stats = "${(SystemClock.elapsedRealtime() - startedAt) / 1000}s, ${follower.frames} frames, $drops drops, longest gap ${longestGap / 1000}s"
+        return when (val o = outcome) {
+            is Outcome.Reply -> Result("OK reply ${o.text.length} chars ($stats): ${o.text.take(80)}", Speakable.clean(o.text))
+            is Outcome.NeedsInput -> Result(
+                "BLOCKED ($stats)",
+                "PC의 자비스 세션이 확인을 기다립니다. ${Speakable.clean(o.what.orEmpty(), 200)} 이건 PC에서 답해 주셔야 합니다.",
+            )
+            Outcome.NoText -> Result("OK no text ($stats)", "끝냈습니다. 따로 드릴 말씀은 없습니다.")
+            Outcome.Gone -> Result("FAIL session gone ($stats)", "PC의 자비스 세션이 닫혔습니다.")
+            // 답은 뒤에 보낸 말의 턴이 들고 온다.
+            Outcome.Superseded -> Result("MERGED into a later prompt ($stats)", null)
+            else -> Result("TIMEOUT ($stats)", "${WAIT_LIMIT_MS / 60_000}분이 지났지만 아직 작업 중입니다.")
+        }
+    }
+
+    /** 사용자의 차례가 끝났다(보냈든, 못 보냈든, 아무 말도 안 했든): 그동안 붙잡아 둔 답을 읽는다. */
+    private fun release(app: Context) {
+        mine = Mine.NONE
+        if (Diagnostics.quiet) {
+            Diagnostics.quiet = false
+            Diagnostics.log(app, "· 소리 없는 시험 차례 끝")
+        }
+        val waiting = held.toList()
+        held.clear()
+        if (waiting.isNotEmpty()) Diagnostics.log(app, "· 붙잡아 둔 답 ${waiting.size}개를 읽음")
+        waiting.forEach { say(app, it.text, it.silent, it.lead, it.followUp, it.handsFree) }
+        keepAwake(app)
+    }
+
+    private fun deliver(
+        app: Context,
+        text: String,
+        silent: Boolean = false,
+        lead: Earcon? = null,
+        followUp: Boolean = false,
+        handsFree: Boolean = false,
+    ) {
+        if (Listener.listening || mine != Mine.NONE || ackPending) {
+            held += Line(text, silent, lead, followUp, handsFree)
+            Diagnostics.log(app, "· 사용자 차례라 답을 붙잡아 둠 (${if (Listener.listening) "듣는 중" else if (ackPending) "호출 응답" else mine.name})")
+        } else say(app, text, silent, lead, followUp, handsFree)
+    }
+
+    private fun say(
+        app: Context,
+        text: String,
+        silent: Boolean = false,
+        lead: Earcon? = null,
+        followUp: Boolean = false,
+        handsFree: Boolean = false,
+    ) {
+        val now = SystemClock.elapsedRealtime()
+        val isError = lead == Earcon.ERROR
+        if (TurnPolicy.shouldSuppressDuplicate(text, lastSaid, now - lastSaidAt, SAME_REPLY_MS, isError)) return
+        if (!isError) {
+            lastSaid = text
+            lastSaidAt = now
+        }
+        if (silent) {
+            Hud.said(text)
+            Diagnostics.log(app, "· (소리 없이) ${text.length} chars")
+        } else {
+            val gen = followUpGen
+            Speaker.say(app, text, lead) { completed ->
+                if (!followUp) return@say
+                if (gen != followUpGen) {
+                    Diagnostics.log(app, "· 이어 듣기 건너뜀 (다른 호출로 취소됨)")
+                    return@say
+                }
+                scheduleFollowUp(app, completed, handsFree)
+            }
+        }
+    }
+
+    /** 답을 다 말한 뒤 잠깐 쉬고 이어서 듣는다(스피커 잔향과 화면 이탈을 거른다). */
+    private fun scheduleFollowUp(app: Context, completed: Boolean, handsFree: Boolean) {
+        followUpBlockReason(app, completed, handsFree)?.let { reason ->
+            Diagnostics.log(app, "· 이어 듣기 건너뜀 ($reason)")
+            return
+        }
+        val gen = ++followUpGen
+        followUpPending = true
+        followUpPendingHandsFree = handsFree
+        keepAwake(app)
+        main.postDelayed({
+            followUpPending = false
+            followUpPendingHandsFree = false
+            if (gen != followUpGen) {
+                Diagnostics.log(app, "· 이어 듣기 건너뜀 (대기 중 취소됨)")
+                keepAwake(app)
+                return@postDelayed
+            }
+            followUpBlockReason(app, completed = true, handsFree = handsFree)?.let { reason ->
+                Diagnostics.log(app, "· 이어 듣기 건너뜀 ($reason)")
+                keepAwake(app)
+                return@postDelayed
+            }
+            autoListening = true
+            handsFreeTurn = handsFree
+            Diagnostics.log(app, if (handsFree) "· 답 끝 — 핸즈프리 이어서 듣기" else "· 답 끝 — 이어서 듣기")
+            Listener.toggle(app, "follow-up")
+            keepAwake(app)
+        }, FOLLOW_UP_DELAY_MS)
+    }
+
+    private fun followUpBlockReason(app: Context, completed: Boolean, handsFree: Boolean): String? = TurnPolicy.followUpBlockReason(
+        enabled = followUp(app),
+        uiVisible = uiVisible,
+        isReply = true,
+        silent = Diagnostics.quiet,
+        completed = completed,
+        listening = Listener.listening,
+        userTurn = mine,
+        awaiting = awaiting,
+        speakerBusy = Speaker.busy,
+        handsFree = handsFree,
+    )
+
+    // 화면이 꺼지면 CPU 가 잠들어 전송 대기 뒤의 전송도, 답을 기다리는 스트림도 멎는다. 할 일이 남은 동안만 깨워 둔다.
+    private fun keepAwake(app: Context) {
+        val busy = Listener.listening || mine != Mine.NONE || awaiting > 0 || followUpPending || ackPending
+        if (busy && wakeLock?.isHeld != true) {
+            wakeLock = app.getSystemService(PowerManager::class.java)
+                .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "jarvis:turn").apply { acquire(WAIT_LIMIT_MS + 120_000L) }
+        } else if (!busy) {
+            wakeLock?.takeIf { it.isHeld }?.release()
+            wakeLock = null
+        }
+    }
+}

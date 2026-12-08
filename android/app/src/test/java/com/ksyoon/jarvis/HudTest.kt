@@ -1,0 +1,117 @@
+package com.ksyoon.jarvis
+
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class HudTest {
+    @Test
+    fun theUsersTurnShowsBeforeTheReplyAndTheReplyBeforeWaiting() {
+        // 듣는 중에는 다른 것이 함께 일어나도 듣는 중이 보인다.
+        assertEquals(Phase.LISTENING, HudState(listening = true, user = UserTurn.CONFIRMING, speaking = "답", awaiting = 2).phase())
+        // 전송 대기 중에는 붙잡아 두지 못한 말(이전 답의 끝)이 소리로 이어져도 전송 대기로 보인다: 지금 누르면 취소된다.
+        assertEquals(Phase.CONFIRMING, HudState(user = UserTurn.CONFIRMING, speaking = "이전 답", heard = "들은 말").phase())
+        assertEquals(Phase.SENDING, HudState(user = UserTurn.SENDING, awaiting = 1).phase())
+        // 다른 답을 기다리는 중에 온 보고를 읽는 것은 말하는 중이다.
+        assertEquals(Phase.SPEAKING, HudState(speaking = "보고", awaiting = 1).phase())
+        assertEquals(Phase.THINKING, HudState(awaiting = 1).phase())
+        assertEquals(Phase.IDLE, HudState().phase())
+    }
+
+    @Test
+    fun anAlertLastsUntilItsTimeAndDoesNotRelabelListening() {
+        val s = HudState(alertUntil = 1_000L)
+        assertTrue(s.alert(999L))
+        assertFalse(s.alert(1_000L))
+        assertEquals("ALERT", s.label(500L).first)
+        assertEquals("STANDBY", s.label(1_500L).first)
+        assertEquals("LISTENING", s.copy(listening = true).label(500L).first)
+    }
+
+    @Test
+    fun anAlertStaysWhileItsExplanationIsSpokenAndAMomentAfter() {
+        val raised = HudState().raiseAlert(1_000L)
+        // 음성 엔진이 뜨는 데 시간이 걸려 설명은 경고 뒤 몇 초 만에 읽히기 시작할 수 있다.
+        val speaking = raised.startSpeaking("오류. 속삭이 응답하지 않습니다", 5_000L)
+        assertTrue(speaking.alert(1_000L + HudState.ALERT_MS + 10_000L))
+        val done = speaking.stopSpeaking(20_000L)
+        assertTrue(done.alert(20_000L + HudState.ALERT_AFTER_MS - 1))
+        assertFalse(done.alert(20_000L + HudState.ALERT_AFTER_MS))
+        // 경고가 없을 때 읽는 말은 경고를 켜지 않는다.
+        assertFalse(HudState().startSpeaking("보고", 5_000L).alert(5_001L))
+        // 들은 말을 그대로 읽는 것(연결이 없을 때)은 자비스의 말로 남지 않는다.
+        assertEquals("", HudState(heard = "들은 말").startSpeaking("들은 말", 1L).reply)
+        assertEquals("답", HudState(heard = "들은 말").startSpeaking("답", 1L).reply)
+    }
+
+    @Test
+    fun theCountdownRunsDownToTheSendAndSaysTapToCancel() {
+        val waiting = HudState(user = UserTurn.CONFIRMING, sendFrom = 1_000L, sendAt = 2_000L)
+        assertEquals(1f, waiting.countdown(1_000L), 0.001f)
+        assertEquals(0.5f, waiting.countdown(1_500L), 0.001f)
+        assertEquals(0f, waiting.countdown(4_000L), 0f)
+        assertEquals("CONFIRM" to "곧 보냅니다 · 누르면 취소", waiting.label(1_500L))
+        // 시계를 걸기 전(사용자 차례가 막 바뀐 순간)은 가득 찬 채로 보인다.
+        assertEquals(1f, HudState(user = UserTurn.CONFIRMING).countdown(5_000L), 0f)
+        assertEquals(0f, HudState().countdown(2_000L), 0f)
+    }
+
+    @Test
+    fun soksakPeakDecibelsMapToZeroForRoomNoiseAndOneForCloseSpeech() {
+        assertEquals(0f, HudState.levelOf(-90f), 0f)
+        assertEquals(0f, HudState.levelOf(-55f), 0f)
+        assertEquals(0.5f, HudState.levelOf(-32.5f), 0.001f)
+        assertEquals(1f, HudState.levelOf(-10f), 0f)
+        assertEquals(1f, HudState.levelOf(0f), 0f)
+    }
+
+    @Test
+    fun theSpokenPositionComesFromTheEngineOrFromTime() {
+        val text = "가나다라마바사아자차카타파하"
+        val s = HudState(speaking = text, speakingFrom = 1_000L)
+        assertEquals(0, s.spokenChars(1_000L))
+        assertEquals(7, s.spokenChars(1_000L + 1_000L * 7 / HudState.CHARS_PER_SECOND.toLong()))
+        assertEquals(text.length, s.spokenChars(60_000L))
+        assertEquals(3, s.copy(spokenTo = 3).spokenChars(60_000L))
+        assertEquals(0, HudState().spokenChars(60_000L))
+    }
+
+    @Test
+    fun aLongReplyIsWindowedAroundWhereItIsBeingRead() {
+        assertEquals(0..4, captionWindow("짧은 답.", 2, 150))
+        val long = (1..60).joinToString(" ") { "말$it" }
+        val start = captionWindow(long, 0, 40)
+        assertEquals(0, start.first)
+        assertEquals(40, start.count())
+        val later = captionWindow(long, 150, 40)
+        assertTrue(later.first in 1..150)
+        assertTrue("시작이 낱말 머리: '${long.substring(later)}'", long[later.first - 1] == ' ')
+        assertTrue(150 in later)
+        val end = captionWindow(long, long.length, 40)
+        assertEquals(long.length - 1, end.last)
+    }
+
+    @Test
+    fun sessionsAreListedBlockedFirstThenWorkingThenDoneThenTheRest() {
+        fun a(id: String, status: String) = JSONObject().put("id", id).put("status", status).put("name", "n$id").put("workspaceLabel", "w")
+        val snap = JSONObject().put("agents", JSONArray(listOf(a("1", "idle"), a("2", "done"), a("3", "working"), a("4", "blocked"), a("5", "working"), a("6", "starting"))))
+        val list = HudSession.list(snap)
+        assertEquals(listOf("4", "3", "5", "2", "1", "6"), list.map { it.id })
+        assertEquals(HudSession.Status.IDLE, list.last().status)
+        assertEquals("n4", list.first().name)
+        assertEquals(emptyList<HudSession>(), HudSession.list(JSONObject()))
+    }
+
+    @Test
+    fun amongSessionsInTheSameStateTheMostRecentlyChangedComesFirst() {
+        fun a(id: String, status: String, at: Double?) = JSONObject().put("id", id).put("status", status).apply { if (at != null) put("logUpdatedAt", at) }
+        // 실제 폰 화면(2026-12-07)처럼 끝난 세션만 여럿일 때: 방금 끝난 것이 위로.
+        val snap = JSONObject().put("agents", JSONArray(listOf(
+            a("old", "done", 1_000.0), a("unknown", "done", null), a("new", "done", 9_000.0), a("mid", "done", 5_000.0), a("work", "working", 1.0),
+        )))
+        assertEquals(listOf("work", "new", "mid", "old", "unknown"), HudSession.list(snap).map { it.id })
+    }
+}

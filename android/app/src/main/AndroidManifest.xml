@@ -1,0 +1,115 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <!-- Agent World(테일넷의 PC)와 https 로 말한다. -->
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- 화면이 꺼진 뒤의 "N초 뒤 듣기"가 기기가 잠들어도 돌게 한다. -->
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+
+    <!-- Android 11+: 다른 앱의 인식 서비스(속삭)와 TTS 엔진을 보려면 선언해야 한다. -->
+    <queries>
+        <intent>
+            <action android:name="android.speech.RecognitionService" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.TTS_SERVICE" />
+        </intent>
+        <!-- 준비 상태 점검: 속삭의 인식 서비스가 꺼져 있어도 속삭이 깔려 있는지 보고, 그 앱을 열 수 있게. -->
+        <package android:name="io.github.kyongsikyoon.soksak" />
+        <package android:name="io.github.kyongsikyoon.soksak.lab" />
+    </queries>
+
+    <application
+        android:allowBackup="false"
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher"
+        android:label="@string/app_name"
+        android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
+
+        <activity
+            android:name=".MainActivity"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <!-- 연결 설정과 시험 도구. HUD 의 SETUP 에서 연다. -->
+        <activity
+            android:name=".SettingsActivity"
+            android:exported="false"
+            android:label="설정" />
+
+        <activity
+            android:name=".DiagnosticsActivity"
+            android:exported="false"
+            android:label="진단" />
+
+        <!-- 이어폰 버튼 길게 누르기 등이 보내는 음성 명령(화면 켜짐: VOICE_COMMAND, 화면 꺼짐·잠금: VOICE_SEARCH_HANDS_FREE).
+             taskAffinity="" 로 자비스 앱 본체(MainActivity)가 뒤에서 끌려 올라오지 않게 막는다. -->
+        <activity
+            android:name=".VoiceCommandActivity"
+            android:exported="true"
+            android:taskAffinity=""
+            android:noHistory="true"
+            android:excludeFromRecents="true"
+            android:showWhenLocked="true"
+            android:theme="@android:style/Theme.NoDisplay">
+            <intent-filter>
+                <action android:name="android.intent.action.VOICE_COMMAND" />
+                <action android:name="android.speech.action.VOICE_SEARCH_HANDS_FREE" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity>
+
+        <!-- 화면이 꺼진 동안에도 듣기를 시작할 수 있게 마이크 자격을 쥐고 있는 서비스. -->
+        <service
+            android:name=".ListenService"
+            android:exported="false"
+            android:foregroundServiceType="microphone" />
+
+        <!-- 호출어("헤이 자비스") 상시 감지 서비스. 사용자가 설정에서 켰을 때만 돈다. -->
+        <service
+            android:name=".WakeWordService"
+            android:exported="false"
+            android:foregroundServiceType="microphone" />
+
+        <!-- 보고 모드 알림의 "끄기". 이 앱이 만든 PendingIntent 만 부른다. -->
+        <receiver android:name=".WatchReceiver" android:exported="false" />
+
+        <!-- 디지털 어시스턴트 자리. 설정의 "디지털 어시스턴트 앱"에서 고르면 시스템이 묶는다. -->
+        <service
+            android:name=".JarvisInteractionService"
+            android:exported="true"
+            android:permission="android.permission.BIND_VOICE_INTERACTION">
+            <intent-filter>
+                <action android:name="android.service.voice.VoiceInteractionService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.voice_interaction"
+                android:resource="@xml/voice_interaction_service" />
+        </service>
+
+        <service
+            android:name=".JarvisSessionService"
+            android:exported="true"
+            android:permission="android.permission.BIND_VOICE_INTERACTION" />
+
+        <!-- 어시스턴트 선언이 요구해서 두는 자리. 실제 인식은 속삭이 한다. -->
+        <service
+            android:name=".StubRecognitionService"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.speech.RecognitionService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.speech"
+                android:resource="@xml/recognition_service" />
+        </service>
+    </application>
+</manifest>

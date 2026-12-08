@@ -1,0 +1,192 @@
+package com.ksyoon.jarvis
+
+import org.json.JSONObject
+
+/** 세션이 한 일 하나(Agent World 의 `Activity`): 사용자 말(user), 도구 호출(tool), 세션이 쓴 글(text). */
+data class Act(val kind: String, val text: String)
+
+/** 자비스 세션의 지금 모습. Agent World 스냅샷의 `AgentView` 에서 필요한 것만. */
+data class SessionView(
+    val id: String,
+    val status: String,
+    val lastPrompt: String?,
+    val lastReply: String?,
+    val logUpdatedAt: Double?,
+    val recent: List<Act>,
+    /** 세션이 사용자 답을 기다리며 멈춰 있을 때 그 질문이나 요청. */
+    val pending: String?,
+) {
+    companion object {
+        fun from(a: JSONObject): SessionView {
+            val recent = a.optJSONArray("recent")
+            val pending = a.optJSONObject("pending")
+            val question = pending?.optJSONArray("questions")?.optJSONObject(0)?.optString("question")
+            return SessionView(
+                id = a.getString("id"),
+                status = a.optString("status"),
+                lastPrompt = a.optString("lastPrompt").ifEmpty { null },
+                lastReply = a.optString("lastReply").ifEmpty { null },
+                logUpdatedAt = if (a.has("logUpdatedAt") && !a.isNull("logUpdatedAt")) a.getDouble("logUpdatedAt") else null,
+                recent = (0 until (recent?.length() ?: 0)).map { i ->
+                    recent!!.getJSONObject(i).let { Act(it.optString("kind"), it.optString("text")) }
+                },
+                pending = question?.ifBlank { null } ?: pending?.optString("detail")?.ifBlank { null },
+            )
+        }
+    }
+}
+
+/** 보내기 직전에 잡아 둔 기준: 무엇을 보냈고, 그때 세션 로그가 어디까지였는지. */
+data class Baseline(val sent: String, val logUpdatedAt: Double?)
+
+sealed interface Outcome {
+    /** 아직 일하는 중이거나, 보낸 말이 아직 세션에 닿지 않았다. */
+    data object Waiting : Outcome
+
+    /** 턴이 끝났고 세션이 쓴 글이 있다. */
+    data class Reply(val text: String) : Outcome
+
+    /**
+     * 턴은 끝났다는데 로그의 마지막이 세션의 글이 아니다 — 상태가 로그보다 한 박자 먼저 온 것일 수 있다. 잠깐 더 본 뒤에도
+     * 그대로면, 이 턴에서 쓴 글이 있었으면 그것([fallback])을, 없었으면 [NoText] 를 낸다.
+     */
+    data class Unsettled(val fallback: String?) : Outcome
+
+    /** 턴이 끝났고 세션이 쓴 글이 없다. */
+    data object NoText : Outcome
+
+    /** 세션이 사용자 답을 기다리며 멈췄다(질문, 권한 확인). */
+    data class NeedsInput(val what: String?) : Outcome
+
+    /** 세션이 사라졌다. */
+    data object Gone : Outcome
+
+    /** 이 말이 세션에 닿은 뒤, 턴이 끝나기 전에 다른 말이 마지막 지시가 됐다. 답은 그 말의 턴에 합쳐져 나온다. */
+    data object Superseded : Outcome
+}
+
+/**
+ * 보낸 말에 대한 턴이 끝났는지를 **기준과 지금 모습만으로** 가린다. 이벤트가 온 순서에 기대지 않는다 —
+ * 스트림이 끊겼다 붙으면 중간이 빠진 전체 스냅샷이 다시 오기 때문이다.
+ *
+ * 실제 스트림(2026-12-07)에서 본 함정 둘을 피한다:
+ * - 프롬프트가 닿는 순간 Agent World 가 직전 턴을 "봤음"으로 바꾸면서 `idle` 이 한 번 온다. 이때 `lastReply` 는
+ *   아직 **직전** 답이고 상태가 바뀐 시각도 새것이다. 로그는 그대로이므로 로그가 움직였는지로 거른다.
+ * - `lastReply` 는 새 프롬프트에 지워지지 않고, 일하는 중에는 중간 글로 덮인다. 턴이 끝난 뒤에만 읽는다.
+ *
+ * 같이 확인한 것: 도구를 여러 번 쓰는 긴 턴에서도 중간에 `done`·`idle` 은 오지 않았고, 세션이 일하는 중에 보낸 말은
+ * 줄을 섰다가(`queued`) 받아들여질 때 `lastPrompt` 가 그 말로 바뀌었다.
+ */
+object Turn {
+    const val NAME = "jarvis"
+
+    sealed interface Pick {
+        data class Found(val agent: JSONObject) : Pick
+        data object None : Pick
+        data class Many(val count: Int) : Pick
+    }
+
+    /** 스냅샷의 세션들 중 자비스 세션. 이름으로 찾고, 없거나 여럿이면 고르지 않는다. */
+    fun pick(agents: List<JSONObject>): Pick {
+        val named = agents.filter { it.optString("name") == NAME }
+        return when (named.size) {
+            0 -> Pick.None
+            1 -> Pick.Found(named[0])
+            else -> Pick.Many(named.size)
+        }
+    }
+
+    fun judge(base: Baseline, now: SessionView?): Outcome {
+        if (now == null) return Outcome.Gone
+        if (now.status == "blocked") return Outcome.NeedsInput(now.pending)
+        if (now.status != "done" && now.status != "idle") return Outcome.Waiting
+        if (!landed(base, now)) return Outcome.Waiting
+        val reply = now.lastReply?.ifBlank { null }
+        return if (reply != null && now.recent.lastOrNull()?.kind == "text") Outcome.Reply(reply)
+        else Outcome.Unsettled(reply.takeIf { wroteAfterPrompt(now.recent) })
+    }
+
+    /** 보낸 말이 세션에 닿아 지금의 마지막 지시인지: 로그가 기준보다 움직였고 마지막 지시가 그 말이다. */
+    fun landed(base: Baseline, now: SessionView): Boolean {
+        val logMoved = now.logUpdatedAt != null && (base.logUpdatedAt == null || now.logUpdatedAt > base.logUpdatedAt)
+        return logMoved && samePrompt(now.lastPrompt, base.sent)
+    }
+
+    /** 마지막 사용자 말 뒤에 세션이 쓴 글이 있는지. 최근 활동은 16개만 오므로 사용자 말이 밀려나 없을 수도 있다. */
+    internal fun wroteAfterPrompt(recent: List<Act>): Boolean {
+        for (act in recent.asReversed()) {
+            if (act.kind == "text") return true
+            if (act.kind == "user") return false
+        }
+        return false
+    }
+
+    /**
+     * 세션의 마지막 지시가 보낸 말인지. Agent World 가 스스로 견주는 방식과 같게 본다: 공백을 다 빼고 앞 40자 —
+     * 세션 로그에는 줄바꿈이 사라지거나 뒤가 잘려 "…" 가 붙은 꼴로 적히기도 한다.
+     */
+    internal fun samePrompt(last: String?, sent: String): Boolean =
+        last != null && head(last.removeSuffix("…")) == head(sent)
+
+    private fun head(s: String) = s.replace(Regex("\\s+"), "").take(40)
+}
+
+/**
+ * 이벤트 스트림의 프레임을 받아 자비스 세션의 지금 모습을 따라가고, 턴이 끝나면 그 결과를 낸다.
+ * 스트림이 끊겼다 다시 붙으면 [reconnected] 를 부른다 — 첫 프레임이 전체 스냅샷으로 다시 온다.
+ */
+class Follower(private val base: Baseline, private val paneId: String, private val settleMs: Long) {
+    private var known = false
+    private var current: JSONObject? = null
+    private var unsettledSince = -1L
+    private var landed = false
+    var frames = 0
+        private set
+
+    fun reconnected() {
+        known = false
+    }
+
+    /** [kind] 는 "snapshot"(전체), "patch"(바뀐 세션만), "keepalive". 턴이 끝났으면 결과, 아니면 null. */
+    fun feed(kind: String, frame: JSONObject, nowMs: Long): Outcome? {
+        if (kind != "keepalive") {
+            frames++
+            val mine = find(frame)
+            when {
+                kind == "snapshot" -> {
+                    known = true
+                    current = mine
+                }
+                mine != null -> current = mine
+                // 패치의 `order` 는 지금 있는 세션 전부다. 거기 없으면 사라진 것.
+                absent(frame) -> current = null
+            }
+        }
+        // 전체 스냅샷을 받기 전에는 세션이 없는 것인지 아직 못 본 것인지 모른다.
+        if (!known) return null
+        val view = current?.let(SessionView::from)
+        // 일하는 중에 뒤따라 보낸 말은 줄을 섰다가 같은 턴 안에서 받아들여진다. 그러면 이 말의 답은 따로 나오지 않는다.
+        if (view != null) {
+            if (Turn.landed(base, view)) landed = true else if (landed) return Outcome.Superseded
+        }
+        return when (val outcome = Turn.judge(base, view)) {
+            is Outcome.Unsettled -> {
+                if (unsettledSince < 0) unsettledSince = nowMs
+                if (nowMs - unsettledSince < settleMs) null else outcome.fallback?.let(Outcome::Reply) ?: Outcome.NoText
+            }
+            else -> outcome.takeIf { it != Outcome.Waiting }.also { unsettledSince = -1L }
+        }
+    }
+
+    private fun find(frame: JSONObject): JSONObject? {
+        val agents = frame.optJSONArray("agents") ?: return null
+        for (i in 0 until agents.length()) agents.getJSONObject(i).let { if (it.optString("id") == paneId) return it }
+        return null
+    }
+
+    private fun absent(patch: JSONObject): Boolean {
+        val order = patch.optJSONArray("order") ?: return false
+        for (i in 0 until order.length()) if (order.optString(i) == paneId) return false
+        return true
+    }
+}
