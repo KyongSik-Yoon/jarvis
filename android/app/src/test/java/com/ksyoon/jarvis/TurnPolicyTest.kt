@@ -179,4 +179,32 @@ class TurnPolicyTest {
         // 연속 실패 안내는 10초 안이어도 항상 읽는다.
         assertFalse(TurnPolicy.shouldSuppressDuplicate("PC에 닿지 못했습니다.", "PC에 닿지 못했습니다.", 3_000L, 10_000L, isError = true))
     }
+
+    @Test
+    fun 코어_재터치는_듣기_전송대기_말하기_호출응답을_취소하고_대기에서만_시작한다() {
+        assertEquals(
+            TurnPolicy.CoreTapAction.START,
+            TurnPolicy.coreTapAction(listening = false, ackPending = false, userTurn = UserTurn.NONE, speakerBusy = false),
+        )
+        assertEquals(
+            TurnPolicy.CoreTapAction.CANCEL,
+            TurnPolicy.coreTapAction(listening = true, ackPending = false, userTurn = UserTurn.NONE, speakerBusy = false),
+        )
+        assertEquals(
+            TurnPolicy.CoreTapAction.CANCEL,
+            TurnPolicy.coreTapAction(listening = false, ackPending = true, userTurn = UserTurn.NONE, speakerBusy = false),
+        )
+        assertEquals(
+            TurnPolicy.CoreTapAction.CANCEL,
+            TurnPolicy.coreTapAction(listening = false, ackPending = false, userTurn = UserTurn.CONFIRMING, speakerBusy = false),
+        )
+        assertEquals(
+            TurnPolicy.CoreTapAction.CANCEL,
+            TurnPolicy.coreTapAction(listening = false, ackPending = false, userTurn = UserTurn.NONE, speakerBusy = true),
+        )
+        assertEquals(
+            TurnPolicy.CoreTapAction.IGNORE,
+            TurnPolicy.coreTapAction(listening = false, ackPending = false, userTurn = UserTurn.SENDING, speakerBusy = false),
+        )
+    }
 }

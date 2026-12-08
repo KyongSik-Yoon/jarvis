@@ -197,6 +197,29 @@ object Conversation {
         keepAwake(app)
     }
 
+    /**
+     * 화면(HUD·오버레이)의 코어를 터치했을 때의 동작.
+     * 듣기·호출 응답·전송 대기·말하기 중이면 별도 버튼 없이 코어 재터치로 즉시 취소하고(true 반환),
+     * 대기 중이거나 답을 기다리는 중이면 듣기를 시작한다(false 반환).
+     */
+    fun tapCore(ctx: Context, source: String): Boolean {
+        val app = ctx.applicationContext
+        return when (TurnPolicy.coreTapAction(Listener.listening, ackPending, mine, Speaker.busy)) {
+            TurnPolicy.CoreTapAction.CANCEL -> {
+                cancel(app, "$source-core-cancel")
+                true
+            }
+            TurnPolicy.CoreTapAction.IGNORE -> {
+                Diagnostics.log(app, "· 보내는 중 — 기다리세요 (trigger=$source)")
+                false
+            }
+            TurnPolicy.CoreTapAction.START -> {
+                trigger(app, source)
+                false
+            }
+        }
+    }
+
     /** 진행 중인 듣기·호출 응답·전송 대기·말하기를 즉시 완전히 취소한다(받아쓰기나 전송으로 넘어가지 않는다). */
     fun cancel(ctx: Context, reason: String = "user") {
         val app = ctx.applicationContext

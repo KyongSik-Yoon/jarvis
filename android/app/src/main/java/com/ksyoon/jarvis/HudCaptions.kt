@@ -100,7 +100,8 @@ class HudCaptions(context: Context, private val compact: Boolean) {
                 val tail = if (w.last < said.length - 1) "…" else ""
                 progress(head + said.substring(w.first, w.last + 1) + tail, head.length + (saidSpoken - w.first), HudColors.alpha(lit, 0.48f), lit)
             }
-            p == Phase.LISTENING -> hint("말씀하세요…")
+            p == Phase.LISTENING -> hint(if (compact) "말씀하세요… · 코어 탭으로 취소" else "말씀하세요…")
+            p == Phase.CONFIRMING -> hint(if (compact) "코어를 누르면 취소" else "코어를 한 번 더 누르면 전송이 취소됩니다")
             p == Phase.IDLE && !alert -> hint("무엇을 도와드릴까요, 보스?")
             else -> ""
         }

@@ -35,13 +35,13 @@ class MainActivity : Activity() {
     private lateinit var sessions: SessionsView
     private lateinit var clock: TextView
     private lateinit var readiness: LinearLayout
-    private lateinit var cancelBtn: TextView
+    private lateinit var footerHint: TextView
     private val main = Handler(Looper.getMainLooper())
     private var demo: HudDemo? = null
     private var polls = 0
     private val changed: () -> Unit = {
         captions.render(SystemClock.elapsedRealtime())
-        updateCancelButton()
+        updateFooterHint()
     }
     private val dp by lazy { resources.displayMetrics.density }
 
@@ -55,35 +55,19 @@ class MainActivity : Activity() {
         captions = HudCaptions(this, compact = false)
         core = HudView(this).apply {
             isClickable = true
-            contentDescription = "자비스 코어. 누르면 듣습니다"
+            contentDescription = "자비스 코어. 누르면 듣고, 진행 중 다시 누르면 취소합니다"
             setOnClickListener { tap() }
             onFrame = captions::render
         }
         column.addView(core, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
-        cancelBtn = TextView(this).apply {
-            text = "취소"
-            textSize = 13f
-            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-            setTextColor(HudColors.AMBER)
-            gravity = Gravity.CENTER
-            setPadding(px(22), px(7), px(22), px(7))
-            background = HudTheme.rippleRounded(dp, HudColors.alpha(HudColors.AMBER, 0.12f), HudColors.alpha(HudColors.AMBER, 0.55f), 10f)
-            isClickable = true
-            visibility = View.GONE
-            contentDescription = "듣기 또는 전송 취소"
-            setOnClickListener { Conversation.cancel(this@MainActivity, "hud-cancel") }
-        }
-        column.addView(cancelBtn, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply {
-            gravity = Gravity.CENTER_HORIZONTAL
-            bottomMargin = px(4)
-        })
         column.addView(captions.view, LinearLayout.LayoutParams(MATCH_PARENT, px(192)))
         sessions = SessionsView(this)
         column.addView(sessions, LinearLayout.LayoutParams(MATCH_PARENT, px(206)).apply { topMargin = px(4) })
-        column.addView(mono("코어를 누르거나 측면 버튼을 길게 눌러 말하세요", 11f, HudColors.alpha(HudColors.DIM, 0.8f), 0.02f).apply {
+        footerHint = mono("코어를 누르거나 측면 버튼을 길게 눌러 말하세요", 11f, HudColors.alpha(HudColors.DIM, 0.8f), 0.02f).apply {
             gravity = Gravity.CENTER
             typeface = Typeface.DEFAULT
-        }, LinearLayout.LayoutParams(MATCH_PARENT, px(28)))
+        }
+        column.addView(footerHint, LinearLayout.LayoutParams(MATCH_PARENT, px(28)))
 
         val root = FrameLayout(this).apply {
             background = HudBackdrop(dp)
@@ -112,15 +96,21 @@ class MainActivity : Activity() {
         } ?: startPolling()
         tickClock()
         captions.render(SystemClock.elapsedRealtime())
-        updateCancelButton()
+        updateFooterHint()
         if (demo == null) Readiness.askOnce(this)
         showReadiness()
     }
 
-    private fun updateCancelButton() {
+    private fun updateFooterHint() {
         val phase = Hud.state.phase()
-        val show = demo == null && (phase == Phase.LISTENING || phase == Phase.CONFIRMING || phase == Phase.SPEAKING)
-        cancelBtn.visibility = if (show) View.VISIBLE else View.GONE
+        val cancellable = demo == null && (phase == Phase.LISTENING || phase == Phase.CONFIRMING || phase == Phase.SPEAKING)
+        if (cancellable) {
+            footerHint.text = "코어를 한 번 더 누르면 취소됩니다"
+            footerHint.setTextColor(HudColors.alpha(HudColors.AMBER, 0.85f))
+        } else {
+            footerHint.text = "코어를 누르거나 측면 버튼을 길게 눌러 말하세요"
+            footerHint.setTextColor(HudColors.alpha(HudColors.DIM, 0.8f))
+        }
     }
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
@@ -159,7 +149,7 @@ class MainActivity : Activity() {
         super.onPause()
     }
 
-    /** 코어를 누름: 듣기를 시작하거나(듣는 중이면 끝내거나), 보내기 직전이면 그 전송을 취소하고 다시 듣는다. */
+    /** 코어를 누름: 대기 중이면 듣기를 시작하고, 듣기·전송 대기·말하기 중이면 한 번 더 눌러 즉시 취소한다. */
     private fun tap() {
         core.pulse()
         if (demo != null) return
@@ -167,7 +157,7 @@ class MainActivity : Activity() {
             Readiness.fix(this, Need.MIC) {}
             return
         }
-        Conversation.trigger(this, "hud")
+        Conversation.tapCore(this, "hud")
     }
 
     /** 화면이 보이는 동안 PC 의 세션들을 몇 초마다 받아 온다. 화면을 떠나면 멈춘다. */

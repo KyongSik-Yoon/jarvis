@@ -16,6 +16,27 @@ object TurnPolicy {
         ERROR,
     }
 
+    enum class CoreTapAction {
+        /** 대기 또는 답 기다리는 중: 새로 듣기를 시작한다. */
+        START,
+        /** 듣기·호출 응답·전송 대기·말하기 중: 코어를 한 번 더 누르면 즉시 취소한다. */
+        CANCEL,
+        /** 이미 전송 중: 되돌릴 수 없으므로 무시한다. */
+        IGNORE,
+    }
+
+    /** HUD·오버레이 코어를 터치했을 때의 동작을 결정한다. */
+    fun coreTapAction(
+        listening: Boolean,
+        ackPending: Boolean,
+        userTurn: UserTurn,
+        speakerBusy: Boolean,
+    ): CoreTapAction = when {
+        userTurn == UserTurn.SENDING -> CoreTapAction.IGNORE
+        listening || ackPending || userTurn == UserTurn.CONFIRMING || speakerBusy -> CoreTapAction.CANCEL
+        else -> CoreTapAction.START
+    }
+
     private val ALWAYS_HANDS_FREE_TRIGGERS = setOf(
         "voice-command",
         "wake-word-bt",

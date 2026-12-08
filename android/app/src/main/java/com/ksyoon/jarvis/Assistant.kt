@@ -91,7 +91,6 @@ class JarvisSession(context: Context) : VoiceInteractionSession(context) {
     private var card: View? = null
     private var core: HudView? = null
     private var captions: HudCaptions? = null
-    private var cancelBtn: TextView? = null
     private var shown = false
     private var pendingSlide = false
     private var closing = false
@@ -99,14 +98,7 @@ class JarvisSession(context: Context) : VoiceInteractionSession(context) {
     private val changed: () -> Unit = {
         captions?.render(SystemClock.elapsedRealtime())
         core?.invalidate()
-        updateCancelButton()
         scheduleDismiss()
-    }
-
-    private fun updateCancelButton() {
-        val phase = Hud.state.phase()
-        val show = phase == Phase.LISTENING || phase == Phase.CONFIRMING || phase == Phase.SPEAKING
-        cancelBtn?.visibility = if (show) View.VISIBLE else View.GONE
     }
 
     /** 200ms 폴링 대신 상태 변화 시점에만 정확한 시각으로 자동 닫기를 1회 예약한다. */
@@ -147,11 +139,11 @@ class JarvisSession(context: Context) : VoiceInteractionSession(context) {
         val cap = HudCaptions(context, compact = true)
         val cView = HudView(context, corners = false).apply {
             isClickable = true
-            contentDescription = "자비스 코어. 누르면 듣기를 멈추거나 다시 듣습니다"
+            contentDescription = "자비스 코어. 누르면 듣기를 시작하고, 진행 중 다시 누르면 취소합니다"
             onFrame = cap::render
             setOnClickListener {
                 pulse()
-                Conversation.trigger(context, "overlay")
+                Conversation.tapCore(context, "overlay")
             }
         }
         captions = cap
@@ -164,23 +156,6 @@ class JarvisSession(context: Context) : VoiceInteractionSession(context) {
             cornerRadius = 24 * dp
             setStroke((1 * dp).toInt(), HudColors.alpha(HudColors.CYAN, 0.3f))
         }
-        val cancel = TextView(context).apply {
-            text = "취소"
-            textSize = 12f
-            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-            setTextColor(HudColors.AMBER)
-            gravity = Gravity.CENTER
-            setPadding((12 * dp).toInt(), (8 * dp).toInt(), (12 * dp).toInt(), (8 * dp).toInt())
-            background = HudTheme.rippleRounded(dp, HudColors.alpha(HudColors.AMBER, 0.12f), HudColors.alpha(HudColors.AMBER, 0.55f), 10f)
-            isClickable = true
-            contentDescription = "듣기 또는 전송 취소"
-            setOnClickListener {
-                Conversation.cancel(context, "overlay-cancel")
-                dismiss()
-            }
-        }
-        cancelBtn = cancel
-        updateCancelButton()
         val c = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -191,7 +166,6 @@ class JarvisSession(context: Context) : VoiceInteractionSession(context) {
             setOnClickListener { dismiss() }
             addView(cView, LinearLayout.LayoutParams((120 * dp).toInt(), (120 * dp).toInt()))
             addView(cap.view, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { leftMargin = (8 * dp).toInt() })
-            addView(cancel, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { leftMargin = (8 * dp).toInt() })
             setPadding(pad, pad, pad, pad)
             setOnApplyWindowInsetsListener { v, insets ->
                 val bars = insets.getInsets(WindowInsets.Type.systemBars())
@@ -253,7 +227,6 @@ class JarvisSession(context: Context) : VoiceInteractionSession(context) {
         Hud.watch(changed)
         captions?.render(SystemClock.elapsedRealtime())
         core?.invalidate()
-        updateCancelButton()
         val c = card
         if (c == null) {
             // 최초 호출에서는 onShow 뒤에 onCreateContentView 가 불린다.
