@@ -4,6 +4,14 @@
 
 > **면책 안내**: 이 프로젝트는 개인 개발 워크플로를 위해 만든 비공식 오픈소스 앱이며, 특정 영화·미디어 작품이나 상표권자와 무관합니다.
 
+## 다운로드
+
+`main` 브랜치에 코드가 반영될 때마다 GitHub Actions가 서명된 `arm64-v8a` Release APK를 자동 빌드해 게시합니다(최근 5개 빌드 유지).
+
+- **최신 APK 다운로드**: [GitHub Releases (Latest)](https://github.com/KyongSik-Yoon/jarvis/releases/latest)
+- **자동 업데이트**: [Obtainium](https://github.com/ImranR98/Obtainium)에 이 저장소 주소(`https://github.com/KyongSik-Yoon/jarvis`)를 등록하면 새 빌드마다 바로 업데이트할 수 있습니다.
+- **모델 라이선스 안내**: Release APK에 포함된 호출어 모델(`hey_jarvis_v0.1.onnx`)은 `openWakeWord` 공식 모델로 **CC BY-NC-SA 4.0(비상업적 용도)** 라이선스가 적용됩니다.
+
 ## 주요 기능
 
 - **핸즈프리 호출 & 어시스트 오버레이**:
