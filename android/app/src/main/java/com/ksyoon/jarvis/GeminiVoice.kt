@@ -205,7 +205,10 @@ object GeminiVoice {
                 lastFallback = null
             }
         }
-        if (addedTails.isNotEmpty()) notifyStatus()
+        if (addedTails.isNotEmpty()) {
+            clearCache(ctx)
+            notifyStatus()
+        }
         return AddKeysResult(addedTails, duplicated, parsed.invalid)
     }
 
@@ -253,9 +256,15 @@ object GeminiVoice {
         if (ok) {
             networkCoolUntil = 0L
             lastFallback = null
+            clearCache(ctx)
             notifyStatus()
         }
         return ok
+    }
+
+    /** 디스크에 저장된 짧은 음성 PCM 캐시를 비운다(키 교체·우선순위 변경 시 구 캐시 잔류 방지). */
+    fun clearCache(ctx: Context) {
+        runCatching { File(ctx.applicationContext.cacheDir, "gemini-voice").listFiles()?.forEach { it.delete() } }
     }
 
     fun isOn(ctx: Context): Boolean {
@@ -421,7 +430,14 @@ object GeminiVoice {
         }
     }
 
-    private class Clip(val pcm: ByteArray, val rate: Int, val firstMs: Long, val totalMs: Long, val saved: Boolean = false)
+    private class Clip(
+        val pcm: ByteArray,
+        val rate: Int,
+        val firstMs: Long,
+        val totalMs: Long,
+        val saved: Boolean = false,
+        val fallback: Boolean = false,
+    )
 
     private fun speak(app: Context, item: Item, job: Job): Boolean {
         val startedAt = SystemClock.elapsedRealtime()
@@ -502,7 +518,11 @@ object GeminiVoice {
                 }
                 if (firstSound < 0) {
                     firstSound = SystemClock.elapsedRealtime()
-                    setFallback(null)
+                    if (clip.fallback) {
+                        setFallback("커스텀 보이스 미지원(404) — 기본 목소리(${preset.fallbackVoice ?: GeminiTts.VOICE})로 재생됨 (생성 프로젝트 API 키 필요)")
+                    } else {
+                        setFallback(null)
+                    }
                     Hud.speaking(item.text)
                     Diagnostics.log(app, "· Gemini: 첫 소리 ${firstSound - startedAt} ms (첫 문장 ${parts[0].length}자, " +
                         (if (clip.saved) "저장해 둔 소리" else "첫 조각 ${clip.firstMs} ms, 다 받음 ${clip.totalMs} ms") +
@@ -601,10 +621,14 @@ object GeminiVoice {
 
     /**
      * 가용한 키로 한 조각을 합성한다.
-     * 429(할당량 초과)나 키 오류(400/401/403)가 나면 해당 키에 쿨다운을 걸고 다음 가용 키로 즉시 재시도한다.
+     * - 429(할당량 초과)나 키 오류(400/401/403)가 나면 해당 키에 쿨다운을 걸고 다음 가용 키로 즉시 재시도한다.
+     * - 커스텀 보이스 ID(`voice_...`)가 특정 키에서 400/403/404 로 거절되면 먼저 다른 가용 키(보이스를 생성한 프로젝트 키)를
+     *   차례로 시도하고, 모든 가용 키에서 미지원일 때만 대체 프리빌트 보이스([GeminiPreset.fallbackVoice])로 합성한다.
+     * - 대체 보이스로 합성된 클립은 `fallback=true` 로 표시해 커스텀 보이스 캐시에 오염 저장되지 않게 한다.
      */
     private fun synthWithFailover(app: Context, text: String, preset: GeminiPreset, job: Job): Clip {
         val tried = HashSet<String>()
+        val fallbackCandidates = ArrayList<Pair<GeminiKeyMeta, String>>()
         var lastError: Exception? = null
         while (!job.cancelled) {
             val now = SystemClock.elapsedRealtime()
@@ -619,30 +643,24 @@ object GeminiVoice {
                 continue
             }
             try {
-                return synth(plain, text, preset, job)
+                val clip = synth(plain, text, preset, job)
+                if (preset.isCustomVoice && fallbackCandidates.isNotEmpty()) {
+                    // 다른 키를 거쳐 커스텀 보이스를 지원하는 키를 찾았으면 다음 발화부터 바로 이 키를 먼저 쓴다.
+                    keyPool.prioritize(meta.id)
+                    notifyStatus()
+                }
+                return clip
             } catch (e: GeminiError) {
                 lastError = e
-                // 다른 프로젝트 보조 키로 전환됐을 때 커스텀 보이스 ID(voice_...)를 찾지 못하면 같은 키의 대체 프리빌트 보이스로 이어간다.
-                val fallback = preset.fallbackVoice
-                if (preset.isCustomVoice && fallback != null && e.status in setOf(400, 403, 404)) {
-                    Diagnostics.log(app, "· Gemini: 키 …${meta.tail} 에서 커스텀 보이스(${preset.voice}) 미지원(${e.status}) → 대체 보이스($fallback)로 재시도")
-                    try {
-                        return synth(plain, text, preset.copy(voice = fallback, fallbackVoice = null), job)
-                    } catch (fe: GeminiError) {
-                        lastError = fe
-                        if (fe.isKeyFailure) {
-                            val (coolMs, label) = GeminiKeyPool.cooldownFor(fe)
-                            val next = keyPool.markFailed(meta.id, coolMs, label, SystemClock.elapsedRealtime())
-                            notifyStatus()
-                            if (next != null) {
-                                Diagnostics.log(app, "· Gemini: 키 …${meta.tail} $label → 다음 키 …${next.tail} 로 자동 전환")
-                                continue
-                            }
-                            Diagnostics.log(app, "· Gemini: 키 …${meta.tail} $label (남은 가용 키 없음)")
-                            throw fe
-                        }
-                        throw fe
+                // 커스텀 보이스는 생성한 프로젝트의 키에서만 동작한다: 400/403/404 시 먼저 다른 가용 키를 확인한다.
+                if (preset.isCustomVoice && preset.fallbackVoice != null && e.status in setOf(400, 403, 404)) {
+                    fallbackCandidates += meta to plain
+                    val other = keyPool.selectAvailable(SystemClock.elapsedRealtime(), exclude = tried)
+                    if (other != null) {
+                        Diagnostics.log(app, "· Gemini: 키 …${meta.tail} 에서 커스텀 보이스(${preset.voice}) 미지원(${e.status}) → 다른 키 …${other.tail} 확인")
+                        continue
                     }
+                    break
                 }
                 if (e.isKeyFailure) {
                     val (coolMs, label) = GeminiKeyPool.cooldownFor(e)
@@ -656,6 +674,29 @@ object GeminiVoice {
                     throw e
                 }
                 throw e
+            }
+        }
+        // 모든 가용 키에서 커스텀 보이스가 미지원일 때만 대체 프리빌트 보이스로 합성한다(캐시 오염 방지: fallback=true).
+        val fallback = preset.fallbackVoice
+        if (!job.cancelled && preset.isCustomVoice && fallback != null && fallbackCandidates.isNotEmpty()) {
+            val fallbackPreset = preset.copy(voice = fallback, fallbackVoice = null)
+            for ((meta, plain) in fallbackCandidates) {
+                if (job.cancelled) throw InterruptedException()
+                Diagnostics.log(app, "· Gemini: 키 …${meta.tail} 커스텀 보이스(${preset.voice}) 미지원 → 대체 보이스($fallback)로 재생 (캐시 미저장)")
+                try {
+                    val raw = synth(plain, text, fallbackPreset, job)
+                    return Clip(raw.pcm, raw.rate, raw.firstMs, raw.totalMs, saved = false, fallback = true)
+                } catch (fe: GeminiError) {
+                    lastError = fe
+                    if (fe.isKeyFailure) {
+                        val (coolMs, label) = GeminiKeyPool.cooldownFor(fe)
+                        keyPool.markFailed(meta.id, coolMs, label, SystemClock.elapsedRealtime())
+                        notifyStatus()
+                        Diagnostics.log(app, "· Gemini: 키 …${meta.tail} 대체 보이스 실패 ($label)")
+                        continue
+                    }
+                    throw fe
+                }
             }
         }
         if (job.cancelled) throw InterruptedException()
@@ -700,7 +741,7 @@ object GeminiVoice {
 
     private fun cacheFile(app: Context, text: String, preset: GeminiPreset): File {
         val digest = MessageDigest.getInstance("SHA-256")
-            .digest("${GeminiTts.MODEL}|${preset.languageCode.orEmpty()}|${preset.voice}|${preset.style}|$text".toByteArray())
+            .digest(GeminiTts.cacheKeySeed(text, preset).toByteArray())
             .joinToString("") { "%02x".format(it) }.take(40)
         return File(File(app.cacheDir, "gemini-voice"), "$digest.pcm")
     }
@@ -713,7 +754,8 @@ object GeminiVoice {
     }
 
     private fun remember(app: Context, text: String, preset: GeminiPreset, clip: Clip) {
-        if (text.length > CACHE_CHARS) return
+        // 대체 보이스로 폴백된 소리는 원래 커스텀 보이스 캐시에 절대 저장하지 않는다.
+        if (clip.fallback || text.length > CACHE_CHARS) return
         runCatching {
             val file = cacheFile(app, text, preset)
             val dir = file.parentFile!!.apply { mkdirs() }

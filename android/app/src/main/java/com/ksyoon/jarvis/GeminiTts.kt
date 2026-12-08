@@ -196,6 +196,10 @@ object GeminiTts {
         return arr.toString()
     }
 
+    /** 캐시 파일명용 안정 키 문자열(v2: 폴백 오저장 방지 이후 구 캐시 무효화). */
+    fun cacheKeySeed(text: String, preset: GeminiPreset): String =
+        "v2|$MODEL|${preset.languageCode.orEmpty()}|${preset.voice}|${preset.style}|$text"
+
     /** 키는 주소가 아니라 머리글(`x-goog-api-key`)로 보낸다: 주소는 로그나 오류에 찍히기 쉽다. */
     const val ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/models/$MODEL:streamGenerateContent?alt=sse"
 

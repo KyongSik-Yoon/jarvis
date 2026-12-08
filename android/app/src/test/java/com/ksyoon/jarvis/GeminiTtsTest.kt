@@ -93,6 +93,12 @@ class GeminiTtsTest {
 
         val roundTrip = GeminiTts.parseCustomPresets(GeminiTts.serializeCustomPresets(listOf(custom)))
         assertEquals(listOf(custom), roundTrip)
+
+        // v2 캐시 시드는 커스텀 보이스와 기본 보이스를 명확히 구분하며 구버전(v1) 오염 캐시를 자동 무효화한다.
+        val customSeed = GeminiTts.cacheKeySeed("네, 보스.", custom)
+        val cruzSeed = GeminiTts.cacheKeySeed("네, 보스.", GeminiTts.DEFAULT_PRESET)
+        assertTrue(customSeed.startsWith("v2|"))
+        assertFalse(customSeed == cruzSeed)
     }
 
     @Test
