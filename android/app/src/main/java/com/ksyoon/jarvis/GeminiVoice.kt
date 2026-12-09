@@ -526,7 +526,7 @@ object GeminiVoice {
                     Hud.speaking(item.text)
                     Diagnostics.log(app, "· Gemini: 첫 소리 ${firstSound - startedAt} ms (첫 문장 ${parts[0].length}자, " +
                         (if (clip.saved) "저장해 둔 소리" else "첫 조각 ${clip.firstMs} ms, 다 받음 ${clip.totalMs} ms") +
-                        ", 대기 ${startedAt - item.queuedAt} ms)")
+                        ", 대기 ${startedAt - item.queuedAt} ms, ${Speaker.describeAudioRoute(app, t)})")
                 }
                 val pcm = VoiceDsp.process(clip.pcm, clip.rate, dsp)
                 map += longArrayOf(frames, (pcm.size / 2).toLong(), chars.toLong(), parts[i].length.toLong())

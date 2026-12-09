@@ -2,7 +2,9 @@ package com.ksyoon.jarvis
 
 import android.content.Context
 import android.media.AudioAttributes
+import android.media.AudioDeviceInfo
 import android.media.AudioFormat
+import android.media.AudioManager
 import android.media.AudioTrack
 import android.os.Handler
 import android.os.Looper
@@ -12,6 +14,39 @@ import android.speech.tts.Voice
 import java.io.File
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+
+/** 응답 음성·신호음 오디오 속성 상수와 진단용 라우팅 이름 변환(JVM 단위 테스트 가능). */
+object SpeakerAudio {
+    /**
+     * 차량 블루투스(HFP/SCO 통화 모드 전환)를 피하고 A2DP 미디어 경로로 재생하기 위해
+     * `USAGE_ASSISTANT` 대신 `USAGE_MEDIA` + `CONTENT_TYPE_SPEECH` 로 통일한다.
+     */
+    const val RESPONSE_USAGE: Int = AudioAttributes.USAGE_MEDIA
+    const val RESPONSE_CONTENT_TYPE: Int = AudioAttributes.CONTENT_TYPE_SPEECH
+
+    fun audioModeName(mode: Int): String = when (mode) {
+        AudioManager.MODE_NORMAL -> "NORMAL"
+        AudioManager.MODE_RINGTONE -> "RINGTONE"
+        AudioManager.MODE_IN_CALL -> "IN_CALL"
+        AudioManager.MODE_IN_COMMUNICATION -> "IN_COMMUNICATION"
+        AudioManager.MODE_CALL_SCREENING -> "CALL_SCREENING"
+        else -> "MODE($mode)"
+    }
+
+    fun deviceTypeName(type: Int): String = when (type) {
+        AudioDeviceInfo.TYPE_BLUETOOTH_A2DP -> "BLUETOOTH_A2DP"
+        AudioDeviceInfo.TYPE_BLUETOOTH_SCO -> "BLUETOOTH_SCO"
+        AudioDeviceInfo.TYPE_BLE_HEADSET -> "BLE_HEADSET"
+        AudioDeviceInfo.TYPE_BLE_SPEAKER -> "BLE_SPEAKER"
+        AudioDeviceInfo.TYPE_BUILTIN_SPEAKER -> "BUILTIN_SPEAKER"
+        AudioDeviceInfo.TYPE_BUILTIN_EARPIECE -> "BUILTIN_EARPIECE"
+        AudioDeviceInfo.TYPE_WIRED_HEADSET -> "WIRED_HEADSET"
+        AudioDeviceInfo.TYPE_WIRED_HEADPHONES -> "WIRED_HEADPHONES"
+        AudioDeviceInfo.TYPE_USB_HEADSET -> "USB_HEADSET"
+        AudioDeviceInfo.TYPE_USB_DEVICE -> "USB_DEVICE"
+        else -> "TYPE($type)"
+    }
+}
 
 /** 폰이 내는 소리: 말(Gemini 목소리 또는 기기의 TTS 엔진)과 신호음([Earcons]). 모두 메인 스레드에서 부른다. */
 object Speaker {
@@ -36,11 +71,22 @@ object Speaker {
     /** 할 말이 남아 있는지(읽는 중이거나 엔진이 뜨기를 기다리는 중, 또는 Gemini 가 만드는 중·말하는 중). */
     val busy: Boolean get() = texts.isNotEmpty() || waiting.isNotEmpty() || GeminiVoice.busy
 
-    /** 신호음 재생기는 목소리와 같은 소리 줄기를 쓴다: 크기를 따로 맞추지 않아도 된다. */
-    internal val attributes: AudioAttributes = AudioAttributes.Builder()
-        .setUsage(AudioAttributes.USAGE_ASSISTANT)
-        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-        .build()
+    /** 신호음·Gemini AudioTrack·기기 TTS 모두 같은 미디어 음성 줄기를 쓴다. */
+    internal val attributes: AudioAttributes by lazy {
+        AudioAttributes.Builder()
+            .setUsage(SpeakerAudio.RESPONSE_USAGE)
+            .setContentType(SpeakerAudio.RESPONSE_CONTENT_TYPE)
+            .build()
+    }
+
+    /** 차량·블루투스 테스트 시 실제 오디오 모드·통신 장치·출력 라우팅을 확인하기 위한 진단 문자열(기기 이름 미포함). */
+    internal fun describeAudioRoute(ctx: Context, track: AudioTrack? = null): String {
+        val am = runCatching { ctx.applicationContext.getSystemService(AudioManager::class.java) }.getOrNull()
+        val mode = am?.let { SpeakerAudio.audioModeName(it.mode) } ?: "UNKNOWN"
+        val comm = am?.let { runCatching { it.communicationDevice }.getOrNull() }?.let { SpeakerAudio.deviceTypeName(it.type) } ?: "none"
+        val routed = track?.let { runCatching { it.routedDevice }.getOrNull() }?.let { SpeakerAudio.deviceTypeName(it.type) } ?: "-"
+        return "usage=USAGE_MEDIA content=CONTENT_TYPE_SPEECH mode=$mode comm=$comm routed=$routed"
+    }
 
     /**
      * [text] 를 말한다. [lead] 가 있으면 그 신호음을 먼저 울리고 말한다(지금은 오류만).
@@ -54,6 +100,8 @@ object Speaker {
             onDone?.let { main.post { it(false) } }
             return
         }
+        // 호출어 대기 서비스가 블루투스 통신 장치를 쥐고 있었다면 응답 재생 직전에 즉시 놓게 한다.
+        WakeWordService.suspendMicNow()
         if (cloud && GeminiVoice.ready(ctx)) {
             // Gemini 가 실패하면 기기 목소리로 넘긴다: 그때 엔진이 바로 말할 수 있게 미리 띄워 둔다.
             start(ctx)
@@ -70,7 +118,10 @@ object Speaker {
             return
         }
         val engine = tts
-        if (engine != null && ready) return speak(engine, text, lead, onDone)
+        if (engine != null && ready) {
+            Diagnostics.log(ctx.applicationContext, "· TTS 재생: ${describeAudioRoute(ctx)}")
+            return speak(engine, text, lead, onDone)
+        }
         waiting += Pending(text, lead, onDone)
         start(ctx)
     }
