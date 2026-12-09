@@ -59,11 +59,12 @@ object GeminiVoice {
     private const val CACHE_CHARS = 120
     private const val CACHE_FILES = 300
     /**
-     * 새 AudioTrack 시작 시 유휴 상태 블루투스 A2DP·앰프·노이즈 게이트가 완전히 깨어나도록 앞에 붙이는 비가청 워밍업 길이(ms).
+     * 새 AudioTrack 시작 시 유휴 상태 블루투스 A2DP·앰프·노이즈 게이트가 완전히 깨어나고
+     * 첫 음절 앞에 자연스러운 여백을 두기 위한 비가청 워밍업 길이(ms).
      * 직전에 신호음(earcon)이 울려 경로가 이미 열려 있을 때는 짧게 둔다.
      */
-    private const val LEAD_IN_IDLE_MS = 500
-    private const val LEAD_IN_AFTER_EARCON_MS = 120
+    private const val LEAD_IN_IDLE_MS = 650
+    private const val LEAD_IN_AFTER_EARCON_MS = 250
 
     private val main = Handler(Looper.getMainLooper())
     private val statusWatchers = mutableSetOf<() -> Unit>()

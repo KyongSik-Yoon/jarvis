@@ -189,8 +189,8 @@ class PcmStreamBuffer(
     }
 
     companion object {
-        /** 초기 지터·버스트 간격 흡수용 프리버퍼 길이(ms). */
-        const val DEFAULT_PREBUFFER_MS = 250
+        /** 초기 지터·첫 SSE 버스트 간격 흡수용 프리버퍼 길이(ms). */
+        const val DEFAULT_PREBUFFER_MS = 450
         private const val POLL_MS = 200L
     }
 }
