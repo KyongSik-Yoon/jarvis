@@ -25,6 +25,7 @@ object Listener {
     private var startedAt = 0L
     private var heardSpeech = false
     private var stopping = false
+    private var usedBtSco = false
     private val idleWatchers = mutableSetOf<() -> Unit>()
     private val handler = Handler(Looper.getMainLooper())
     private var watchdog: Runnable? = null
@@ -53,10 +54,18 @@ object Listener {
     /** 듣기가 끝날 때(결과든 오류든) 한 번 불린다. */
     fun whenIdle(block: () -> Unit) { idleWatchers += block }
 
+    private fun checkListenSco(app: Context) {
+        if (!usedBtSco && SpeakerAudio.isMediaRoutedToSco(Speaker.audioRouteSnapshot(app))) {
+            usedBtSco = true
+        }
+    }
+
     /** 듣기를 오류 없이 조용히 접는다(취소 버튼 또는 자동 이어 듣기 화면 이탈 시). */
     fun cancel(ctx: Context) {
         val r = recognizer ?: return
+        val app = ctx.applicationContext
         val c = cell
+        val hadSco = usedBtSco || SpeakerAudio.isMediaRoutedToSco(Speaker.audioRouteSnapshot(app))
         watchdog?.let(handler::removeCallbacks)
         watchdog = null
         noSpeechTimer?.let(handler::removeCallbacks)
@@ -67,8 +76,10 @@ object Listener {
         cell = null
         heardSpeech = false
         stopping = false
+        usedBtSco = false
+        if (hadSco) Speaker.noteBluetoothScoReleased("listen-sco")
         Hud.listening(false)
-        Diagnostics.log(ctx.applicationContext, "■ ${c?.describe() ?: "listen"} → CANCELLED (조용히 접음)")
+        Diagnostics.log(app, "■ ${c?.describe() ?: "listen"} → CANCELLED (조용히 접음)")
         idle()
     }
 
@@ -107,10 +118,12 @@ object Listener {
         startedAt = SystemClock.elapsedRealtime()
         heardSpeech = false
         stopping = false
+        usedBtSco = false
         val noSpeechLimit = if (trigger == "follow-up") NO_SPEECH_FOLLOW_UP_MS else NO_SPEECH_DIRECT_MS
         r.setRecognitionListener(object : RecognitionListener {
             override fun onReadyForSpeech(params: Bundle?) {
                 alive(app, c)
+                checkListenSco(app)
                 armNoSpeech(app, c, noSpeechLimit)
                 // 음성 응답("네, 보스.")으로 이미 알린 호출은 중복 뽕 소리를 내지 않는다.
                 if (!silentReady) Speaker.earcon(app, Earcon.LISTEN)
@@ -118,6 +131,7 @@ object Listener {
             }
             override fun onBeginningOfSpeech() {
                 alive(app, c)
+                checkListenSco(app)
                 noSpeechTimer?.let(handler::removeCallbacks)
                 noSpeechTimer = null
                 heardSpeech = true
@@ -129,6 +143,7 @@ object Listener {
             override fun onBufferReceived(buffer: ByteArray?) {}
             override fun onEndOfSpeech() {
                 alive(app, c)
+                checkListenSco(app)
                 noSpeechTimer?.let(handler::removeCallbacks)
                 noSpeechTimer = null
                 stopping = true
@@ -239,6 +254,7 @@ object Listener {
     }
 
     private fun end(app: Context, c: Cell, outcome: String, say: String?, heard: String? = null, nothingSaid: Boolean = false) {
+        val hadSco = usedBtSco || SpeakerAudio.isMediaRoutedToSco(Speaker.audioRouteSnapshot(app))
         watchdog?.let(handler::removeCallbacks)
         watchdog = null
         noSpeechTimer?.let(handler::removeCallbacks)
@@ -246,6 +262,8 @@ object Listener {
         recognizer?.destroy()
         recognizer = null
         cell = null
+        usedBtSco = false
+        if (hadSco) Speaker.noteBluetoothScoReleased("listen-sco")
         Hud.listening(false)
         Diagnostics.log(app, "■ ${c.describe()} → $outcome")
         // 대화가 먼저 안다: 받아쓴 말이 있으면 전송 대기로, 없으면 사유를 말하고 붙잡아 둔 답 읽기로 간다.

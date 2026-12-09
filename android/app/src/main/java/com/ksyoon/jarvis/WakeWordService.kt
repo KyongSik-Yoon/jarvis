@@ -369,7 +369,7 @@ class WakeWordService : Service() {
             prev
         }
         if (had) {
-            lastBtCommReleasedAt = SystemClock.elapsedRealtime()
+            Speaker.noteBluetoothScoReleased("wakeword-sco")
             runCatching { audioManager?.clearCommunicationDevice() }
         }
     }
@@ -390,7 +390,7 @@ class WakeWordService : Service() {
             runCatching { r.release() }
         }
         if (hadComm) {
-            lastBtCommReleasedAt = SystemClock.elapsedRealtime()
+            Speaker.noteBluetoothScoReleased("wakeword-sco")
             runCatching { audioManager?.clearCommunicationDevice() }
         }
     }
@@ -622,9 +622,6 @@ class WakeWordService : Service() {
         private const val MEDIA_RESUME_DELAY_MS = 1_500L
         private const val MEDIA_POLL_MS = 2_000L
         private const val WAKE_LOCK_MS = 8 * 60 * 60_000L
-        private const val SCO_SETTLE_MIN_MS = 220L
-        private const val SCO_SETTLE_AFTER_CLEAR_MS = 120L
-        private const val SCO_SETTLE_MAX_MS = 650L
 
         @Volatile var running = false
             private set
@@ -638,41 +635,7 @@ class WakeWordService : Service() {
         @Volatile var mediaYielding = false
             private set
 
-        /** 마지막으로 호출어 대기가 블루투스 통신 장치(SCO/BLE)를 해제한 시각(elapsedRealtime). */
-        @Volatile private var lastBtCommReleasedAt = 0L
-
         @Volatile private var instance: WakeWordService? = null
-
-        /**
-         * 호출어 대기가 방금 블루투스 SCO/BLE 통신 장치를 놓은 직후라면, 안드로이드 블루투스 스택이
-         * A2DP 미디어 경로로 완전히 돌아올 때까지 짧게 기다린다(해제 직후가 아니면 0ms 즉시 반환).
-         */
-        fun awaitBluetoothRouteSettled(ctx: Context, isCancelled: () -> Boolean = { false }) {
-            val releasedAt = lastBtCommReleasedAt
-            if (releasedAt <= 0L) return
-            val elapsed = SystemClock.elapsedRealtime() - releasedAt
-            if (elapsed !in 0 until SCO_SETTLE_MAX_MS) return
-            val am = runCatching { ctx.applicationContext.getSystemService(AudioManager::class.java) }.getOrNull()
-            val deadline = releasedAt + SCO_SETTLE_MAX_MS
-            var clearedAt = -1L
-            while (!isCancelled()) {
-                val now = SystemClock.elapsedRealtime()
-                if (now >= deadline) break
-                val commType = am?.let { runCatching { it.communicationDevice?.type }.getOrNull() }
-                val stillBtComm = commType == AudioDeviceInfo.TYPE_BLUETOOTH_SCO || commType == AudioDeviceInfo.TYPE_BLE_HEADSET
-                if (!stillBtComm) {
-                    if (clearedAt < 0L) clearedAt = now
-                    if (now - releasedAt >= SCO_SETTLE_MIN_MS && now - clearedAt >= SCO_SETTLE_AFTER_CLEAR_MS) break
-                } else {
-                    clearedAt = -1L
-                }
-                try {
-                    Thread.sleep(30L)
-                } catch (_: InterruptedException) {
-                    break
-                }
-            }
-        }
 
         fun start(ctx: Context) {
             ctx.applicationContext.startForegroundService(Intent(ctx.applicationContext, WakeWordService::class.java))

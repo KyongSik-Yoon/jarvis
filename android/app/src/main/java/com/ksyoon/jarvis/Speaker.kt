@@ -7,14 +7,36 @@ import android.media.AudioFocusRequest
 import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioTrack
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.speech.tts.Voice
 import java.io.File
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import kotlin.concurrent.thread
+
+/** 오디오 모드·통신 장치·미디어 라우팅 대상의 실시간 스냅샷(JVM 단위 테스트 가능). */
+data class AudioRouteSnapshot(
+    val mode: Int,
+    val commDeviceType: Int?,
+    val hasA2dpOutput: Boolean,
+    /** API 33+ AudioManager.getAudioDevicesForAttributes(USAGE_MEDIA) 결과(미지원 시 null). */
+    val mediaTargetTypes: Set<Int>? = null,
+)
+
+/** 블루투스 SCO → A2DP 전환 안정화 판정 결과. */
+enum class A2dpSettleDecision {
+    /** 아직 통화/SCO 경로에 머물러 있어 A2DP 복귀를 더 기다려야 함. */
+    WAIT_FOR_A2DP,
+    /** 폰에서 A2DP 경로는 돌아왔으나 차량 헤드유닛 전환 여유를 더 기다려야 함. */
+    WAIT_POST_SETTLE,
+    /** 응답 오디오 재생을 시작해도 됨. */
+    READY,
+}
 
 /** 응답 음성·신호음 오디오 속성 상수와 진단용 라우팅 이름 변환(JVM 단위 테스트 가능). */
 object SpeakerAudio {
@@ -26,6 +48,70 @@ object SpeakerAudio {
     const val RESPONSE_CONTENT_TYPE: Int = AudioAttributes.CONTENT_TYPE_SPEECH
     /** 차량·음악 재생 중 응답이 자연스럽게 덕킹되고 A2DP 채널이 열리도록 일시 덕킹 포커스를 쓴다. */
     const val RESPONSE_FOCUS_GAIN: Int = AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK
+
+    /** SCO 해제 직후 차량(HFP→A2DP) 전환을 위한 최소 전체 안정화 시간(ms). */
+    const val SCO_SETTLE_MIN_TOTAL_MS: Long = 900L
+    /** 폰에서 실제 A2DP 복귀가 확인된 뒤 차량 헤드유닛 앰프 전환을 기다리는 추가 여유(ms). */
+    const val SCO_SETTLE_POST_A2DP_MS: Long = 650L
+    /** SCO→A2DP 복귀 최대 대기 상한(ms, 무한 대기 방지). */
+    const val SCO_SETTLE_MAX_MS: Long = 2_000L
+
+    fun isBtCommType(type: Int?): Boolean =
+        type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO || type == AudioDeviceInfo.TYPE_BLE_HEADSET
+
+    /** 현재 미디어 재생이 블루투스 통화(SCO/BLE) 채널에 묶여 있거나 통신 모드인지 판별한다(실제 전화 통화 MODE_IN_CALL 은 제외). */
+    fun isMediaRoutedToSco(snapshot: AudioRouteSnapshot): Boolean {
+        if (snapshot.mode == AudioManager.MODE_IN_CALL) return false
+        if (snapshot.mode == AudioManager.MODE_IN_COMMUNICATION) return true
+        if (isBtCommType(snapshot.commDeviceType)) return true
+        return snapshot.mediaTargetTypes?.any { isBtCommType(it) } == true
+    }
+
+    /** 폰 오디오 정책상 응답(USAGE_MEDIA)이 SCO 를 벗어나 A2DP 경로로 돌아왔는지 확인한다. */
+    fun isA2dpRouteRestored(snapshot: AudioRouteSnapshot): Boolean {
+        if (snapshot.mode == AudioManager.MODE_IN_CALL) return true
+        if (snapshot.mode != AudioManager.MODE_NORMAL) return false
+        if (isBtCommType(snapshot.commDeviceType)) return false
+        val targets = snapshot.mediaTargetTypes
+        if (targets != null) {
+            if (targets.any { isBtCommType(it) }) return false
+            if (snapshot.hasA2dpOutput && AudioDeviceInfo.TYPE_BLUETOOTH_A2DP !in targets) return false
+        }
+        return true
+    }
+
+    /** 지금 재생을 시작하기 전에 SCO→A2DP 복귀·안정화 대기가 필요한지 판단한다(일반 A2DP 유지·폰 스피커에서는 false). */
+    fun shouldWaitForA2dp(snapshot: AudioRouteSnapshot, lastScoReleasedAtMs: Long, nowMs: Long): Boolean {
+        if (snapshot.mode == AudioManager.MODE_IN_CALL) return false
+        if (isMediaRoutedToSco(snapshot)) return true
+        if (lastScoReleasedAtMs > 0L) {
+            val elapsed = nowMs - lastScoReleasedAtMs
+            if (elapsed in 0 until SCO_SETTLE_MAX_MS) return true
+        }
+        return false
+    }
+
+    /**
+     * SCO→A2DP 안정화 대기 루프의 다음 상태를 결정한다.
+     * - [a2dpConfirmedAtMs] 가 음수면 아직 A2DP 복귀가 확인되지 않은 상태.
+     * - 실제 A2DP 복귀 확인 뒤 [SCO_SETTLE_POST_A2DP_MS] 와 전체 최소 [SCO_SETTLE_MIN_TOTAL_MS] 를 모두 채우면 READY.
+     */
+    fun evaluateA2dpSettle(
+        snapshot: AudioRouteSnapshot,
+        startedAtMs: Long,
+        lastScoReleasedAtMs: Long,
+        a2dpConfirmedAtMs: Long,
+        nowMs: Long,
+    ): A2dpSettleDecision {
+        if (snapshot.mode == AudioManager.MODE_IN_CALL) return A2dpSettleDecision.READY
+        val anchor = if (lastScoReleasedAtMs > 0L && lastScoReleasedAtMs <= startedAtMs) lastScoReleasedAtMs else startedAtMs
+        if (nowMs - anchor >= SCO_SETTLE_MAX_MS) return A2dpSettleDecision.READY
+        if (!isA2dpRouteRestored(snapshot)) return A2dpSettleDecision.WAIT_FOR_A2DP
+        val confirmedAt = if (a2dpConfirmedAtMs >= 0L) a2dpConfirmedAtMs else nowMs
+        val postEnough = nowMs - confirmedAt >= SCO_SETTLE_POST_A2DP_MS
+        val totalEnough = nowMs - anchor >= SCO_SETTLE_MIN_TOTAL_MS
+        return if (postEnough && totalEnough) A2dpSettleDecision.READY else A2dpSettleDecision.WAIT_POST_SETTLE
+    }
 
     fun audioModeName(mode: Int): String = when (mode) {
         AudioManager.MODE_NORMAL -> "NORMAL"
@@ -81,6 +167,10 @@ object Speaker {
     /** 엔진에 오류 신호음을 붙여 뒀는지. 붙여 두면 오류 설명 바로 앞에 같은 줄에서 울린다(겹치지 않게). */
     private var errorLead = false
     private var ttsFocusRequest: AudioFocusRequest? = null
+    /** 마지막으로 호출어 대기 또는 듣기에서 블루투스 SCO/통신 모드가 해제된 시각(elapsedRealtime)과 사유. */
+    @Volatile private var lastBtScoReleasedAt = 0L
+    @Volatile private var lastBtScoReason = ""
+    @Volatile private var ttsSpeakGen = 0
 
     /** 할 말이 남아 있는지(읽는 중이거나 엔진이 뜨기를 기다리는 중, 또는 Gemini 가 만드는 중·말하는 중). */
     val busy: Boolean get() = texts.isNotEmpty() || waiting.isNotEmpty() || GeminiVoice.busy
@@ -91,6 +181,73 @@ object Speaker {
             .setUsage(SpeakerAudio.RESPONSE_USAGE)
             .setContentType(SpeakerAudio.RESPONSE_CONTENT_TYPE)
             .build()
+    }
+
+    /** 블루투스 SCO/통신 모드가 방금 해제됐음을 기록해 직후 응답이 A2DP 복귀를 기다리게 한다. */
+    internal fun noteBluetoothScoReleased(reason: String) {
+        lastBtScoReleasedAt = SystemClock.elapsedRealtime()
+        lastBtScoReason = reason
+    }
+
+    /** 현재 기기의 오디오 모드·통신 장치·A2DP 연결·미디어 라우팅 대상을 조회한다. */
+    internal fun audioRouteSnapshot(ctx: Context): AudioRouteSnapshot {
+        val am = runCatching { ctx.applicationContext.getSystemService(AudioManager::class.java) }.getOrNull()
+            ?: return AudioRouteSnapshot(AudioManager.MODE_NORMAL, null, hasA2dpOutput = false, mediaTargetTypes = null)
+        val mode = runCatching { am.mode }.getOrDefault(AudioManager.MODE_NORMAL)
+        val commType = runCatching { am.communicationDevice?.type }.getOrNull()
+        val hasA2dp = runCatching {
+            am.getDevices(AudioManager.GET_DEVICES_OUTPUTS).any { it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP }
+        }.getOrDefault(false)
+        val mediaTargets: Set<Int>? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            runCatching { am.getAudioDevicesForAttributes(attributes).map { it.type }.toSet() }.getOrNull()
+        } else {
+            null
+        }
+        return AudioRouteSnapshot(mode, commType, hasA2dp, mediaTargets)
+    }
+
+    /**
+     * 호출어 대기나 듣기(통화 모드 SCO)가 막 끝난 직후라면, 실제 A2DP 경로 복귀를 확인한 뒤
+     * 차량 헤드유닛 안정화 여유까지 기다린다. 평상시 A2DP 유지 상태나 폰 스피커에서는 0ms 즉시 반환한다.
+     * 백그라운드 재생 스레드에서 호출한다.
+     */
+    internal fun awaitBluetoothA2dpReady(ctx: Context, isCancelled: () -> Boolean = { false }) {
+        val app = ctx.applicationContext
+        val startedAt = SystemClock.elapsedRealtime()
+        val releasedAt = lastBtScoReleasedAt
+        val reason = lastBtScoReason.ifEmpty { "active-sco" }
+        var snap = audioRouteSnapshot(app)
+        if (!SpeakerAudio.shouldWaitForA2dp(snap, releasedAt, startedAt)) return
+        var a2dpConfirmedAt = -1L
+        while (!isCancelled()) {
+            val now = SystemClock.elapsedRealtime()
+            snap = audioRouteSnapshot(app)
+            if (a2dpConfirmedAt < 0L && SpeakerAudio.isA2dpRouteRestored(snap)) {
+                a2dpConfirmedAt = now
+            } else if (!SpeakerAudio.isA2dpRouteRestored(snap)) {
+                // 잠깐 풀렸다 다시 SCO 로 튀었으면 복귀 시각을 초기화한다.
+                a2dpConfirmedAt = -1L
+            }
+            if (SpeakerAudio.evaluateA2dpSettle(snap, startedAt, releasedAt, a2dpConfirmedAt, now) == A2dpSettleDecision.READY) {
+                break
+            }
+            try {
+                Thread.sleep(30L)
+            } catch (_: InterruptedException) {
+                break
+            }
+        }
+        if (isCancelled()) return
+        val waitedMs = SystemClock.elapsedRealtime() - startedAt
+        if (waitedMs > 0L) {
+            val confirmedText = if (a2dpConfirmedAt >= 0L) "${a2dpConfirmedAt - startedAt} ms" else "상한 도달"
+            val targetText = snap.mediaTargetTypes?.joinToString(",") { SpeakerAudio.deviceTypeName(it) } ?: "-"
+            Diagnostics.log(
+                app,
+                "· 오디오 경로 안정화 대기: ${waitedMs} ms (원인=$reason, A2DP 확인=$confirmedText, " +
+                    "mode=${SpeakerAudio.audioModeName(snap.mode)}, comm=${snap.commDeviceType?.let { SpeakerAudio.deviceTypeName(it) } ?: "none"}, target=$targetText)",
+            )
+        }
     }
 
     /** 응답 음성 재생 동안 미디어 일시 덕킹 오디오 포커스를 잡는다(HFP 통화 속성을 쓰지 않는다). */
@@ -151,6 +308,30 @@ object Speaker {
             onDone?.let { main.post { it(false) } }
             return
         }
+        val gen = ttsSpeakGen
+        val now = SystemClock.elapsedRealtime()
+        val needSettle = SpeakerAudio.shouldWaitForA2dp(audioRouteSnapshot(app), lastBtScoReleasedAt, now)
+        if (needSettle) {
+            // 메인 스레드를 막지 않고 백그라운드에서 A2DP 복귀·안정화를 기다린 뒤 TTS 를 시작한다.
+            val p = Pending(text, lead, onDone)
+            waiting += p
+            thread(name = "tts-a2dp-wait", isDaemon = true) {
+                awaitBluetoothA2dpReady(app) { gen != ttsSpeakGen }
+                main.post {
+                    if (gen != ttsSpeakGen) return@post
+                    if (!waiting.remove(p)) return@post
+                    val engine = tts
+                    if (engine != null && ready) {
+                        Diagnostics.log(app, "· TTS 재생: ${describeAudioRoute(app)}")
+                        speak(app, engine, p)
+                    } else {
+                        waiting += p
+                        start(app)
+                    }
+                }
+            }
+            return
+        }
         val p = Pending(text, lead, onDone)
         val engine = tts
         if (engine != null && ready) {
@@ -163,6 +344,7 @@ object Speaker {
 
     /** 하던 말과 밀린 말을 끊는다. 끊긴 말의 onDone 도 불린다(completed=false). */
     fun stop() {
+        ttsSpeakGen++
         val pending = waiting.toList()
         waiting.clear()
         pending.forEach { p -> p.onDone?.let { main.post { it(false) } } }

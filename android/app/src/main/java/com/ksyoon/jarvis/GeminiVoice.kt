@@ -557,7 +557,7 @@ object GeminiVoice {
             var prewarmed = false
             // 신호음이 없고 유휴 상태에서 네트워크 합성을 기다리는 동안 오디오·블루투스 A2DP 경로를 미리 깨워 둔다.
             if (item.lead == null && !buffers[0].isFinished && !job.cancelled) {
-                WakeWordService.awaitBluetoothRouteSettled(app) { job.cancelled }
+                Speaker.awaitBluetoothA2dpReady(app) { job.cancelled }
                 if (job.cancelled) return false
                 focusReq = Speaker.acquireFocus(app)
                 val t = newTrack(GeminiTts.DEFAULT_RATE).also { track = it; job.track = it }
@@ -589,7 +589,7 @@ object GeminiVoice {
                 }
                 val isNewTrack = track == null
                 if (isNewTrack) {
-                    WakeWordService.awaitBluetoothRouteSettled(app) { job.cancelled }
+                    Speaker.awaitBluetoothA2dpReady(app) { job.cancelled }
                     if (job.cancelled) return false
                     if (focusReq == null) focusReq = Speaker.acquireFocus(app)
                 }
