@@ -59,6 +59,7 @@ object Watch {
         app.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
             .putLong("since", System.currentTimeMillis()).putBoolean("silent", silent).apply()
         run(app)
+        WatchShortcuts.sync(app)
         return true
     }
 
@@ -73,12 +74,14 @@ object Watch {
         }
         releaseAnnounceLock()
         app.getSystemService(NotificationManager::class.java).cancel(NOTIFICATION)
+        WatchShortcuts.sync(app)
         Diagnostics.log(app, "· watch off")
     }
 
     /** 앱이 다시 떴을 때: 켜져 있었으면 이어 간다. */
     fun resume(ctx: Context) {
         if (isOn(ctx) && !running) run(ctx.applicationContext)
+        WatchShortcuts.sync(ctx)
     }
 
     private fun run(app: Context) {

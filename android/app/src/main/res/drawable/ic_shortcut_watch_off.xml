@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 보고 모드 꺼짐 상태 단축키 아이콘(어두운 배지 + 앰버 사선 벨). -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="48dp"
+    android:height="48dp"
+    android:viewportWidth="48"
+    android:viewportHeight="48">
+    <path
+        android:fillColor="#FF0A141D"
+        android:pathData="M24,2 a22,22 0 1 1 0,44 a22,22 0 1 1 0,-44 Z" />
+    <path
+        android:strokeColor="#FF8FA3B0"
+        android:strokeWidth="2.2"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:fillColor="#00000000"
+        android:pathData="M24,13 c-4.4,0 -8,3.6 -8,8 v5.5 l-2.2,2.8 c-0.4,0.5 0,1.2 0.6,1.2 h19.2 c0.6,0 1,-0.7 0.6,-1.2 L32,26.5 V21 c0,-4.4 -3.6,-8 -8,-8 Z" />
+    <path
+        android:strokeColor="#FF8FA3B0"
+        android:strokeWidth="2.2"
+        android:strokeLineCap="round"
+        android:fillColor="#00000000"
+        android:pathData="M21.2,33.2 a3,3 0 0 0 5.6,0" />
+    <path
+        android:strokeColor="#FFFFB347"
+        android:strokeWidth="2.6"
+        android:strokeLineCap="round"
+        android:fillColor="#00000000"
+        android:pathData="M14,14 L34,34" />
+</vector>

@@ -87,6 +87,7 @@ class MainActivity : Activity() {
         Diagnostics.appVisible = true
         Conversation.setHudVisible(this, true)
         WakeWordService.resumeIfEnabled(this)
+        WatchShortcuts.sync(this)
         Hud.watch(changed)
         demo?.let { d ->
             d.onSessions = { sessions.note = null; sessions.sessions = it }

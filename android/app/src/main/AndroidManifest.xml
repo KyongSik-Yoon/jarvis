@@ -67,6 +67,15 @@
             </intent-filter>
         </activity>
 
+        <!-- 앱 아이콘 롱프레스 단축키(App Shortcut)로 본체 화면 없이 보고 모드를 즉시 토글한다. -->
+        <activity
+            android:name=".WatchToggleActivity"
+            android:exported="true"
+            android:taskAffinity=""
+            android:noHistory="true"
+            android:excludeFromRecents="true"
+            android:theme="@android:style/Theme.NoDisplay" />
+
         <!-- 화면이 꺼진 동안에도 듣기를 시작할 수 있게 마이크 자격을 쥐고 있는 서비스. -->
         <service
             android:name=".ListenService"
