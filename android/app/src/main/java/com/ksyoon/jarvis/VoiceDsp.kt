@@ -54,60 +54,122 @@ object VoiceDsp {
         return out
     }
 
-    /** HUD Light: 차량·이어폰 명료도 EQ + 부드러운 컴프레서. */
-    private fun applyHud(samples: FloatArray, sr: Int): FloatArray {
-        val hpf = Biquad.highPass(sr, 135.0, 0.7071)
-        val eq1 = Biquad.peaking(sr, 1100.0, 1.2, -1.8)
-        val eq2 = Biquad.peaking(sr, 3200.0, 1.3, 2.5)
-        val eq3 = Biquad.peaking(sr, 9500.0, 0.9, 1.5)
-        val comp = Compressor(sr, thresholdDb = -18.0, ratio = 2.8, attackMs = 8.0, releaseMs = 90.0, makeupDb = 2.0)
-        val out = FloatArray(samples.size)
-        for (i in samples.indices) {
-            var x = samples[i].toDouble()
-            x = hpf.step(x)
-            x = eq1.step(x)
-            x = eq2.step(x)
-            x = eq3.step(x)
-            x = comp.step(x)
-            out[i] = x.toFloat()
+    fun openStream(sampleRate: Int, mode: VoiceDspMode): StreamProcessor = StreamProcessor(sampleRate, mode)
+
+    /**
+     * SSE 실시간 스트리밍 PCM 청크를 끊김 없이 이어서 처리하는 상태 유지형 DSP 프로세서.
+     * - 필터(Biquad)·컴프레서·플랜저·에코의 내부 상태를 청크 사이에 그대로 유지한다.
+     * - 16비트 PCM(2바이트/샘플) 경계에 어긋나는 홀수 바이트 청크가 들어와도 잔여 1바이트를 다음 청크와 이어 붙인다.
+     * - 2-pass 전체 RMS 대신 부드러운 이동 평균 게인 추종으로 청크 경계 클릭 없이 원음 근처 음량을 유지한다.
+     */
+    class StreamProcessor(private val sampleRate: Int, private val mode: VoiceDspMode) {
+        private val active = mode != VoiceDspMode.RAW && sampleRate > 0
+        private val chain: SampleChain? = when {
+            !active -> null
+            mode == VoiceDspMode.HUD -> HudChain(sampleRate)
+            else -> JarvisChain(sampleRate)
         }
-        return out
+        private val envAlpha = if (sampleRate > 0) 1.0 - kotlin.math.exp(-1.0 / (sampleRate * 0.12)) else 0.0
+        private val gainAlpha = if (sampleRate > 0) 1.0 - kotlin.math.exp(-1.0 / (sampleRate * 0.04)) else 0.0
+        private var inPow = 0.0
+        private var outPow = 0.0
+        private var gain = 1.0
+        private var hasCarry = false
+        private var carryByte: Byte = 0
+
+        fun process(chunk: ByteArray): ByteArray {
+            if (chunk.isEmpty()) return ByteArray(0)
+            // 홀수 바이트 잔여분을 이번 청크 앞에 붙여 16비트 샘플 정렬을 보장한다.
+            val aligned: ByteArray
+            if (hasCarry) {
+                aligned = ByteArray(chunk.size + 1)
+                aligned[0] = carryByte
+                System.arraycopy(chunk, 0, aligned, 1, chunk.size)
+                hasCarry = false
+            } else {
+                aligned = chunk
+            }
+            val usableBytes = aligned.size and 1.inv()
+            if (usableBytes < aligned.size) {
+                carryByte = aligned[aligned.size - 1]
+                hasCarry = true
+            }
+            if (usableBytes == 0) return ByteArray(0)
+            val proc = chain ?: return if (usableBytes == aligned.size) aligned else aligned.copyOf(usableBytes)
+
+            val count = usableBytes / 2
+            val out = ByteArray(usableBytes)
+            for (i in 0 until count) {
+                val lo = aligned[i * 2].toInt() and 0xff
+                val hi = aligned[i * 2 + 1].toInt()
+                val raw = ((hi shl 8) or lo).toShort() / 32768.0
+                val y = proc.step(raw)
+                inPow += envAlpha * (raw * raw - inPow)
+                outPow += envAlpha * (y * y - outPow)
+                if (inPow > 1e-6 && outPow > 1e-6) {
+                    val target = sqrt(inPow / outPow).coerceIn(0.6, 1.8)
+                    gain += gainAlpha * (target - gain)
+                }
+                val s = softLimit((y * gain).toFloat())
+                val v = (s * 32767f).toInt().coerceIn(-32768, 32767)
+                out[i * 2] = (v and 0xff).toByte()
+                out[i * 2 + 1] = ((v shr 8) and 0xff).toByte()
+            }
+            return out
+        }
+    }
+
+    private interface SampleChain {
+        fun step(x: Double): Double
+    }
+
+    /** HUD Light: 차량·이어폰 명료도 EQ + 부드러운 컴프레서. */
+    private class HudChain(sr: Int) : SampleChain {
+        private val hpf = Biquad.highPass(sr, 135.0, 0.7071)
+        private val eq1 = Biquad.peaking(sr, 1100.0, 1.2, -1.8)
+        private val eq2 = Biquad.peaking(sr, 3200.0, 1.3, 2.5)
+        private val eq3 = Biquad.peaking(sr, 9500.0, 0.9, 1.5)
+        private val comp = Compressor(sr, thresholdDb = -18.0, ratio = 2.8, attackMs = 8.0, releaseMs = 90.0, makeupDb = 2.0)
+
+        override fun step(x: Double): Double {
+            var v = hpf.step(x)
+            v = eq1.step(v)
+            v = eq2.step(v)
+            v = eq3.step(v)
+            return comp.step(v)
+        }
     }
 
     /** HUD Full: 강화된 HUD EQ + 미세 홀로그램 플랜저/타이트 룸 에코 16% 블렌드 + 단단한 컴프레서. */
-    private fun applyJarvis(samples: FloatArray, sr: Int): FloatArray {
-        val hpf = Biquad.highPass(sr, 175.0, 0.7071)
-        val eq1 = Biquad.peaking(sr, 1050.0, 1.1, -3.2)
-        val eq2 = Biquad.peaking(sr, 3600.0, 1.4, 3.5)
-        val eq3 = Biquad.peaking(sr, 10000.0, 0.8, 2.5)
-        val wetHpf = Biquad.highPass(sr, 300.0, 0.7071)
-        val comp = Compressor(sr, thresholdDb = -20.0, ratio = 4.0, attackMs = 5.0, releaseMs = 70.0, makeupDb = 3.0)
+    private class JarvisChain(sr: Int) : SampleChain {
+        private val hpf = Biquad.highPass(sr, 175.0, 0.7071)
+        private val eq1 = Biquad.peaking(sr, 1050.0, 1.1, -3.2)
+        private val eq2 = Biquad.peaking(sr, 3600.0, 1.4, 3.5)
+        private val eq3 = Biquad.peaking(sr, 10000.0, 0.8, 2.5)
+        private val wetHpf = Biquad.highPass(sr, 300.0, 0.7071)
+        private val comp = Compressor(sr, thresholdDb = -20.0, ratio = 4.0, attackMs = 5.0, releaseMs = 70.0, makeupDb = 3.0)
 
-        // 미세 플랜저(2.2ms ± 0.4ms, 0.45Hz, 피드백 10%)
-        val flangerBufLen = ((sr * 0.015).toInt()).coerceAtLeast(64)
-        val flangerBuf = DoubleArray(flangerBufLen)
-        var flangerPos = 0
-        val baseDelaySamples = sr * 0.0022
-        val depthSamples = sr * 0.0004
-        val lfoInc = 2.0 * PI * 0.45 / sr
+        private val flangerBufLen = ((sr * 0.015).toInt()).coerceAtLeast(64)
+        private val flangerBuf = DoubleArray(flangerBufLen)
+        private var flangerPos = 0
+        private val baseDelaySamples = sr * 0.0022
+        private val depthSamples = sr * 0.0004
+        private val lfoInc = 2.0 * PI * 0.45 / sr
+        private var sampleIndex = 0L
 
-        // 타이트 스튜디오/헬멧 에코(16ms 0.22 + 31ms 0.12)
-        val tap1 = (sr * 0.016).toInt().coerceAtLeast(1)
-        val tap2 = (sr * 0.031).toInt().coerceAtLeast(tap1 + 1)
-        val echoBufLen = tap2 + 8
-        val echoBuf = DoubleArray(echoBufLen)
-        var echoPos = 0
+        private val tap1 = (sr * 0.016).toInt().coerceAtLeast(1)
+        private val tap2 = (sr * 0.031).toInt().coerceAtLeast(tap1 + 1)
+        private val echoBufLen = tap2 + 8
+        private val echoBuf = DoubleArray(echoBufLen)
+        private var echoPos = 0
 
-        val out = FloatArray(samples.size)
-        for (i in samples.indices) {
-            var dry = samples[i].toDouble()
-            dry = hpf.step(dry)
+        override fun step(x: Double): Double {
+            var dry = hpf.step(x)
             dry = eq1.step(dry)
             dry = eq2.step(dry)
             dry = eq3.step(dry)
 
-            // 플랜저 선형 보간 읽기
-            val delay = baseDelaySamples + depthSamples * sin(lfoInc * i)
+            val delay = baseDelaySamples + depthSamples * sin(lfoInc * sampleIndex++)
             val dInt = delay.toInt()
             val frac = delay - dInt
             val idx0 = (flangerPos - dInt + flangerBufLen) % flangerBufLen
@@ -117,7 +179,6 @@ object VoiceDsp {
             flangerBuf[flangerPos] = dry + delayed * 0.10
             flangerPos = (flangerPos + 1) % flangerBufLen
 
-            // 멀티탭 타이트 에코
             val e1 = echoBuf[(echoPos - tap1 + echoBufLen) % echoBufLen]
             val e2 = echoBuf[(echoPos - tap2 + echoBufLen) % echoBufLen]
             val echoed = 0.85 * flanged + 0.80 * (0.22 * e1 + 0.12 * e2)
@@ -126,9 +187,20 @@ object VoiceDsp {
 
             val wet = wetHpf.step(echoed)
             val mixed = dry * 0.92 + wet * 0.16
-            out[i] = comp.step(mixed).toFloat()
+            return comp.step(mixed)
         }
-        return out
+    }
+
+    /** HUD Light: 차량·이어폰 명료도 EQ + 부드러운 컴프레서. */
+    private fun applyHud(samples: FloatArray, sr: Int): FloatArray {
+        val chain = HudChain(sr)
+        return FloatArray(samples.size) { i -> chain.step(samples[i].toDouble()).toFloat() }
+    }
+
+    /** HUD Full: 강화된 HUD EQ + 미세 홀로그램 플랜저/타이트 룸 에코 16% 블렌드 + 단단한 컴프레서. */
+    private fun applyJarvis(samples: FloatArray, sr: Int): FloatArray {
+        val chain = JarvisChain(sr)
+        return FloatArray(samples.size) { i -> chain.step(samples[i].toDouble()).toFloat() }
     }
 
     private fun rms(samples: FloatArray): Float {

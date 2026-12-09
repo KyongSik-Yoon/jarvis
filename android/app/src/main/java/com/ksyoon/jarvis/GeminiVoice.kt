@@ -30,13 +30,14 @@ import kotlin.math.min
 /**
  * Gemini 목소리(온라인)로 말한다. [Speaker] 가 켜져 있으면 이쪽으로 보낸다.
  *
- * 생성이 실시간과 비슷하게 빨라(AI Studio 에서 16초 분량에 8~18초), 받는 대로 바로 틀면 낱말 사이가 끊긴다.
- * 그래서 말을 문장으로 나눠([GeminiTts.pieces]) 최대 [PARALLEL] 개를 동시에 만들고, 다 만들어진 문장부터 차례로
- * 한 줄기에 이어 쓴다 — 첫 소리는 첫 문장이 다 만들어질 때 나고, 그 뒤 문장은 앞 문장이 나오는 동안 만들어진다.
+ * SSE(`:streamGenerateContent?alt=sse`)로 도착하는 PCM 청크를 [PcmStreamBuffer] 에 짧은 초기 프리버퍼만 쌓은 뒤
+ * [AudioTrack] 으로 곧바로 흘려보내, 긴 답변도 전체 합성을 기다리지 않고 첫 조각 도착 직후 말하기 시작한다.
+ * 여러 조각으로 나뉜 긴 답은 최대 [PARALLEL] 개를 동시에 요청해 앞 조각이 재생되는 동안 뒤 조각을 미리 받아 둔다.
  *
- * 짧은 조각([CACHE_CHARS] 자 이하 — 폰이 스스로 하는 고정 문구들)은 만든 소리를 저장해 두고 다음부터 바로 쓴다.
+ * 짧은 조각([CACHE_CHARS] 자 이하 — 폰이 스스로 하는 고정 문구들)은 스트리밍 재생과 동시에 모은 소리를
+ * 정상 완료 시 저장해 두고 다음부터 바로 쓴다.
  *
- * 한 조각이라도 못 만들면 그 말(아직 못 한 부분)은 기기 목소리로 넘기고, [COOL_MS] 동안은 Gemini 를 부르지 않는다.
+ * 재생 시작 전 한 조각이라도 못 만들면 그 말(아직 못 한 부분)은 기기 목소리로 넘기고, [COOL_MS] 동안은 Gemini 를 부르지 않는다.
  * 말들은 들어온 차례대로 하나씩 한다(기기 목소리로 넘긴 말이 끝나야 다음 말).
  */
 object GeminiVoice {
@@ -50,8 +51,10 @@ object GeminiVoice {
     private const val CONNECT_MS = 5_000
     /** 이만큼 아무것도 오지 않으면 끊긴 것으로 본다. */
     private const val SILENCE_MS = 15_000
-    /** 한 조각을 기다리는 가장 긴 시간. */
+    /** 한 조각의 시작 또는 다음 청크를 기다리는 가장 긴 시간. */
     private const val PIECE_LIMIT_MS = 40_000L
+    /** 스트리밍 중 HUD 자막 진행률 추정용 글자당 평균 발화 시간(ms, 한국어 실측 기준). */
+    private const val EST_MS_PER_CHAR = 155L
     /** 짧은 고정 문구·알림만 디스크에 캐시해 두고, 일회성 긴 답은 저장하지 않는다. */
     private const val CACHE_CHARS = 120
     private const val CACHE_FILES = 300
@@ -407,11 +410,12 @@ object GeminiVoice {
 
     private class Item(val text: String, val lead: Earcon?, val onDone: ((Boolean) -> Unit)?, val queuedAt: Long = SystemClock.elapsedRealtime())
 
-    /** 지금 하는 말 하나. [Speaker.stop] 이 끊을 수 있게 연결과 재생기를 들고 있다. */
+    /** 지금 하는 말 하나. [Speaker.stop] 이 끊을 수 있게 연결·스트림·재생기를 들고 있다. */
     private class Job {
         @Volatile var cancelled = false
         @Volatile var track: AudioTrack? = null
         val connections: MutableSet<HttpURLConnection> = Collections.synchronizedSet(HashSet())
+        val streams: MutableSet<PcmStreamBuffer> = Collections.synchronizedSet(HashSet())
 
         /** 만들던 요청을 끊는다(남은 말은 기기 목소리로 넘길 수 있게 [cancelled] 는 그대로). */
         fun hangUp() = synchronized(connections) { connections.toList() }.forEach { runCatching { it.disconnect() } }
@@ -419,6 +423,7 @@ object GeminiVoice {
         fun cancel() {
             cancelled = true
             hangUp()
+            synchronized(streams) { streams.toList() }.forEach { it.cancel() }
             // 멈추고 비운 뒤 stop: stop 은 쓰기에서 막혀 있는 재생 스레드를 풀어 준다.
             track?.let { runCatching { it.pause(); it.flush(); it.stop() } }
         }
@@ -488,6 +493,8 @@ object GeminiVoice {
         val endpoint: GeminiEndpoint? = null,
     )
 
+    private class StreamCommittedException(cause: Throwable) : Exception(cause)
+
     private fun speak(app: Context, item: Item, job: Job): Boolean {
         val startedAt = SystemClock.elapsedRealtime()
         ensureLoaded(app)
@@ -498,56 +505,53 @@ object GeminiVoice {
         val parts = GeminiTts.pieces(item.text)
         if (parts.isEmpty()) return false
         var track: AudioTrack? = null
-        val clips: List<Future<Clip>> = parts.map { p ->
-            synthPool.submit(Callable {
-                cached(app, p, preset, model) ?: synthWithFailover(app, p, preset, model, job).also { remember(app, p, preset, model, it) }
-            })
+        val buffers = ArrayList<PcmStreamBuffer>(parts.size)
+        val tasks = ArrayList<Future<*>>(parts.size)
+        for (p in parts) {
+            val buf = PcmStreamBuffer(
+                prebufferMs = PcmStreamBuffer.DEFAULT_PREBUFFER_MS,
+                collectForCache = p.length <= CACHE_CHARS,
+            )
+            buffers += buf
+            job.streams += buf
+            tasks += synthPool.submit {
+                try {
+                    val hit = cached(app, p, preset, model)
+                    if (hit != null) {
+                        buf.push(hit.pcm, hit.rate, firstMs = 0L, endpoint = null, saved = true, fallback = false)
+                        buf.finish(0L)
+                    } else {
+                        synthWithFailoverToStream(app, p, preset, model, job, buf)
+                        buf.collectedPcm()?.let { pcm ->
+                            remember(app, p, preset, model, Clip(pcm, buf.sampleRate, 0L, buf.totalMs))
+                        }
+                    }
+                } catch (e: Throwable) {
+                    buf.fail(e)
+                }
+            }
         }
         try {
             if (item.lead != null) {
                 main.post { Speaker.earcon(app, item.lead) }
                 Thread.sleep(Earcons.durationMs(item.lead) + 80L)
             }
-            // 조각마다 (시작 프레임, 프레임 수, 시작 글자, 글자 수): 재생 위치를 글자 위치로 옮겨 HUD 자막을 따라가게 한다.
+            // 조각마다 (시작 프레임, 프레임 수, 시작 글자, 글자 수): 스트리밍 중에는 추정 길이로 따라가다 수신 완료 시 확정한다.
             val map = ArrayList<LongArray>()
             var frames = 0L
             var chars = 0
             var firstSound = -1L
+            var firstPieceTotalMs = -1L
             var audioMs = 0L
-            for ((i, future) in clips.withIndex()) {
-                val clip = try {
-                    await(future, job)
-                } catch (e: Exception) {
+            for ((i, buf) in buffers.withIndex()) {
+                val header = try {
+                    buf.awaitStart(PIECE_LIMIT_MS)
+                } catch (e: Throwable) {
                     if (job.cancelled) return false
-                    val why = (e as? ExecutionException)?.cause ?: e
-                    val brief = (why as? GeminiError)?.let { "${it.status} ${it.brief}" } ?: "${why.javaClass.simpleName} ${why.message.orEmpty().take(80)}"
-                    val count = keyPool.size()
-                    val keyTag = if (count > 1) ", 키 ${count}개 모두 소진" else ""
-                    val uiReason = when {
-                        (why as? GeminiError)?.isDailyQuota == true -> "일일 한도 초과(429$keyTag) — 기기 목소리로 재생됨"
-                        (why as? GeminiError)?.isQuota == true -> "할당량 초과(429$keyTag) — 기기 목소리로 재생됨"
-                        why is GeminiError -> "Gemini 오류(${why.status}) — 기기 목소리로 재생됨"
-                        else -> "네트워크 오류 — 기기 목소리로 재생됨"
-                    }
-                    setFallback(uiReason)
-                    if (why !is GeminiError || !why.isKeyFailure) {
-                        networkCoolUntil = SystemClock.elapsedRealtime() + COOL_MS
-                    }
-                    val rest = parts.drop(i).joinToString(" ")
-                    // 남은 조각 요청을 멈춘다: 모든 키가 한도에 걸렸을 때 더 보내 봐야 또 걸리고, 결과는 쓰지 않는다.
-                    clips.drop(i + 1).forEach { it.cancel(true) }
-                    job.hangUp()
-                    drain(track, frames, job, map)
-                    val waitHint = when {
-                        (why as? GeminiError)?.isDailyQuota == true -> "일일 한도 15분 쉼"
-                        (why as? GeminiError)?.isKeyFailure == true -> "키 쿨다운"
-                        else -> "${COOL_MS / 1000}초 동안 Gemini 쉼"
-                    }
-                    // 신호음은 이미 울렸다.
-                    return onDevice(app, rest, null, job, "조각 ${i + 1}/${parts.size} 실패: $brief ($waitHint)")
+                    return fallbackToOnDevice(app, parts, i, tasks, buffers, job, track, frames, map, e)
                 }
                 if (job.cancelled) return false
-                if (track != null && track!!.sampleRate != clip.rate) {
+                if (track != null && track!!.sampleRate != header.sampleRate) {
                     // 조각마다 높이가 다르면(그럴 일은 없어야 한다) 앞의 것을 다 내보내고 새 재생기로.
                     drain(track, frames, job, map)
                     track!!.release()
@@ -556,10 +560,10 @@ object GeminiVoice {
                     map.clear()
                 }
                 val isNewTrack = track == null
-                val t = track ?: newTrack(clip.rate).also { track = it; job.track = it }
+                val t = track ?: newTrack(header.sampleRate).also { track = it; job.track = it }
                 if (isNewTrack) {
                     val leadMs = if (item.lead != null) LEAD_IN_AFTER_EARCON_MS else LEAD_IN_IDLE_MS
-                    val leadPcm = GeminiTts.warmUpPcm(clip.rate, leadMs)
+                    val leadPcm = GeminiTts.warmUpPcm(header.sampleRate, leadMs)
                     if (leadPcm.isNotEmpty()) {
                         write(t, leadPcm, job, map)
                         frames += leadPcm.size / 2
@@ -568,49 +572,119 @@ object GeminiVoice {
                 }
                 if (firstSound < 0) {
                     firstSound = SystemClock.elapsedRealtime()
-                    if (clip.fallback) {
+                    if (header.fallback) {
                         setFallback("커스텀 보이스 미지원(404) — 기본 목소리(${preset.fallbackVoice ?: GeminiTts.VOICE})로 재생됨 (생성 프로젝트 API 키 필요)")
                     } else {
                         setFallback(null)
                     }
                     Hud.speaking(item.text)
                     val backendTag = buildString {
-                        clip.endpoint?.let { append("${it.label}, ") }
+                        header.endpoint?.let { append("${it.label}, ") }
                         if (model != GeminiModel.FLASH) append("${model.label}, ")
                     }
+                    val detail = when {
+                        header.saved -> "저장해 둔 소리"
+                        buf.isFinished -> "첫 조각 ${header.firstMs} ms, 다 받음 ${buf.totalMs} ms"
+                        else -> "첫 조각 ${header.firstMs} ms, 실시간 스트리밍"
+                    }
                     Diagnostics.log(app, "· Gemini: 첫 소리 ${firstSound - startedAt} ms (${backendTag}첫 문장 ${parts[0].length}자, " +
-                        (if (clip.saved) "저장해 둔 소리" else "첫 조각 ${clip.firstMs} ms, 다 받음 ${clip.totalMs} ms") +
-                        ", 대기 ${startedAt - item.queuedAt} ms, ${Speaker.describeAudioRoute(app, t)})")
+                        "$detail, 대기 ${startedAt - item.queuedAt} ms, ${Speaker.describeAudioRoute(app, t)})")
                 }
-                val pcm = VoiceDsp.process(clip.pcm, clip.rate, dsp)
-                map += longArrayOf(frames, (pcm.size / 2).toLong(), chars.toLong(), parts[i].length.toLong())
-                frames += pcm.size / 2
-                chars += parts[i].length + 1
-                audioMs += pcm.size / 2 * 1000L / clip.rate
-                write(t, pcm, job, map)
+                val estimatedFrames = (parts[i].length.coerceAtLeast(1) * EST_MS_PER_CHAR * header.sampleRate / 1_000L).coerceAtLeast(1L)
+                val mapEntry = longArrayOf(frames, estimatedFrames, chars.toLong(), parts[i].length.toLong())
+                map += mapEntry
+                val dspStream = VoiceDsp.openStream(header.sampleRate, dsp)
+                var pieceFrames = 0L
+                try {
+                    while (!job.cancelled) {
+                        val rawChunk = buf.nextChunk(PIECE_LIMIT_MS) ?: break
+                        val pcm = dspStream.process(rawChunk)
+                        if (pcm.isEmpty()) continue
+                        val chunkFrames = pcm.size / 2L
+                        pieceFrames += chunkFrames
+                        frames += chunkFrames
+                        if (pieceFrames > mapEntry[1]) mapEntry[1] = pieceFrames
+                        audioMs += chunkFrames * 1000L / header.sampleRate
+                        write(t, pcm, job, map)
+                    }
+                } catch (e: Throwable) {
+                    if (job.cancelled) return false
+                    // 이미 이 조각을 일부 소리 내기 시작했으므로 같은 조각은 중복 낭독하지 않고, 남은 다음 조각만 기기 목소리로 넘긴다.
+                    if (i + 1 < parts.size) {
+                        return fallbackToOnDevice(app, parts, i + 1, tasks, buffers, job, track, frames, map, e, midStreamPiece = i + 1)
+                    }
+                    val why = unwrap(e)
+                    val brief = (why as? GeminiError)?.let { "${it.status} ${it.brief}" } ?: "${why.javaClass.simpleName} ${why.message.orEmpty().take(80)}"
+                    Diagnostics.log(app, "· Gemini: 조각 ${i + 1}/${parts.size} 스트리밍 중간 끊김: $brief")
+                    drain(track, frames, job, map)
+                    return false
+                }
                 if (job.cancelled) return false
+                mapEntry[1] = pieceFrames.coerceAtLeast(1L)
+                if (i == 0 && !header.saved) firstPieceTotalMs = buf.totalMs
+                chars += parts[i].length + 1
             }
             drain(track, frames, job, map)
-            Diagnostics.log(app, "· Gemini: 다 말함 — ${parts.size}조각 ${item.text.length}자, 소리 ${audioMs} ms, 처음부터 ${SystemClock.elapsedRealtime() - startedAt} ms")
+            val rxTag = if (firstPieceTotalMs >= 0) ", 첫 조각 수신 ${firstPieceTotalMs} ms" else ""
+            Diagnostics.log(app, "· Gemini: 다 말함 — ${parts.size}조각 ${item.text.length}자, 소리 ${audioMs} ms$rxTag, 처음부터 ${SystemClock.elapsedRealtime() - startedAt} ms")
             return !job.cancelled
         } finally {
-            clips.forEach { it.cancel(true) }
+            buffers.forEach { it.cancel() }
+            tasks.forEach { it.cancel(true) }
             track?.let { runCatching { it.stop() }; it.release() }
             job.track = null
         }
     }
 
-    /** 조각을 기다린다. 끊으라는 말(연결 중이라 끊기지 않는 때도)에 곧 돌아오도록 잘게 나눠 기다린다. */
-    private fun await(future: Future<Clip>, job: Job): Clip {
-        val until = SystemClock.elapsedRealtime() + PIECE_LIMIT_MS
-        while (true) {
-            if (job.cancelled) throw InterruptedException()
-            try {
-                return future.get(200, TimeUnit.MILLISECONDS)
-            } catch (e: java.util.concurrent.TimeoutException) {
-                if (SystemClock.elapsedRealtime() >= until) throw e
-            }
+    private fun unwrap(e: Throwable): Throwable = when (e) {
+        is ExecutionException -> unwrap(e.cause ?: e)
+        is StreamCommittedException -> unwrap(e.cause ?: e)
+        else -> e
+    }
+
+    private fun fallbackToOnDevice(
+        app: Context,
+        parts: List<String>,
+        fallbackFromIndex: Int,
+        tasks: List<Future<*>>,
+        buffers: List<PcmStreamBuffer>,
+        job: Job,
+        track: AudioTrack?,
+        frames: Long,
+        map: List<LongArray>,
+        error: Throwable,
+        midStreamPiece: Int? = null,
+    ): Boolean {
+        val why = unwrap(error)
+        val brief = (why as? GeminiError)?.let { "${it.status} ${it.brief}" } ?: "${why.javaClass.simpleName} ${why.message.orEmpty().take(80)}"
+        val count = keyPool.size()
+        val keyTag = if (count > 1) ", 키 ${count}개 모두 소진" else ""
+        val uiReason = when {
+            (why as? GeminiError)?.isDailyQuota == true -> "일일 한도 초과(429$keyTag) — 기기 목소리로 재생됨"
+            (why as? GeminiError)?.isQuota == true -> "할당량 초과(429$keyTag) — 기기 목소리로 재생됨"
+            why is GeminiError -> "Gemini 오류(${why.status}) — 기기 목소리로 재생됨"
+            else -> "네트워크 오류 — 기기 목소리로 재생됨"
         }
+        setFallback(uiReason)
+        if (why !is GeminiError || !why.isKeyFailure) {
+            networkCoolUntil = SystemClock.elapsedRealtime() + COOL_MS
+        }
+        val rest = parts.drop(fallbackFromIndex).joinToString(" ")
+        // 남은 조각 요청을 멈춘다: 모든 키가 한도에 걸렸을 때 더 보내 봐야 또 걸리고, 결과는 쓰지 않는다.
+        for (idx in fallbackFromIndex until buffers.size) {
+            buffers[idx].cancel()
+            tasks[idx].cancel(true)
+        }
+        job.hangUp()
+        drain(track, frames, job, map)
+        val waitHint = when {
+            (why as? GeminiError)?.isDailyQuota == true -> "일일 한도 15분 쉼"
+            (why as? GeminiError)?.isKeyFailure == true -> "키 쿨다운"
+            else -> "${COOL_MS / 1000}초 동안 Gemini 쉼"
+        }
+        val label = if (midStreamPiece != null) "조각 $midStreamPiece/${parts.size} 중간 끊김" else "조각 ${fallbackFromIndex + 1}/${parts.size} 실패"
+        // 신호음은 이미 울렸다.
+        return onDevice(app, rest, null, job, "$label: $brief ($waitHint)")
     }
 
     /** 조각을 100ms 씩 쓴다: 끊으라는 말에 곧 멈출 수 있게. 쓰는 사이사이 읽는 위치를 HUD 에 알린다. */
@@ -646,6 +720,7 @@ object GeminiVoice {
 
     private fun newTrack(rate: Int): AudioTrack {
         val min = AudioTrack.getMinBufferSize(rate, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT)
+        // 실시간 스트리밍 중 SSE 버스트 간격을 흡수할 수 있도록 최소 1초 분량(rate * 2바이트) 버퍼를 확보한다.
         return AudioTrack.Builder()
             .setAudioAttributes(Speaker.attributes)
             .setAudioFormat(
@@ -656,7 +731,7 @@ object GeminiVoice {
                     .build(),
             )
             .setTransferMode(AudioTrack.MODE_STREAM)
-            .setBufferSizeInBytes(maxOf(min, rate / 2))
+            .setBufferSizeInBytes(maxOf(min, rate * 2))
             .build()
             .also { it.play() }
     }
@@ -681,13 +756,18 @@ object GeminiVoice {
     }
 
     /**
-     * 가용한 키로 한 조각을 합성한다.
-     * - 429(할당량 초과)나 키 오류(400/401/403)가 나면 해당 키에 쿨다운을 걸고 다음 가용 키로 즉시 재시도한다.
-     * - 커스텀 보이스 ID(`voice_...`)가 특정 키에서 400/403/404 로 거절되면 먼저 다른 가용 키(보이스를 생성한 프로젝트 키)를
-     *   차례로 시도하고, 모든 가용 키에서 미지원일 때만 대체 프리빌트 보이스([GeminiPreset.fallbackVoice])로 합성한다.
-     * - 대체 보이스로 합성된 클립은 `fallback=true` 로 표시해 커스텀 보이스 캐시에 오염 저장되지 않게 한다.
+     * 가용한 키로 한 조각을 합성해 [out] 스트림으로 실시간 밀어 넣는다.
+     * - 첫 PCM 청크를 밀어 넣기 전의 키 오류·429·커스텀 보이스 404 는 기존과 동일하게 다른 키·대체 보이스로 재시도한다.
+     * - 이미 첫 청크가 [out] 에 들어간 뒤 네트워크가 끊기면 중복 재생을 막기 위해 재시도 없이 즉시 예외를 전파한다.
      */
-    private fun synthWithFailover(app: Context, text: String, preset: GeminiPreset, model: GeminiModel, job: Job): Clip {
+    private fun synthWithFailoverToStream(
+        app: Context,
+        text: String,
+        preset: GeminiPreset,
+        model: GeminiModel,
+        job: Job,
+        out: PcmStreamBuffer,
+    ) {
         val tried = HashSet<String>()
         val fallbackCandidates = ArrayList<Pair<GeminiKeyMeta, String>>()
         var lastError: Exception? = null
@@ -714,13 +794,15 @@ object GeminiVoice {
                 break
             }
             try {
-                val clip = synth(plain, meta.endpoint, model, text, preset, job)
+                synthToStream(plain, meta.endpoint, model, text, preset, job, out, fallback = false)
                 if (preset.isCustomVoice && fallbackCandidates.isNotEmpty()) {
                     // 다른 키를 거쳐 커스텀 보이스를 지원하는 키를 찾았으면 다음 발화부터 바로 이 키를 먼저 쓴다.
                     keyPool.prioritize(meta.id)
                     notifyStatus()
                 }
-                return clip
+                return
+            } catch (e: StreamCommittedException) {
+                throw e
             } catch (e: GeminiError) {
                 lastError = e
                 // 커스텀 보이스는 생성한 프로젝트의 키에서만 동작한다: 400/403/404 시 먼저 다른 가용 키를 확인한다.
@@ -755,8 +837,10 @@ object GeminiVoice {
                 if (job.cancelled) throw InterruptedException()
                 Diagnostics.log(app, "· Gemini: 키 …${meta.tail} [${meta.endpoint.label}] 커스텀 보이스(${preset.voice}) 미지원 → 대체 보이스($fallback)로 재생 (캐시 미저장)")
                 try {
-                    val raw = synth(plain, meta.endpoint, model, text, fallbackPreset, job)
-                    return Clip(raw.pcm, raw.rate, raw.firstMs, raw.totalMs, saved = false, fallback = true, endpoint = meta.endpoint)
+                    synthToStream(plain, meta.endpoint, model, text, fallbackPreset, job, out, fallback = true)
+                    return
+                } catch (e: StreamCommittedException) {
+                    throw e
                 } catch (fe: GeminiError) {
                     lastError = fe
                     if (fe.isKeyFailure) {
@@ -774,19 +858,22 @@ object GeminiVoice {
         throw lastError ?: GeminiError(429, "사용 가능한 키가 모두 쉬는 중")
     }
 
-    /** 한 조각을 만들어 받는다. 실패는 [GeminiError] 나 입출력 오류. */
-    private fun synth(
+    /** 한 조각을 SSE 로 받아 도착하는 PCM 청크마다 [out] 에 즉시 밀어 넣는다. */
+    private fun synthToStream(
         key: String,
         endpoint: GeminiEndpoint,
         model: GeminiModel,
         text: String,
         preset: GeminiPreset,
         job: Job,
-    ): Clip {
+        out: PcmStreamBuffer,
+        fallback: Boolean,
+    ) {
         if (job.cancelled) throw InterruptedException()
         val started = SystemClock.elapsedRealtime()
         val conn = URL(GeminiTts.endpoint(endpoint, model)).openConnection() as HttpURLConnection
         job.connections += conn
+        var pushedAny = false
         try {
             conn.connectTimeout = CONNECT_MS
             conn.readTimeout = SILENCE_MS
@@ -799,22 +886,43 @@ object GeminiVoice {
             if (status != 200) {
                 throw GeminiError(status, GeminiTts.describe(status, conn.errorStream?.bufferedReader()?.use { it.readText() }))
             }
-            val out = ByteArrayOutputStream()
-            var rate = GeminiTts.DEFAULT_RATE
             var first = -1L
             conn.inputStream.bufferedReader().use { reader ->
                 GeminiTts.readAudio(reader) { pcm, r ->
+                    if (job.cancelled) throw InterruptedException()
                     if (first < 0) first = SystemClock.elapsedRealtime() - started
-                    rate = r
-                    out.write(pcm)
+                    pushedAny = true
+                    out.push(pcm, r, firstMs = first, endpoint = endpoint, saved = false, fallback = fallback)
                 }
             }
-            if (out.size() == 0) throw GeminiError(status, "소리가 오지 않음")
-            return Clip(out.toByteArray(), rate, first, SystemClock.elapsedRealtime() - started, endpoint = endpoint)
+            if (!pushedAny) throw GeminiError(status, "소리가 오지 않음")
+            out.finish(SystemClock.elapsedRealtime() - started)
+        } catch (e: Throwable) {
+            if (pushedAny && !job.cancelled) throw StreamCommittedException(e)
+            throw e
         } finally {
             job.connections -= conn
             conn.disconnect()
         }
+    }
+
+    /** 소리 없는 측정([measure])용으로 한 조각 전체를 받아 [Clip] 으로 모은다. */
+    private fun synthWithFailover(app: Context, text: String, preset: GeminiPreset, model: GeminiModel, job: Job): Clip {
+        val buf = PcmStreamBuffer(prebufferMs = 0, collectForCache = true)
+        synthWithFailoverToStream(app, text, preset, model, job, buf)
+        val header = buf.awaitStart(100L)
+        val pcm = buf.collectedPcm() ?: ByteArrayOutputStream().apply {
+            while (true) write(buf.nextChunk(100L) ?: break)
+        }.toByteArray()
+        return Clip(
+            pcm = pcm,
+            rate = header.sampleRate,
+            firstMs = header.firstMs,
+            totalMs = buf.totalMs,
+            saved = header.saved,
+            fallback = header.fallback,
+            endpoint = header.endpoint,
+        )
     }
 
     private fun cacheFile(app: Context, text: String, preset: GeminiPreset, model: GeminiModel): File {

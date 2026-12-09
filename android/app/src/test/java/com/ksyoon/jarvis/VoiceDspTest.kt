@@ -76,4 +76,41 @@ class VoiceDspTest {
         assertEquals(VoiceDspMode.HUD, VoiceDspMode.of("hud"))
         assertEquals(VoiceDspMode.JARVIS, VoiceDspMode.of("jarvis"))
     }
+
+    @Test
+    fun 스트리밍_DSP는_홀수_바이트로_잘게_나눠_넣어도_한_번에_넣은_결과와_정확히_같다() {
+        val sr = 24_000
+        val frames = sr * 400 / 1_000
+        val pcm = ByteArray(frames * 2)
+        for (i in 0 until frames) {
+            val v = (4_000.0 * sin(2.0 * PI * 120.0 * i / sr) +
+                6_000.0 * sin(2.0 * PI * 1100.0 * i / sr) +
+                3_500.0 * sin(2.0 * PI * 3600.0 * i / sr)).toInt().coerceIn(-32768, 32767)
+            pcm[i * 2] = (v and 0xff).toByte()
+            pcm[i * 2 + 1] = ((v shr 8) and 0xff).toByte()
+        }
+        val inRms = pcmRms(pcm)
+
+        for (mode in VoiceDspMode.entries) {
+            val whole = VoiceDsp.openStream(sr, mode).process(pcm)
+            val chunkedProc = VoiceDsp.openStream(sr, mode)
+            val stitched = java.io.ByteArrayOutputStream()
+            // 일부러 2바이트 샘플 경계를 깨는 홀수 크기(257바이트)로 잘라 흘려보낸다.
+            var offset = 0
+            while (offset < pcm.size) {
+                val len = minOf(257, pcm.size - offset)
+                stitched.write(chunkedProc.process(pcm.copyOfRange(offset, offset + len)))
+                offset += len
+            }
+            val chunked = stitched.toByteArray()
+            assertEquals("스트리밍 분할 출력 길이가 유지돼야 한다 ($mode)", whole.size, chunked.size)
+            assertTrue("홀수 청크 분할 결과가 단일 처리와 비트 단위로 같아야 한다 ($mode)", whole.contentEquals(chunked))
+            if (mode == VoiceDspMode.RAW) {
+                assertTrue("원음 스트리밍은 입력과 완전히 같아야 한다", pcm.contentEquals(chunked))
+            } else {
+                val outRms = pcmRms(chunked)
+                assertTrue("스트리밍 DSP 음량이 원음 근처를 유지해야 한다 ($mode): in=$inRms out=$outRms", outRms in (inRms * 0.5)..(inRms * 1.7))
+            }
+        }
+    }
 }
