@@ -250,9 +250,9 @@ object GeminiVoice {
                 }
             }
             if (changed) {
-                persistLocked(ctx, metas)
                 keyPool.replaceAll(metas)
                 keyPool.prioritize(id)
+                persistLocked(ctx, keyPool.orderedMetas())
                 networkCoolUntil = 0L
                 lastFallback = null
             }
@@ -296,13 +296,19 @@ object GeminiVoice {
         notifyStatus()
     }
 
-    /** 선택한 키를 먼저 쓰도록 올리고 그 키의 쿨다운을 푼다. */
+    /** 선택한 키를 먼저 쓰도록 맨 앞으로 올리고 디스크에도 저장해 앱 재시작 후에도 유지한다. */
     fun prioritizeKey(ctx: Context, id: String): Boolean {
         ensureLoaded(ctx)
-        val ok = keyPool.prioritize(id)
+        val ok = synchronized(keyLock) {
+            keyPool.prioritize(id).also { moved ->
+                if (moved) {
+                    persistLocked(ctx, keyPool.orderedMetas())
+                    networkCoolUntil = 0L
+                    lastFallback = null
+                }
+            }
+        }
         if (ok) {
-            networkCoolUntil = 0L
-            lastFallback = null
             clearCache(ctx)
             notifyStatus()
         }
@@ -509,6 +515,7 @@ object GeminiVoice {
         val parts = GeminiTts.pieces(item.text)
         if (parts.isEmpty()) return false
         var track: AudioTrack? = null
+        var focusReq: android.media.AudioFocusRequest? = null
         val buffers = ArrayList<PcmStreamBuffer>(parts.size)
         val tasks = ArrayList<Future<*>>(parts.size)
         for (p in parts) {
@@ -550,6 +557,9 @@ object GeminiVoice {
             var prewarmed = false
             // 신호음이 없고 유휴 상태에서 네트워크 합성을 기다리는 동안 오디오·블루투스 A2DP 경로를 미리 깨워 둔다.
             if (item.lead == null && !buffers[0].isFinished && !job.cancelled) {
+                WakeWordService.awaitBluetoothRouteSettled(app) { job.cancelled }
+                if (job.cancelled) return false
+                focusReq = Speaker.acquireFocus(app)
                 val t = newTrack(GeminiTts.DEFAULT_RATE).also { track = it; job.track = it }
                 val warm = GeminiTts.warmUpPcm(GeminiTts.DEFAULT_RATE, LEAD_IN_IDLE_MS)
                 if (warm.isNotEmpty()) {
@@ -578,6 +588,11 @@ object GeminiVoice {
                     prewarmed = false
                 }
                 val isNewTrack = track == null
+                if (isNewTrack) {
+                    WakeWordService.awaitBluetoothRouteSettled(app) { job.cancelled }
+                    if (job.cancelled) return false
+                    if (focusReq == null) focusReq = Speaker.acquireFocus(app)
+                }
                 val t = track ?: newTrack(header.sampleRate).also { track = it; job.track = it }
                 if (isNewTrack || (i == 0 && prewarmed)) {
                     val leadMs = when {
@@ -655,6 +670,7 @@ object GeminiVoice {
             tasks.forEach { it.cancel(true) }
             track?.let { runCatching { it.stop() }; it.release() }
             job.track = null
+            Speaker.releaseFocus(app, focusReq)
         }
     }
 
@@ -824,8 +840,10 @@ object GeminiVoice {
             try {
                 synthToStream(plain, meta.endpoint, model, text, preset, job, out, fallback = false)
                 if (preset.isCustomVoice && fallbackCandidates.isNotEmpty()) {
-                    // 다른 키를 거쳐 커스텀 보이스를 지원하는 키를 찾았으면 다음 발화부터 바로 이 키를 먼저 쓴다.
-                    keyPool.prioritize(meta.id)
+                    // 다른 키를 거쳐 커스텀 보이스를 지원하는 키를 찾았으면 다음 발화·재시작부터 바로 이 키를 먼저 쓴다.
+                    synchronized(keyLock) {
+                        if (keyPool.prioritize(meta.id)) persistLocked(ctx = app, metas = keyPool.orderedMetas())
+                    }
                     notifyStatus()
                 }
                 return

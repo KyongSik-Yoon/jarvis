@@ -102,16 +102,22 @@ class GeminiKeyPool {
         return null
     }
 
-    /** 사용자가 특정 키를 먼저 쓰겠다고 골랐다: 활성 키로 올리고 그 키의 쿨다운을 푼다. */
+    /** 사용자가 특정 키를 먼저 쓰겠다고 골랐다: 맨 앞으로 올리고 활성 키로 지정하며 그 키의 쿨다운을 푼다. */
     @Synchronized
     fun prioritize(id: String): Boolean {
         val idx = slots.indexOfFirst { it.meta.id == id }
         if (idx < 0) return false
-        activeIndex = idx
-        slots[idx].coolUntilMs = 0L
-        slots[idx].reason = null
+        val slot = slots.removeAt(idx)
+        slot.coolUntilMs = 0L
+        slot.reason = null
+        slots.add(0, slot)
+        activeIndex = 0
         return true
     }
+
+    /** 현재 우선순위 순서대로 키 메타 목록을 돌려준다(영구 저장용). */
+    @Synchronized
+    fun orderedMetas(): List<GeminiKeyMeta> = slots.map { it.meta }
 
     /** 모든 키의 쿨다운을 푼다(사용자가 직접 들어 보기를 눌렀을 때). */
     @Synchronized

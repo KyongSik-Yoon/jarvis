@@ -3,6 +3,7 @@ package com.ksyoon.jarvis
 import android.content.Context
 import android.media.AudioAttributes
 import android.media.AudioDeviceInfo
+import android.media.AudioFocusRequest
 import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioTrack
@@ -23,6 +24,8 @@ object SpeakerAudio {
      */
     const val RESPONSE_USAGE: Int = AudioAttributes.USAGE_MEDIA
     const val RESPONSE_CONTENT_TYPE: Int = AudioAttributes.CONTENT_TYPE_SPEECH
+    /** 차량·음악 재생 중 응답이 자연스럽게 덕킹되고 A2DP 채널이 열리도록 일시 덕킹 포커스를 쓴다. */
+    const val RESPONSE_FOCUS_GAIN: Int = AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK
 
     fun audioModeName(mode: Int): String = when (mode) {
         AudioManager.MODE_NORMAL -> "NORMAL"
@@ -77,6 +80,7 @@ object Speaker {
 
     /** 엔진에 오류 신호음을 붙여 뒀는지. 붙여 두면 오류 설명 바로 앞에 같은 줄에서 울린다(겹치지 않게). */
     private var errorLead = false
+    private var ttsFocusRequest: AudioFocusRequest? = null
 
     /** 할 말이 남아 있는지(읽는 중이거나 엔진이 뜨기를 기다리는 중, 또는 Gemini 가 만드는 중·말하는 중). */
     val busy: Boolean get() = texts.isNotEmpty() || waiting.isNotEmpty() || GeminiVoice.busy
@@ -87,6 +91,24 @@ object Speaker {
             .setUsage(SpeakerAudio.RESPONSE_USAGE)
             .setContentType(SpeakerAudio.RESPONSE_CONTENT_TYPE)
             .build()
+    }
+
+    /** 응답 음성 재생 동안 미디어 일시 덕킹 오디오 포커스를 잡는다(HFP 통화 속성을 쓰지 않는다). */
+    internal fun acquireFocus(ctx: Context): AudioFocusRequest? = runCatching {
+        val am = ctx.applicationContext.getSystemService(AudioManager::class.java) ?: return null
+        val req = AudioFocusRequest.Builder(SpeakerAudio.RESPONSE_FOCUS_GAIN)
+            .setAudioAttributes(attributes)
+            .setAcceptsDelayedFocusGain(false)
+            .setOnAudioFocusChangeListener { }
+            .build()
+        am.requestAudioFocus(req)
+        req
+    }.getOrNull()
+
+    /** 응답 음성 재생이 끝나면 잡아 둔 오디오 포커스를 즉시 돌려준다. */
+    internal fun releaseFocus(ctx: Context, req: AudioFocusRequest?) {
+        req ?: return
+        runCatching { ctx.applicationContext.getSystemService(AudioManager::class.java)?.abandonAudioFocusRequest(req) }
     }
 
     /** 차량·블루투스 테스트 시 실제 오디오 모드·통신 장치·출력 라우팅을 확인하기 위한 진단 문자열(기기 이름 미포함). */
@@ -151,6 +173,13 @@ object Speaker {
         GeminiVoice.stop()
         Hud.silent()
         if (ready) tts?.stop()
+        releaseTtsFocus()
+    }
+
+    private fun releaseTtsFocus() {
+        val req = ttsFocusRequest ?: return
+        ttsFocusRequest = null
+        appContext?.let { releaseFocus(it, req) }
     }
 
     /** 신호음 하나. 말과 따로 곧바로 울린다(말로 하면 녹음에 들어가거나 시간을 잡아먹는 자리에 쓴다). */
@@ -272,6 +301,7 @@ object Speaker {
     }.getOrDefault(emptyList())
 
     private fun speak(app: Context, t: TextToSpeech, pending: Pending) {
+        if (ttsFocusRequest == null) ttsFocusRequest = acquireFocus(app)
         val id = "jarvis-${System.nanoTime()}"
         if (pending.lead == Earcon.ERROR && errorLead) t.playEarcon(ERROR_LEAD, TextToSpeech.QUEUE_ADD, null, "$id-lead")
         texts[id] = pending.text
@@ -287,7 +317,10 @@ object Speaker {
                 start(app)
             } else {
                 Diagnostics.log(app, "· TTS speak 실패(ret=$ret)")
-                if (texts.isEmpty()) Hud.silent()
+                if (texts.isEmpty()) {
+                    Hud.silent()
+                    releaseTtsFocus()
+                }
                 attempt?.pending?.onDone?.let { main.post { it(false) } }
             }
         }
@@ -295,7 +328,10 @@ object Speaker {
 
     // 엔진은 자기 스레드에서 알린다.
     private fun failed(id: String, errorCode: Int) {
-        if (texts.remove(id) != null && texts.isEmpty()) Hud.silent()
+        if (texts.remove(id) != null && texts.isEmpty()) {
+            Hud.silent()
+            main.post { if (texts.isEmpty() && waiting.isEmpty()) releaseTtsFocus() }
+        }
         val attempt = attempts.remove(id) ?: return
         val app = appContext
         if (app != null && SpeakerAudio.shouldRetryTts(attempt.started, attempt.pending.retried)) {
@@ -312,7 +348,10 @@ object Speaker {
     }
 
     private fun finished(id: String, completed: Boolean) {
-        if (texts.remove(id) != null && texts.isEmpty()) Hud.silent()
+        if (texts.remove(id) != null && texts.isEmpty()) {
+            Hud.silent()
+            main.post { if (texts.isEmpty() && waiting.isEmpty()) releaseTtsFocus() }
+        }
         val attempt = attempts.remove(id) ?: return
         attempt.pending.onDone?.let { main.post { it(completed) } }
     }

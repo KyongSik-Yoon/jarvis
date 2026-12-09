@@ -12,6 +12,7 @@ class SpeakerAudioTest {
     fun 응답_오디오_속성은_차량_HFP_전환을_막기_위해_USAGE_MEDIA와_CONTENT_TYPE_SPEECH를_쓴다() {
         assertEquals(AudioAttributes.USAGE_MEDIA, SpeakerAudio.RESPONSE_USAGE)
         assertEquals(AudioAttributes.CONTENT_TYPE_SPEECH, SpeakerAudio.RESPONSE_CONTENT_TYPE)
+        assertEquals(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK, SpeakerAudio.RESPONSE_FOCUS_GAIN)
         assertNotEquals(AudioAttributes.USAGE_ASSISTANT, SpeakerAudio.RESPONSE_USAGE)
         assertNotEquals(AudioAttributes.USAGE_VOICE_COMMUNICATION, SpeakerAudio.RESPONSE_USAGE)
         assertNotEquals(AudioAttributes.USAGE_VOICE_COMMUNICATION_SIGNALLING, SpeakerAudio.RESPONSE_USAGE)

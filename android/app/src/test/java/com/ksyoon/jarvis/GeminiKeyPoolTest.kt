@@ -102,5 +102,12 @@ class GeminiKeyPoolTest {
         val next = pool.markFailed("kv", GeminiKeyPool.RPM_QUOTA_COOL_MS, "분당 한도(429)", t0)
         assertEquals(studio, next)
         assertEquals(GeminiEndpoint.AI_STUDIO, pool.activeMeta()?.endpoint)
+
+        // Vertex 키를 우선 사용으로 지정하면 맨 앞으로 올라가 재시작 후에도 1순위가 유지된다.
+        assertTrue(pool.prioritize("kv"))
+        assertEquals(listOf(vertex, studio), pool.orderedMetas())
+        val reloaded = GeminiKeyPool().apply { replaceAll(pool.orderedMetas()) }
+        assertEquals(vertex, reloaded.activeMeta())
+        assertEquals(GeminiEndpoint.VERTEX_AI, reloaded.selectAvailable(t0)?.endpoint)
     }
 }
