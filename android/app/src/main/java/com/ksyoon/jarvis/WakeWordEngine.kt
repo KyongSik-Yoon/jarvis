@@ -20,6 +20,32 @@ enum class WakeWordMode(val key: String, val label: String, val note: String) {
 
 /** 호출어 마이크·웨이크락·블루투스 라우팅 제어 순수 정책(단위 테스트 가능). */
 object WakeWordPolicy {
+    /** 쉼표·줄바꿈·세미콜론으로 구분된 블루투스 제외 기기 문자열을 정규화 집합으로 파싱한다(기본 비어 있음). */
+    fun parseExcludedBluetoothDevices(raw: String?): Set<String> {
+        if (raw.isNullOrBlank()) return emptySet()
+        return raw.split(',', '\n', '\r', ';')
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .toCollection(LinkedHashSet())
+    }
+
+    /** 블루투스 기기 이름([productName])이 제외 목록([excludedTokens])에 대소문자 무시 부분 일치하는지 판단한다. */
+    fun isBluetoothDeviceExcluded(productName: String?, excludedTokens: Set<String>): Boolean {
+        if (excludedTokens.isEmpty()) return false
+        val name = productName?.trim().orEmpty()
+        if (name.isEmpty()) return false
+        return excludedTokens.any { token -> token.isNotEmpty() && name.contains(token, ignoreCase = true) }
+    }
+
+    /** 제외 기기 문자열에 새 기기 이름을 중복 없이 덧붙인다. */
+    fun appendExcludedBluetoothDevice(raw: String?, productName: String): String {
+        val clean = productName.trim()
+        if (clean.isEmpty()) return raw?.trim().orEmpty()
+        val existing = parseExcludedBluetoothDevices(raw)
+        if (isBluetoothDeviceExcluded(clean, existing)) return existing.joinToString(", ")
+        return (existing + clean).joinToString(", ")
+    }
+
     /** 블루투스 이어폰 마이크로 호출어를 대기할 조건(옵션 켬 + 이어폰 연결 + 음악/통화 아님 + 대화 비활성). */
     fun shouldUseBluetoothMic(
         bluetoothOption: Boolean,

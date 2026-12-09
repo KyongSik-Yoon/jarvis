@@ -36,6 +36,7 @@ class SettingsActivity : Activity() {
     private lateinit var voiceStatus: TextView
     private lateinit var wakeWord: Switch
     private lateinit var wakeBluetooth: Switch
+    private lateinit var wakeBtExcludeStatus: TextView
     private val modeButtons = LinkedHashMap<WakeWordMode, TextView>()
     private lateinit var wakeThresholdLabel: TextView
     private lateinit var wakeThresholdBar: SeekBar
@@ -167,6 +168,14 @@ class SettingsActivity : Activity() {
             text = "블루투스 이어폰이 연결되고 음악·영상이 꺼져 있을 때만 이어폰 마이크로 “헤이 자비스”를 기다립니다. " +
                 "음악을 틀면 즉시 일반 음질로 돌려주며, 통화 프로파일 특성상 이어폰 배터리가 더 닳을 수 있습니다."
         })
+        wakeBtExcludeStatus = note(color = HudColors.DIM, size = 12f).apply {
+            setPadding(0, px(8), 0, px(4))
+        }
+        listenCard.addView(wakeBtExcludeStatus)
+        listenCard.addView(
+            HudTheme.button(this, "블루투스 제외 기기 설정", compact = true) { askBluetoothExcludedDevices() },
+            LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = px(2) },
+        )
 
         // 민감도 슬라이더 (0.25 ~ 0.80, 낮을수록 예민)
         val steps = ((WakeWordDetector.MAX_THRESHOLD - WakeWordDetector.MIN_THRESHOLD) / WakeWordDetector.THRESHOLD_STEP).roundToInt()
@@ -402,6 +411,12 @@ class SettingsActivity : Activity() {
         }
         wakeWord.isChecked = WakeWord.isEnabled(this)
         wakeBluetooth.isChecked = WakeWord.bluetoothMic(this)
+        val excluded = WakeWord.bluetoothExcludedDeviceSet(this)
+        wakeBtExcludeStatus.text = if (excluded.isEmpty()) {
+            "호출어 블루투스 제외 기기: 없음 (차량 블루투스 등을 추가하면 SCO 마이크를 잡지 않습니다)"
+        } else {
+            "호출어 블루투스 제외 기기 (${excluded.size}개): ${excluded.joinToString(", ")}"
+        }
         val curMode = WakeWord.mode(this)
         modeButtons.forEach { (m, tab) ->
             val selected = m == curMode
@@ -425,6 +440,47 @@ class SettingsActivity : Activity() {
         watch.isChecked = Watch.isOn(this)
         watch.isEnabled = facts.linked || Watch.isOn(this)
         rendering = false
+    }
+
+    /** 이어폰 호출어 대기에서 SCO 마이크를 잡지 않을 블루투스 기기 목록을 편집한다(예: EV6 등 차량 블루투스). */
+    private fun askBluetoothExcludedDevices() {
+        val current = WakeWord.bluetoothExcludedDevices(this)
+        val connected = WakeWord.connectedBluetoothMicName(this)
+        val input = EditText(this).apply {
+            setText(current)
+            setSelection(text.length)
+            hint = "예: EV6, KIA (쉼표 또는 줄바꿈으로 구분)"
+            minLines = 2
+            maxLines = 4
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
+        }
+        HudTheme.styleInput(this, input)
+        val wrap = FrameLayout(this).apply {
+            setPadding(px(20), px(8), px(20), px(4))
+            addView(input, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        }
+        val builder = AlertDialog.Builder(this)
+            .setTitle("호출어 블루투스 제외 기기")
+            .setMessage("여기에 넣은 이름(부분 일치)과 맞는 블루투스 기기는 이어폰 호출어 대기 중 마이크(SCO)를 잡지 않습니다.")
+            .setView(wrap)
+            .setPositiveButton("저장") { _, _ ->
+                WakeWord.setBluetoothExcludedDevices(this, input.text.toString())
+                val count = WakeWord.bluetoothExcludedDeviceSet(this).size
+                Diagnostics.log(this, "· 호출어 블루투스 제외 기기 저장 (${count}개)")
+                render()
+            }
+            .setNegativeButton("취소", null)
+        if (connected != null && !WakeWordPolicy.isBluetoothDeviceExcluded(connected, WakeWord.bluetoothExcludedDeviceSet(this))) {
+            builder.setNeutralButton("현재 기기 제외 ($connected)") { _, _ ->
+                val updated = WakeWordPolicy.appendExcludedBluetoothDevice(current, connected)
+                WakeWord.setBluetoothExcludedDevices(this, updated)
+                val count = WakeWord.bluetoothExcludedDeviceSet(this).size
+                Diagnostics.log(this, "· 호출어 블루투스 제외 기기 추가 (총 ${count}개)")
+                render()
+            }
+        }
+        val dialog = builder.show()
+        HudTheme.styleDialog(this, dialog)
     }
 
     /** 열쇠가 붙은 주소를 사용자가 직접 붙여넣는다. 열쇠는 로그에 남기지 않는다. */

@@ -1,5 +1,6 @@
 package com.ksyoon.jarvis
 
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
@@ -79,6 +80,24 @@ class WakeWordTest {
         assertTrue(WakeWordPolicy.shouldListenMic(WakeWordMode.CHARGING_ONLY, screenOn = false, charging = false, hudIdle = true, listening = false, speakerBusy = false, bluetoothWakeActive = true))
         assertTrue(WakeWordPolicy.shouldHoldWakeLock(WakeWordMode.CHARGING_ONLY, screenOn = false, charging = false, bluetoothWakeActive = true))
         assertFalse(WakeWordPolicy.shouldHoldWakeLock(WakeWordMode.CHARGING_ONLY, screenOn = true, charging = false, bluetoothWakeActive = true))
+    }
+
+    @Test
+    fun 블루투스_제외_기기_목록은_기본이_비어있고_대소문자_무시_부분일치로_제외한다() {
+        assertTrue(WakeWordPolicy.parseExcludedBluetoothDevices(null).isEmpty())
+        assertTrue(WakeWordPolicy.parseExcludedBluetoothDevices("  ").isEmpty())
+        assertFalse(WakeWordPolicy.isBluetoothDeviceExcluded("KIA EV6", emptySet()))
+
+        val tokens = WakeWordPolicy.parseExcludedBluetoothDevices("EV6, my car\nSoundcore; ")
+        assertTrue(WakeWordPolicy.isBluetoothDeviceExcluded("KIA EV6", tokens))
+        assertTrue(WakeWordPolicy.isBluetoothDeviceExcluded("ev6 handsfree", tokens))
+        assertTrue(WakeWordPolicy.isBluetoothDeviceExcluded("My Car Audio", tokens))
+        assertFalse(WakeWordPolicy.isBluetoothDeviceExcluded("Anker C50i", tokens))
+        assertFalse(WakeWordPolicy.isBluetoothDeviceExcluded(null, tokens))
+
+        assertEquals("EV6", WakeWordPolicy.appendExcludedBluetoothDevice("", "EV6"))
+        assertEquals("EV6", WakeWordPolicy.appendExcludedBluetoothDevice("EV6", "KIA EV6"))
+        assertEquals("EV6, Car BT", WakeWordPolicy.appendExcludedBluetoothDevice("EV6", "Car BT"))
     }
 
     @Test

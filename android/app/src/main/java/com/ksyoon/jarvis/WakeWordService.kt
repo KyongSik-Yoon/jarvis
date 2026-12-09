@@ -46,6 +46,7 @@ class WakeWordService : Service() {
     @Volatile private var charging = false
     @Volatile private var mode = WakeWordMode.SCREEN_OR_CHARGING
     @Volatile private var bluetoothOption = false
+    @Volatile private var excludedBluetoothDevices: Set<String> = emptySet()
     @Volatile private var bluetoothConnected = false
     @Volatile private var mediaActive = false
     @Volatile private var activeBluetoothRoute = false
@@ -157,6 +158,7 @@ class WakeWordService : Service() {
     private fun reloadPrefs() {
         mode = WakeWord.mode(this)
         bluetoothOption = WakeWord.bluetoothMic(this)
+        excludedBluetoothDevices = WakeWord.bluetoothExcludedDeviceSet(this)
         detector.threshold = WakeWord.threshold(this)
         refreshAudioState()
         if (running) updateNotification()
@@ -266,6 +268,7 @@ class WakeWordService : Service() {
         }
         mode = WakeWord.mode(this)
         bluetoothOption = WakeWord.bluetoothMic(this)
+        excludedBluetoothDevices = WakeWord.bluetoothExcludedDeviceSet(this)
         detector = WakeWordDetector(threshold = WakeWord.threshold(this))
         audioManager = getSystemService(AudioManager::class.java)
         screenOn = getSystemService(PowerManager::class.java).isInteractive
@@ -506,8 +509,13 @@ class WakeWordService : Service() {
 
     private fun findBluetoothInput(am: AudioManager): AudioDeviceInfo? {
         val inputs = runCatching { am.getDevices(AudioManager.GET_DEVICES_INPUTS) }.getOrNull() ?: return null
-        return inputs.firstOrNull { it.type == AudioDeviceInfo.TYPE_BLE_HEADSET }
-            ?: inputs.firstOrNull { it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO }
+        val excluded = excludedBluetoothDevices
+        val allowed = inputs.filter { d ->
+            (d.type == AudioDeviceInfo.TYPE_BLE_HEADSET || d.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO) &&
+                !WakeWordPolicy.isBluetoothDeviceExcluded(d.productName?.toString(), excluded)
+        }
+        return allowed.firstOrNull { it.type == AudioDeviceInfo.TYPE_BLE_HEADSET }
+            ?: allowed.firstOrNull { it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO }
     }
 
     private fun openRecorder(bufferBytes: Int, useBluetooth: Boolean): AudioRecord? = runCatching {
@@ -701,6 +709,27 @@ object WakeWord {
         prefs(ctx).edit().putBoolean("bluetooth_mic", on).apply()
         WakeWordService.applySettings(ctx)
     }
+
+    /** 이어폰 호출어 대기에서 마이크(SCO/통신 장치)를 잡지 않을 블루투스 기기 목록(쉼표·줄바꿈 구분, 기본 비어 있음). */
+    fun bluetoothExcludedDevices(ctx: Context): String = prefs(ctx).getString("bluetooth_excluded_devices", "").orEmpty()
+
+    fun bluetoothExcludedDeviceSet(ctx: Context): Set<String> =
+        WakeWordPolicy.parseExcludedBluetoothDevices(bluetoothExcludedDevices(ctx))
+
+    fun setBluetoothExcludedDevices(ctx: Context, raw: String) {
+        val normalized = WakeWordPolicy.parseExcludedBluetoothDevices(raw).joinToString(", ")
+        prefs(ctx).edit().putString("bluetooth_excluded_devices", normalized).apply()
+        WakeWordService.applySettings(ctx)
+    }
+
+    /** 현재 연결된 블루투스 입력 기기 이름(제외 목록 원터치 추가 UI 용, 없으면 null). */
+    fun connectedBluetoothMicName(ctx: Context): String? = runCatching {
+        val am = ctx.applicationContext.getSystemService(AudioManager::class.java) ?: return null
+        val inputs = am.getDevices(AudioManager.GET_DEVICES_INPUTS)
+        val dev = inputs.firstOrNull { it.type == AudioDeviceInfo.TYPE_BLE_HEADSET }
+            ?: inputs.firstOrNull { it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO }
+        dev?.productName?.toString()?.trim()?.takeIf { it.isNotEmpty() }
+    }.getOrNull()
 
     fun threshold(ctx: Context): Float =
         prefs(ctx).getFloat("threshold", WakeWordDetector.DEFAULT_THRESHOLD)
