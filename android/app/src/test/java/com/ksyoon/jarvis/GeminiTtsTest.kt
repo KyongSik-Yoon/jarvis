@@ -197,9 +197,9 @@ class GeminiTtsTest {
         // 양 끝은 0 으로 시작·종료해 팝/클릭 노이즈가 없어야 한다.
         assertEquals(0, samples.first().toInt())
         assertEquals(0, samples.last().toInt())
-        // 완전 0 무음이 아니면서(게이트/A2DP 깨우기), 비가청(-60 dBFS 이하) 진폭을 유지한다.
+        // 완전 0 무음이 아니면서(노이즈 게이트/A2DP 깨우기), 비가청 저역(-50 dBFS 이하) 진폭을 유지한다.
         val peak = samples.maxOf { kotlin.math.abs(it.toInt()) }
-        assertTrue("워밍업 파형이 0 이면 노이즈 게이트를 깨우지 못한다: peak=$peak", peak in 10..32)
+        assertTrue("워밍업 파형이 노이즈 게이트를 깨울 유효 범위에 있어야 한다: peak=$peak", peak in 50..100)
         assertEquals(0, GeminiTts.warmUpPcm(24_000, 0).size)
     }
 

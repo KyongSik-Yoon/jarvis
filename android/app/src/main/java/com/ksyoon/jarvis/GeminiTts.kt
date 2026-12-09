@@ -299,15 +299,15 @@ object GeminiTts {
 
     /**
      * 새 AudioTrack 재생 직전 유휴 오디오 HAL·블루투스 A2DP·이어폰 노이즈 게이트를 깨우기 위한 비가청 워밍업 PCM(16비트 모노).
-     * 완전 0(0x0000) 디지털 무음은 일부 A2DP 인코더·DAC가 절전 상태를 풀지 않아 첫 음절을 자르므로,
-     * 귀에 들리지 않는 -63 dBFS(±24) 120Hz 사인파를 양 끝 20ms 코사인 페이드로 감싸 보낸다.
+     * 완전 0(0x0000) 디지털 무음이나 -60 dBFS 이하 초저레벨은 일부 A2DP 코덱·이어폰 노이즈 게이트가 절전을 풀지 않아
+     * 첫 음절을 자르므로, 등청감상 귀에 들리지 않는 저역 75Hz -53 dBFS(±72) 사인파를 양 끝 20ms 코사인 페이드로 감싸 보낸다.
      */
     fun warmUpPcm(rate: Int, durationMs: Int): ByteArray {
         val frames = rate * durationMs / 1_000
         if (frames <= 0) return ByteArray(0)
         val out = ByteArray(frames * 2)
-        val amp = 24.0
-        val freq = 120.0
+        val amp = 72.0
+        val freq = 75.0
         val fade = minOf(rate * 20 / 1_000, frames / 2).coerceAtLeast(1)
         for (i in 0 until frames) {
             val env = when {

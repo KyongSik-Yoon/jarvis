@@ -61,9 +61,12 @@ object GeminiVoice {
     /**
      * 새 AudioTrack 시작 시 유휴 상태 블루투스 A2DP·앰프·노이즈 게이트가 완전히 깨어나고
      * 첫 음절 앞에 자연스러운 여백을 두기 위한 비가청 워밍업 길이(ms).
-     * 직전에 신호음(earcon)이 울려 경로가 이미 열려 있을 때는 짧게 둔다.
+     * - [LEAD_IN_IDLE_MS]: 캐시 히트 등으로 곧바로 재생할 때 쓰는 유휴 깨우기 여백.
+     * - [LEAD_IN_PREWARM_TAIL_MS]: HTTP 대기 중 이미 선행 워밍업을 흘려보낸 뒤 첫 음성 직전에 얹는 짧은 여백.
+     * - [LEAD_IN_AFTER_EARCON_MS]: 직전에 신호음(earcon)이 울려 경로가 이미 열려 있을 때의 여백.
      */
     private const val LEAD_IN_IDLE_MS = 650
+    private const val LEAD_IN_PREWARM_TAIL_MS = 180
     private const val LEAD_IN_AFTER_EARCON_MS = 250
 
     private val main = Handler(Looper.getMainLooper())
@@ -544,26 +547,44 @@ object GeminiVoice {
             var firstSound = -1L
             var firstPieceTotalMs = -1L
             var audioMs = 0L
+            var prewarmed = false
+            // 신호음이 없고 유휴 상태에서 네트워크 합성을 기다리는 동안 오디오·블루투스 A2DP 경로를 미리 깨워 둔다.
+            if (item.lead == null && !buffers[0].isFinished && !job.cancelled) {
+                val t = newTrack(GeminiTts.DEFAULT_RATE).also { track = it; job.track = it }
+                val warm = GeminiTts.warmUpPcm(GeminiTts.DEFAULT_RATE, LEAD_IN_IDLE_MS)
+                if (warm.isNotEmpty()) {
+                    write(t, warm, job, map)
+                    frames += warm.size / 2
+                }
+                prewarmed = true
+            }
             for ((i, buf) in buffers.withIndex()) {
                 val header = try {
                     buf.awaitStart(PIECE_LIMIT_MS)
                 } catch (e: Throwable) {
                     if (job.cancelled) return false
-                    return fallbackToOnDevice(app, parts, i, tasks, buffers, job, track, frames, map, e)
+                    // 아직 실제 음성 출력 전(선행 워밍업만 나간 상태)이면 워밍업 종료를 기다리지 않고 곧바로 폴백한다.
+                    val drainFrames = if (firstSound < 0) 0L else frames
+                    return fallbackToOnDevice(app, parts, i, tasks, buffers, job, track, drainFrames, map, e)
                 }
                 if (job.cancelled) return false
                 if (track != null && track!!.sampleRate != header.sampleRate) {
                     // 조각마다 높이가 다르면(그럴 일은 없어야 한다) 앞의 것을 다 내보내고 새 재생기로.
-                    drain(track, frames, job, map)
+                    if (firstSound >= 0) drain(track, frames, job, map)
                     track!!.release()
                     track = null
                     frames = 0
                     map.clear()
+                    prewarmed = false
                 }
                 val isNewTrack = track == null
                 val t = track ?: newTrack(header.sampleRate).also { track = it; job.track = it }
-                if (isNewTrack) {
-                    val leadMs = if (item.lead != null) LEAD_IN_AFTER_EARCON_MS else LEAD_IN_IDLE_MS
+                if (isNewTrack || (i == 0 && prewarmed)) {
+                    val leadMs = when {
+                        !isNewTrack && prewarmed -> LEAD_IN_PREWARM_TAIL_MS
+                        item.lead != null -> LEAD_IN_AFTER_EARCON_MS
+                        else -> LEAD_IN_IDLE_MS
+                    }
                     val leadPcm = GeminiTts.warmUpPcm(header.sampleRate, leadMs)
                     if (leadPcm.isNotEmpty()) {
                         write(t, leadPcm, job, map)
@@ -721,7 +742,9 @@ object GeminiVoice {
 
     private fun newTrack(rate: Int): AudioTrack {
         val min = AudioTrack.getMinBufferSize(rate, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT)
-        // 실시간 스트리밍 중 SSE 버스트 간격을 흡수할 수 있도록 최소 1초 분량(rate * 2바이트) 버퍼를 확보한다.
+        val bufferBytes = maxOf(min, rate * 2)
+        // 실시간 스트리밍 중 SSE 버스트 간격을 흡수할 수 있도록 최소 1초 분량 버퍼를 확보하되,
+        // 시작 임계치는 200ms 로 낮춰 워밍업과 첫 음절이 버퍼가 다 찰 때까지 지연되지 않고 즉시 나가게 한다.
         return AudioTrack.Builder()
             .setAudioAttributes(Speaker.attributes)
             .setAudioFormat(
@@ -732,9 +755,13 @@ object GeminiVoice {
                     .build(),
             )
             .setTransferMode(AudioTrack.MODE_STREAM)
-            .setBufferSizeInBytes(maxOf(min, rate * 2))
+            .setBufferSizeInBytes(bufferBytes)
             .build()
-            .also { it.play() }
+            .also {
+                val threshold = (rate / 5).coerceIn(1, it.bufferCapacityInFrames)
+                runCatching { it.startThresholdInFrames = threshold }
+                it.play()
+            }
     }
 
     /** 기기 목소리로 넘기고 그 말이 끝날 때까지 기다린다(다음 말이 먼저 나오지 않게). */
