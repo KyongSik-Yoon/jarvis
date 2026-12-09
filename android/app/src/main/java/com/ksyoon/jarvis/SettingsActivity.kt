@@ -44,6 +44,7 @@ class SettingsActivity : Activity() {
     private lateinit var wakeMeterFill: android.view.View
     private lateinit var followUp: Switch
     private lateinit var voiceAck: Switch
+    private lateinit var sendAck: Switch
     private lateinit var readBack: Switch
     private lateinit var watch: Switch
     private var rendering = false
@@ -237,13 +238,21 @@ class SettingsActivity : Activity() {
             text = "켜면 직접 불렀을 때 뽕 소리 대신 “${Conversation.VOICE_ACK_TEXT}”라고 짧게 답한 뒤 듣습니다(한 번 저장되면 지연·할당량 소모 없음). 끄면 짧은 신호음으로 알립니다."
         })
         listenCard.addView(HudTheme.divider(this))
+        sendAck = switch("전송 확인 말로 알리기 (전달했습니다.)") { on ->
+            Conversation.setSendAck(this, on)
+            Diagnostics.log(this, "· 전송 확인 음성: ${if (on) "켬" else "끔"}")
+        }.also(listenCard::addView)
+        listenCard.addView(note().apply {
+            text = "켜면 PC 서버 수신이 확인될 때 “${Conversation.SENT_ACK_TEXT}”라고 짧게 알립니다(전송이 4초 이상 지연되면 별도 안내). 끄면 짧은 확인음만 울립니다."
+        })
+        listenCard.addView(HudTheme.divider(this))
         readBack = switch("보내기 전에 들은 말을 읽어 주기") { on ->
             Conversation.setReadBack(this, on)
             Diagnostics.log(this, "· 되읽기: ${if (on) "켬" else "끔"}")
         }.also(listenCard::addView)
         listenCard.addView(note().apply {
             text = "끄면 들은 말은 화면에만 보이고 2초 뒤에 보냅니다. 켜면 기기 목소리로 읽어 드린 뒤 2초 뒤에 보냅니다. " +
-                "보내기 전에 취소 버튼을 누르거나 측면 버튼·코어를 다시 누르면 전송을 취소합니다."
+                "보내기 전에 코어를 한 번 더 누르거나 측면 버튼을 누르면 전송을 취소합니다."
         })
         column.addView(listenCard)
 
@@ -411,6 +420,7 @@ class SettingsActivity : Activity() {
         if (WakeWord.isEnabled(this)) updateScoreMeter(WakeWord.lastScore)
         followUp.isChecked = Conversation.followUp(this)
         voiceAck.isChecked = Conversation.voiceAck(this)
+        sendAck.isChecked = Conversation.sendAck(this)
         readBack.isChecked = Conversation.readBack(this)
         watch.isChecked = Watch.isOn(this)
         watch.isEnabled = facts.linked || Watch.isOn(this)

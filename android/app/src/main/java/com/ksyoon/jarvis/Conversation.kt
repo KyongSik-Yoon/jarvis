@@ -8,6 +8,8 @@ import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
 import java.io.IOException
+import java.net.SocketTimeoutException
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.concurrent.thread
 
 /**
@@ -41,6 +43,15 @@ object Conversation {
 
     /** 직접 호출했을 때 뽕 소리 대신 말로 답하는 짧은 문구(캐시돼 지연·할당량 소모가 없다). */
     const val VOICE_ACK_TEXT = "네, 보스."
+
+    /** Agent World 서버가 프롬프트를 정상 수신했을 때 짧게 알리는 문구(캐시돼 지연·할당량 소모가 없다). */
+    const val SENT_ACK_TEXT = "전달했습니다."
+
+    /** 전송 요청이 [SENDING_SLOW_CUE_MS] 이상 길어질 때 1회 알리는 지연 안내(캐시됨). */
+    const val SENDING_SLOW_TEXT = "전송 중입니다, 잠시만요."
+
+    /** 전송 응답이 이 시간 이상 늦어지면 지연 안내를 한 번 말한다. */
+    private const val SENDING_SLOW_CUE_MS = 4_000L
 
     /** 호출 응답("네, 보스.")이 끝난 뒤 마이크를 열기까지의 짧은 여운(스피커/블루투스 잔향이 녹음에 섞이지 않게). */
     private const val ACK_TO_LISTEN_MS = 120L
@@ -370,6 +381,11 @@ object Conversation {
 
     fun setVoiceAck(ctx: Context, on: Boolean) = prefs(ctx).edit().putBoolean("voiceAck", on).apply()
 
+    /** PC 전송이 확인됐을 때 "전달했습니다."라고 짧게 말로 알려 줄지. 끄면 신호음만 울린다. 기본은 켬. */
+    fun sendAck(ctx: Context): Boolean = prefs(ctx).getBoolean("sendAck", true)
+
+    fun setSendAck(ctx: Context, on: Boolean) = prefs(ctx).edit().putBoolean("sendAck", on).apply()
+
     private fun prefs(ctx: Context) = ctx.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
     /**
@@ -554,6 +570,20 @@ object Conversation {
             "$text\n\n(참고: 폰의 보고 기능이 방금 사용자에게 이렇게 알렸음 — \"$announced\")"
         } else text
         val startedAt = SystemClock.elapsedRealtime()
+        val sendFinished = AtomicBoolean(false)
+        val slowCue = Runnable {
+            val shouldSpeak = TurnPolicy.shouldSpeakSlowSend(
+                sending = mine == Mine.SENDING,
+                sent = sendFinished.get(),
+                stopped = stops != stopsAtSend,
+                quiet = quiet,
+            )
+            if (shouldSpeak) {
+                Diagnostics.log(app, "· turn $turn 전송 지연 안내 (${SENDING_SLOW_CUE_MS / 1000}초 경과)")
+                Speaker.say(app, SENDING_SLOW_TEXT)
+            }
+        }
+        main.postDelayed(slowCue, SENDING_SLOW_CUE_MS)
         thread(name = "jarvis-turn-$turn") {
             var sent = false
             val result = try {
@@ -565,11 +595,18 @@ object Conversation {
                         val session = SessionView.from(pick.agent)
                         AgentWorld.prompt(link, session.id, wire)
                         sent = true
+                        sendFinished.set(true)
                         val sentMs = SystemClock.elapsedRealtime() - startedAt
                         main.post {
+                            main.removeCallbacks(slowCue)
                             awaiting++
                             open += turn
-                            Speaker.earcon(app, Earcon.SENT, quiet)
+                            if (!quiet && sendAck(app)) {
+                                // 캐시된 짧은 확인 말을 비차단으로 재생: 백그라운드 await() 는 이미 동시에 답을 기다린다.
+                                Speaker.say(app, SENT_ACK_TEXT)
+                            } else {
+                                Speaker.earcon(app, Earcon.SENT, quiet)
+                            }
                             Diagnostics.log(app, "· turn $turn sent in $sentMs ms")
                             release(app)
                             main.postDelayed({ thinking(app, turn, quiet) }, THINKING_CUE_MS)
@@ -579,10 +616,15 @@ object Conversation {
                 }
             } catch (e: AgentWorldError) {
                 Result("FAIL ${e.status} ${e.code ?: ""}".trim(), e.say)
+            } catch (e: SocketTimeoutException) {
+                Result("FAIL SocketTimeoutException: ${e.message}", TurnPolicy.sendFailureMessage(timeout = true, ioFailure = true))
             } catch (e: IOException) {
-                Result("FAIL ${e.javaClass.simpleName}: ${e.message}", UNREACHABLE)
+                Result("FAIL ${e.javaClass.simpleName}: ${e.message}", TurnPolicy.sendFailureMessage(timeout = false, ioFailure = true))
             } catch (e: Exception) {
-                Result("FAIL ${e.javaClass.simpleName}: ${e.message}", "예상하지 못한 오류가 났습니다.")
+                Result("FAIL ${e.javaClass.simpleName}: ${e.message}", TurnPolicy.sendFailureMessage(timeout = false, ioFailure = false))
+            } finally {
+                sendFinished.set(true)
+                main.removeCallbacks(slowCue)
             }
             val wasSent = sent
             main.post {

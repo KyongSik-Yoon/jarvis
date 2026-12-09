@@ -228,4 +228,17 @@ class TurnPolicyTest {
         assertTrue("답 끝→이어 듣기 350ms 틈", defer(followUpPending = true))
         assertTrue("자비스 답 또는 직전 알림 읽는 중", defer(speakerBusy = true))
     }
+
+    @Test
+    fun 전송_지연_안내_조건과_타임아웃_실패_문구를_정확히_판정한다() {
+        assertTrue(TurnPolicy.shouldSpeakSlowSend(sending = true, sent = false, stopped = false, quiet = false))
+        assertFalse(TurnPolicy.shouldSpeakSlowSend(sending = false, sent = false, stopped = false, quiet = false))
+        assertFalse(TurnPolicy.shouldSpeakSlowSend(sending = true, sent = true, stopped = false, quiet = false))
+        assertFalse(TurnPolicy.shouldSpeakSlowSend(sending = true, sent = false, stopped = true, quiet = false))
+        assertFalse(TurnPolicy.shouldSpeakSlowSend(sending = true, sent = false, stopped = false, quiet = true))
+
+        assertEquals("PC 응답이 늦어 전송을 확인하지 못했습니다.", TurnPolicy.sendFailureMessage(timeout = true, ioFailure = true))
+        assertEquals("PC에 닿지 못했습니다.", TurnPolicy.sendFailureMessage(timeout = false, ioFailure = true))
+        assertEquals("예상하지 못한 오류가 났습니다.", TurnPolicy.sendFailureMessage(timeout = false, ioFailure = false))
+    }
 }

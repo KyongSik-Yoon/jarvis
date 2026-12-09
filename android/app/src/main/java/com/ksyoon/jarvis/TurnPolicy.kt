@@ -39,6 +39,21 @@ object TurnPolicy {
         speakerBusy: Boolean,
     ): Boolean = listening || ackPending || userTurn != UserTurn.NONE || awaiting > 0 || followUpPending || speakerBusy
 
+    /** 전송 실패 시 사용자에게 읽어 줄 짧은 사유를 구분한다(타임아웃·네트워크·일반 오류). */
+    fun sendFailureMessage(timeout: Boolean, ioFailure: Boolean): String = when {
+        timeout -> "PC 응답이 늦어 전송을 확인하지 못했습니다."
+        ioFailure -> "PC에 닿지 못했습니다."
+        else -> "예상하지 못한 오류가 났습니다."
+    }
+
+    /** 전송이 일정 시간 이상 걸릴 때 지연 안내를 말해도 되는지 판단한다. */
+    fun shouldSpeakSlowSend(
+        sending: Boolean,
+        sent: Boolean,
+        stopped: Boolean,
+        quiet: Boolean,
+    ): Boolean = sending && !sent && !stopped && !quiet
+
     /** HUD·오버레이 코어를 터치했을 때의 동작을 결정한다. */
     fun coreTapAction(
         listening: Boolean,
