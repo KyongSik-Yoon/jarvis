@@ -103,4 +103,48 @@ class SpeakerAudioTest {
             SpeakerAudio.evaluateA2dpSettle(inCall, startedAtMs = 1_050L, lastScoReleasedAtMs = 1_000L, a2dpConfirmedAtMs = -1L, nowMs = 1_050L),
         )
     }
+
+    @Test
+    fun 차량_블루투스는_CAR_프로필로_이어폰은_빠른_HEADSET_프로필로_분리된다() {
+        assertEquals(A2dpSettleProfile.CAR, SpeakerAudio.settleProfileFor(isCarUiMode = false, bluetoothDeviceNames = listOf("EV6")))
+        assertEquals(A2dpSettleProfile.CAR, SpeakerAudio.settleProfileFor(isCarUiMode = false, bluetoothDeviceNames = listOf("KIA MOTORS")))
+        assertEquals(A2dpSettleProfile.CAR, SpeakerAudio.settleProfileFor(isCarUiMode = false, bluetoothDeviceNames = listOf("My Car")))
+        assertEquals(A2dpSettleProfile.CAR, SpeakerAudio.settleProfileFor(isCarUiMode = true, bluetoothDeviceNames = listOf("Unknown BT")))
+
+        // 일반 이어폰 및 "car" 부분 문자열이 들어간 이름은 오탐하지 않고 HEADSET 프로필을 쓴다.
+        assertEquals(A2dpSettleProfile.HEADSET, SpeakerAudio.settleProfileFor(isCarUiMode = false, bluetoothDeviceNames = listOf("soundcore C50i")))
+        assertEquals(A2dpSettleProfile.HEADSET, SpeakerAudio.settleProfileFor(isCarUiMode = false, bluetoothDeviceNames = listOf("Galaxy Buds3 Pro")))
+        assertEquals(A2dpSettleProfile.HEADSET, SpeakerAudio.settleProfileFor(isCarUiMode = false, bluetoothDeviceNames = listOf("Oscar Buds")))
+
+        // HEADSET 프로필은 A2DP 확인 후 120ms & 전체 220ms 만에 즉시 READY (차량의 900ms 를 기다리지 않는다).
+        val a2dpRestored = AudioRouteSnapshot(
+            mode = AudioManager.MODE_NORMAL,
+            commDeviceType = AudioDeviceInfo.TYPE_BUILTIN_EARPIECE,
+            hasA2dpOutput = true,
+            mediaTargetTypes = setOf(AudioDeviceInfo.TYPE_BLUETOOTH_A2DP),
+        )
+        val t0 = 20_000L
+        assertEquals(
+            A2dpSettleDecision.WAIT_POST_SETTLE,
+            SpeakerAudio.evaluateA2dpSettle(
+                a2dpRestored,
+                startedAtMs = t0,
+                lastScoReleasedAtMs = t0 - 50L,
+                a2dpConfirmedAtMs = t0 + 100L,
+                nowMs = t0 + 180L,
+                profile = A2dpSettleProfile.HEADSET,
+            ),
+        )
+        assertEquals(
+            A2dpSettleDecision.READY,
+            SpeakerAudio.evaluateA2dpSettle(
+                a2dpRestored,
+                startedAtMs = t0,
+                lastScoReleasedAtMs = t0 - 50L,
+                a2dpConfirmedAtMs = t0 + 100L,
+                nowMs = t0 + 230L,
+                profile = A2dpSettleProfile.HEADSET,
+            ),
+        )
+    }
 }

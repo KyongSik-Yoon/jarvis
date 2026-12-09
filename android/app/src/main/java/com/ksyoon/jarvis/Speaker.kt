@@ -1,6 +1,8 @@
 package com.ksyoon.jarvis
 
+import android.app.UiModeManager
 import android.content.Context
+import android.content.res.Configuration
 import android.media.AudioAttributes
 import android.media.AudioDeviceInfo
 import android.media.AudioFocusRequest
@@ -38,6 +40,19 @@ enum class A2dpSettleDecision {
     READY,
 }
 
+/** 블루투스 기기 유형별 SCO → A2DP 안정화 대기 프로필. */
+enum class A2dpSettleProfile(
+    val label: String,
+    val minTotalMs: Long,
+    val postA2dpMs: Long,
+    val maxWaitMs: Long,
+) {
+    /** 일반 블루투스 이어폰·헤드셋: 전환이 빨라 최소한의 안정화만 기다린다. */
+    HEADSET("이어폰", minTotalMs = 220L, postA2dpMs = 120L, maxWaitMs = 650L),
+    /** 차량 헤드유닛(HFP→A2DP 전환 및 앰프 언뮤트가 느림): 넉넉한 안정화 여유를 둔다. */
+    CAR("차량", minTotalMs = 900L, postA2dpMs = 650L, maxWaitMs = 2_000L),
+}
+
 /** 응답 음성·신호음 오디오 속성 상수와 진단용 라우팅 이름 변환(JVM 단위 테스트 가능). */
 object SpeakerAudio {
     /**
@@ -49,12 +64,29 @@ object SpeakerAudio {
     /** 차량·음악 재생 중 응답이 자연스럽게 덕킹되고 A2DP 채널이 열리도록 일시 덕킹 포커스를 쓴다. */
     const val RESPONSE_FOCUS_GAIN: Int = AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK
 
-    /** SCO 해제 직후 차량(HFP→A2DP) 전환을 위한 최소 전체 안정화 시간(ms). */
+    /** SCO 해제 직후 차량(HFP→A2DP) 전환을 위한 기본 프로필 상수(하위 호환·테스트 참조용). */
     const val SCO_SETTLE_MIN_TOTAL_MS: Long = 900L
-    /** 폰에서 실제 A2DP 복귀가 확인된 뒤 차량 헤드유닛 앰프 전환을 기다리는 추가 여유(ms). */
     const val SCO_SETTLE_POST_A2DP_MS: Long = 650L
-    /** SCO→A2DP 복귀 최대 대기 상한(ms, 무한 대기 방지). */
     const val SCO_SETTLE_MAX_MS: Long = 2_000L
+
+    /** 차량 블루투스 헤드유닛 이름 판별 패턴(단어 경계 기준, 이어폰 오탐 방지). */
+    private val CAR_DEVICE_REGEX = Regex(
+        """(?i)(?:^|[\s\-_/])(?:kia|ev\d|hyundai|genesis|gv\d{2}|g\d{2}|ioniq|palisade|sorento|sportage|carnival|santafe|tucson|avante|sonata|grandeur|casper|k[35789]|niro|kona|ray|morning|seltos|car|auto|carplay|handsfree|handsfreelink|bmw|benz|mercedes|audi|volvo|tesla|porsche|lexus|toyota|honda|ford|chevrolet|renault|kgm|ssangyong|volkswagen|vw|mini|jeep|subaru|mazda|nissan|polestar)(?:$|[\s\-_/])""",
+    )
+
+    fun isCarAudioDeviceName(name: String?): Boolean {
+        val trimmed = name?.trim().orEmpty()
+        if (trimmed.isEmpty()) return false
+        return CAR_DEVICE_REGEX.containsMatchIn(trimmed)
+    }
+
+    /** 차량 UI 모드이거나 연결된 블루투스 오디오 기기 이름이 차량 헤드유닛이면 [A2dpSettleProfile.CAR], 아니면 [A2dpSettleProfile.HEADSET]. */
+    fun settleProfileFor(isCarUiMode: Boolean, bluetoothDeviceNames: Collection<String>): A2dpSettleProfile =
+        if (isCarUiMode || bluetoothDeviceNames.any { isCarAudioDeviceName(it) }) {
+            A2dpSettleProfile.CAR
+        } else {
+            A2dpSettleProfile.HEADSET
+        }
 
     fun isBtCommType(type: Int?): Boolean =
         type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO || type == AudioDeviceInfo.TYPE_BLE_HEADSET
@@ -81,12 +113,17 @@ object SpeakerAudio {
     }
 
     /** 지금 재생을 시작하기 전에 SCO→A2DP 복귀·안정화 대기가 필요한지 판단한다(일반 A2DP 유지·폰 스피커에서는 false). */
-    fun shouldWaitForA2dp(snapshot: AudioRouteSnapshot, lastScoReleasedAtMs: Long, nowMs: Long): Boolean {
+    fun shouldWaitForA2dp(
+        snapshot: AudioRouteSnapshot,
+        lastScoReleasedAtMs: Long,
+        nowMs: Long,
+        profile: A2dpSettleProfile = A2dpSettleProfile.CAR,
+    ): Boolean {
         if (snapshot.mode == AudioManager.MODE_IN_CALL) return false
         if (isMediaRoutedToSco(snapshot)) return true
         if (lastScoReleasedAtMs > 0L) {
             val elapsed = nowMs - lastScoReleasedAtMs
-            if (elapsed in 0 until SCO_SETTLE_MAX_MS) return true
+            if (elapsed in 0 until profile.maxWaitMs) return true
         }
         return false
     }
@@ -94,7 +131,7 @@ object SpeakerAudio {
     /**
      * SCO→A2DP 안정화 대기 루프의 다음 상태를 결정한다.
      * - [a2dpConfirmedAtMs] 가 음수면 아직 A2DP 복귀가 확인되지 않은 상태.
-     * - 실제 A2DP 복귀 확인 뒤 [SCO_SETTLE_POST_A2DP_MS] 와 전체 최소 [SCO_SETTLE_MIN_TOTAL_MS] 를 모두 채우면 READY.
+     * - 실제 A2DP 복귀 확인 뒤 [profile.postA2dpMs] 와 전체 최소 [profile.minTotalMs] 를 모두 채우면 READY.
      */
     fun evaluateA2dpSettle(
         snapshot: AudioRouteSnapshot,
@@ -102,14 +139,15 @@ object SpeakerAudio {
         lastScoReleasedAtMs: Long,
         a2dpConfirmedAtMs: Long,
         nowMs: Long,
+        profile: A2dpSettleProfile = A2dpSettleProfile.CAR,
     ): A2dpSettleDecision {
         if (snapshot.mode == AudioManager.MODE_IN_CALL) return A2dpSettleDecision.READY
         val anchor = if (lastScoReleasedAtMs > 0L && lastScoReleasedAtMs <= startedAtMs) lastScoReleasedAtMs else startedAtMs
-        if (nowMs - anchor >= SCO_SETTLE_MAX_MS) return A2dpSettleDecision.READY
+        if (nowMs - anchor >= profile.maxWaitMs) return A2dpSettleDecision.READY
         if (!isA2dpRouteRestored(snapshot)) return A2dpSettleDecision.WAIT_FOR_A2DP
         val confirmedAt = if (a2dpConfirmedAtMs >= 0L) a2dpConfirmedAtMs else nowMs
-        val postEnough = nowMs - confirmedAt >= SCO_SETTLE_POST_A2DP_MS
-        val totalEnough = nowMs - anchor >= SCO_SETTLE_MIN_TOTAL_MS
+        val postEnough = nowMs - confirmedAt >= profile.postA2dpMs
+        val totalEnough = nowMs - anchor >= profile.minTotalMs
         return if (postEnough && totalEnough) A2dpSettleDecision.READY else A2dpSettleDecision.WAIT_POST_SETTLE
     }
 
@@ -206,9 +244,28 @@ object Speaker {
         return AudioRouteSnapshot(mode, commType, hasA2dp, mediaTargets)
     }
 
+    /** 현재 연결된 블루투스 출력 기기 이름과 차량 UI 모드로 안정화 프로필(차량 vs 이어폰)을 고른다. */
+    private fun currentSettleProfile(ctx: Context): A2dpSettleProfile {
+        val app = ctx.applicationContext
+        val isCarUi = runCatching {
+            app.getSystemService(UiModeManager::class.java)?.currentModeType == Configuration.UI_MODE_TYPE_CAR
+        }.getOrDefault(false)
+        val btNames = runCatching {
+            val am = app.getSystemService(AudioManager::class.java) ?: return@runCatching emptyList()
+            am.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+                .filter {
+                    it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
+                        it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+                        it.type == AudioDeviceInfo.TYPE_BLE_HEADSET
+                }
+                .mapNotNull { it.productName?.toString()?.trim()?.takeIf(String::isNotEmpty) }
+        }.getOrDefault(emptyList())
+        return SpeakerAudio.settleProfileFor(isCarUi, btNames)
+    }
+
     /**
      * 호출어 대기나 듣기(통화 모드 SCO)가 막 끝난 직후라면, 실제 A2DP 경로 복귀를 확인한 뒤
-     * 차량 헤드유닛 안정화 여유까지 기다린다. 평상시 A2DP 유지 상태나 폰 스피커에서는 0ms 즉시 반환한다.
+     * 기기 프로필(차량 vs 이어폰)에 맞는 안정화 여유까지 기다린다. 평상시 A2DP 유지 상태나 폰 스피커에서는 0ms 즉시 반환한다.
      * 백그라운드 재생 스레드에서 호출한다.
      */
     internal fun awaitBluetoothA2dpReady(ctx: Context, isCancelled: () -> Boolean = { false }) {
@@ -216,8 +273,9 @@ object Speaker {
         val startedAt = SystemClock.elapsedRealtime()
         val releasedAt = lastBtScoReleasedAt
         val reason = lastBtScoReason.ifEmpty { "active-sco" }
+        val profile = currentSettleProfile(app)
         var snap = audioRouteSnapshot(app)
-        if (!SpeakerAudio.shouldWaitForA2dp(snap, releasedAt, startedAt)) return
+        if (!SpeakerAudio.shouldWaitForA2dp(snap, releasedAt, startedAt, profile)) return
         var a2dpConfirmedAt = -1L
         while (!isCancelled()) {
             val now = SystemClock.elapsedRealtime()
@@ -228,7 +286,7 @@ object Speaker {
                 // 잠깐 풀렸다 다시 SCO 로 튀었으면 복귀 시각을 초기화한다.
                 a2dpConfirmedAt = -1L
             }
-            if (SpeakerAudio.evaluateA2dpSettle(snap, startedAt, releasedAt, a2dpConfirmedAt, now) == A2dpSettleDecision.READY) {
+            if (SpeakerAudio.evaluateA2dpSettle(snap, startedAt, releasedAt, a2dpConfirmedAt, now, profile) == A2dpSettleDecision.READY) {
                 break
             }
             try {
@@ -244,7 +302,7 @@ object Speaker {
             val targetText = snap.mediaTargetTypes?.joinToString(",") { SpeakerAudio.deviceTypeName(it) } ?: "-"
             Diagnostics.log(
                 app,
-                "· 오디오 경로 안정화 대기: ${waitedMs} ms (원인=$reason, A2DP 확인=$confirmedText, " +
+                "· 오디오 경로 안정화 대기: ${waitedMs} ms (프로필=${profile.label}, 원인=$reason, A2DP 확인=$confirmedText, " +
                     "mode=${SpeakerAudio.audioModeName(snap.mode)}, comm=${snap.commDeviceType?.let { SpeakerAudio.deviceTypeName(it) } ?: "none"}, target=$targetText)",
             )
         }
@@ -310,7 +368,7 @@ object Speaker {
         }
         val gen = ttsSpeakGen
         val now = SystemClock.elapsedRealtime()
-        val needSettle = SpeakerAudio.shouldWaitForA2dp(audioRouteSnapshot(app), lastBtScoReleasedAt, now)
+        val needSettle = SpeakerAudio.shouldWaitForA2dp(audioRouteSnapshot(app), lastBtScoReleasedAt, now, currentSettleProfile(app))
         if (needSettle) {
             // 메인 스레드를 막지 않고 백그라운드에서 A2DP 복귀·안정화를 기다린 뒤 TTS 를 시작한다.
             val p = Pending(text, lead, onDone)
