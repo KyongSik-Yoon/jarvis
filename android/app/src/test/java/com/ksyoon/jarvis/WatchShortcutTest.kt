@@ -7,19 +7,32 @@ import org.junit.Test
 
 class WatchShortcutTest {
     @Test
-    fun 단축키_라벨에_현재_보고모드_상태가_드러나고_권장_길이를_지킨다() {
+    fun 보고_단축키_라벨에_현재_상태가_직관적으로_드러나고_권장_길이를_지킨다() {
         val whenOn = WatchShortcutSpec.labels(watching = true)
-        assertTrue("켜짐 상태 표시", whenOn.shortLabel.contains("켜짐"))
-        assertTrue("끄기 동작 표시", whenOn.shortLabel.contains("끄기"))
+        assertEquals("보고 (켜짐)", whenOn.shortLabel)
+        assertEquals("보고 모드 (켜짐)", whenOn.longLabel)
         assertTrue("짧은 라벨 10자 이내", whenOn.shortLabel.length <= 10)
-        assertTrue("긴 라벨 켜짐 표시", whenOn.longLabel.contains("켜짐"))
         assertTrue("긴 라벨 25자 이내", whenOn.longLabel.length <= 25)
 
         val whenOff = WatchShortcutSpec.labels(watching = false)
-        assertTrue("꺼짐 상태 표시", whenOff.shortLabel.contains("꺼짐"))
-        assertTrue("켜기 동작 표시", whenOff.shortLabel.contains("켜기"))
+        assertEquals("보고 (꺼짐)", whenOff.shortLabel)
+        assertEquals("보고 모드 (꺼짐)", whenOff.longLabel)
         assertTrue("짧은 라벨 10자 이내", whenOff.shortLabel.length <= 10)
-        assertTrue("긴 라벨 꺼짐 표시", whenOff.longLabel.contains("꺼짐"))
+        assertTrue("긴 라벨 25자 이내", whenOff.longLabel.length <= 25)
+    }
+
+    @Test
+    fun 호출_대기_단축키_라벨에_현재_상태가_직관적으로_드러나고_권장_길이를_지킨다() {
+        val whenOn = WatchShortcutSpec.wakeLabels(enabled = true)
+        assertEquals("호출 대기 (켜짐)", whenOn.shortLabel)
+        assertEquals("호출어 대기 (켜짐)", whenOn.longLabel)
+        assertTrue("짧은 라벨 10자 이내", whenOn.shortLabel.length <= 10)
+        assertTrue("긴 라벨 25자 이내", whenOn.longLabel.length <= 25)
+
+        val whenOff = WatchShortcutSpec.wakeLabels(enabled = false)
+        assertEquals("호출 대기 (꺼짐)", whenOff.shortLabel)
+        assertEquals("호출어 대기 (꺼짐)", whenOff.longLabel)
+        assertTrue("짧은 라벨 10자 이내", whenOff.shortLabel.length <= 10)
         assertTrue("긴 라벨 25자 이내", whenOff.longLabel.length <= 25)
     }
 
@@ -42,5 +55,26 @@ class WatchShortcutTest {
         assertEquals(WatchShortcutSpec.ToggleOutcome.NOT_LINKED, noLink)
         assertFalse(noLink.nowOn)
         assertTrue(noLink.toast.contains("연결"))
+    }
+
+    @Test
+    fun 호출_대기_토글_결과와_마이크_권한_여부를_정확히_판정한다() {
+        val off = WatchShortcutSpec.wakeToggleOutcome(wasOn = true, hasMicPermission = true)
+        assertEquals(WatchShortcutSpec.WakeToggleOutcome.TURNED_OFF, off)
+        assertFalse(off.nowOn)
+        assertTrue(off.toast.contains("껐습니다"))
+
+        val offWithoutMic = WatchShortcutSpec.wakeToggleOutcome(wasOn = true, hasMicPermission = false)
+        assertEquals(WatchShortcutSpec.WakeToggleOutcome.TURNED_OFF, offWithoutMic)
+
+        val on = WatchShortcutSpec.wakeToggleOutcome(wasOn = false, hasMicPermission = true)
+        assertEquals(WatchShortcutSpec.WakeToggleOutcome.TURNED_ON, on)
+        assertTrue(on.nowOn)
+        assertTrue(on.toast.contains("켰습니다"))
+
+        val noMic = WatchShortcutSpec.wakeToggleOutcome(wasOn = false, hasMicPermission = false)
+        assertEquals(WatchShortcutSpec.WakeToggleOutcome.NO_MIC_PERMISSION, noMic)
+        assertFalse(noMic.nowOn)
+        assertTrue(noMic.toast.contains("권한"))
     }
 }

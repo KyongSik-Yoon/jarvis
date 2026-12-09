@@ -682,7 +682,10 @@ object WakeWord {
 
     fun isEnabled(ctx: Context): Boolean = prefs(ctx).getBoolean("on", false)
 
-    fun setEnabled(ctx: Context, on: Boolean) = prefs(ctx).edit().putBoolean("on", on).apply()
+    fun setEnabled(ctx: Context, on: Boolean) {
+        prefs(ctx).edit().putBoolean("on", on).apply()
+        WatchShortcuts.sync(ctx)
+    }
 
     fun mode(ctx: Context): WakeWordMode = WakeWordMode.fromKey(prefs(ctx).getString("mode", null))
 
