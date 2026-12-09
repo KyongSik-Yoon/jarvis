@@ -1,0 +1,1765 @@
+<!doctype html>
+<html lang="ko" data-lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Jarvis — 화면 없이 말로 지휘하는 Android AI 에이전트 음성 클라이언트</title>
+<meta name="description" content="운전 중이나 이동 중에도 '헤이 자비스' 한마디로 PC 코딩 에이전트를 호출하고 지시하며 실시간 스트리밍 음성으로 보고를 듣는 Android 핸즈프리 클라이언트. Hands-free Android voice client for your PC coding agents.">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://jarvis.ksyoon.com/">
+<meta property="og:title" content="Jarvis — Hands-Free Android Voice Client for PC Coding Agents">
+<meta property="og:description" content="Say 'Hey Jarvis' while driving or walking. On-device wake word, private Soksak STT, Agent World orchestration, and real-time streaming Gemini TTS with HUD DSP.">
+<meta property="og:image" content="https://jarvis.ksyoon.com/assets/social-preview.png">
+<meta property="og:image:width" content="1280">
+<meta property="og:image:height" content="640">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="Jarvis — Hands-Free Android Voice Client for PC Coding Agents">
+<meta name="twitter:description" content="On-device wake word, private Soksak STT, Agent World session control, real-time streaming Gemini TTS, and car A2DP audio routing.">
+<meta name="twitter:image" content="https://jarvis.ksyoon.com/assets/social-preview.png">
+<meta name="theme-color" content="#03070A">
+<link rel="icon" type="image/svg+xml" href="assets/icon.svg">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+KR:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet">
+<script>
+  (function () {
+    var d = document.documentElement, q = new URLSearchParams(location.search).get("lang"), lang;
+    try { lang = q || localStorage.getItem("jarvis-lang"); } catch (e) { lang = q; }
+    if (lang !== "ko" && lang !== "en") lang = /^ko/i.test(navigator.language || "") ? "ko" : "en";
+    d.dataset.lang = lang;
+    d.lang = lang;
+  })();
+</script>
+<style>
+:root {
+  --bg: #03070A;
+  --bg-2: #061017;
+  --surface: #081219;
+  --surface-alt: #0C1A24;
+  --surface-glass: rgba(8, 18, 25, 0.78);
+  --cyan: #5FE3FF;
+  --cyan-soft: rgba(95, 227, 255, 0.12);
+  --cyan-line: rgba(95, 227, 255, 0.22);
+  --cyan-strong: rgba(95, 227, 255, 0.55);
+  --ice: #D8FAFF;
+  --ink: #E6F7FA;
+  --ink-2: #9AB5BE;
+  --dim: #6D8892;
+  --amber: #FFB347;
+  --amber-soft: rgba(255, 179, 71, 0.14);
+  --emerald: #3EE39A;
+  --emerald-soft: rgba(62, 227, 154, 0.14);
+  --display: "Space Grotesk", "IBM Plex Sans KR", system-ui, sans-serif;
+  --body: "IBM Plex Sans KR", "Apple SD Gothic Neo", "Noto Sans KR", system-ui, sans-serif;
+  --mono: "JetBrains Mono", ui-monospace, "SFMono-Regular", Menlo, monospace;
+  --radius: 18px;
+  --wrap: 1120px;
+}
+
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; scroll-padding-top: 86px; background: var(--bg); }
+body {
+  margin: 0;
+  color: var(--ink);
+  background:
+    radial-gradient(ellipse 80% 50% at 68% 0%, rgba(16, 66, 86, 0.45) 0%, transparent 62%),
+    radial-gradient(ellipse 60% 40% at 15% 24%, rgba(12, 46, 62, 0.34) 0%, transparent 65%),
+    var(--bg);
+  font: 400 16px/1.7 var(--body);
+  -webkit-font-smoothing: antialiased;
+  overflow-x: hidden;
+}
+html[data-lang="ko"] body { word-break: keep-all; }
+html[data-lang="ko"] [lang="en"], html[data-lang="en"] [lang="ko"] { display: none !important; }
+
+/* 미세한 HUD 격자 배경 */
+body::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: -1;
+  background-image:
+    linear-gradient(rgba(95, 227, 255, 0.032) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(95, 227, 255, 0.032) 1px, transparent 1px);
+  background-size: 44px 44px;
+  mask-image: radial-gradient(ellipse 90% 80% at 50% 25%, #000 40%, transparent 100%);
+}
+
+a { color: var(--cyan); text-underline-offset: 3px; }
+h1, h2, h3, p { margin: 0; }
+code, kbd { font-family: var(--mono); font-size: 0.86em; }
+code { background: rgba(95, 227, 255, 0.09); color: var(--ice); padding: 0.14em 0.44em; border-radius: 6px; border: 1px solid rgba(95, 227, 255, 0.14); }
+.wrap { width: min(var(--wrap), 100% - 32px); margin-inline: auto; }
+:focus-visible { outline: 2px solid var(--cyan); outline-offset: 2px; border-radius: 8px; }
+
+/* 상단 고정 HUD 바 */
+.top { position: sticky; top: 12px; z-index: 40; margin-top: 12px; }
+.topbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px 8px 14px;
+  border-radius: 16px;
+  background: rgba(6, 16, 23, 0.82);
+  border: 1px solid var(--cyan-line);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  box-shadow: 0 18px 44px -22px rgba(0, 0, 0, 0.85), inset 0 1px 0 rgba(216, 250, 255, 0.06);
+}
+.brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--ice);
+  text-decoration: none;
+  font: 700 1rem var(--display);
+  letter-spacing: 0.12em;
+  white-space: nowrap;
+}
+.brand img { width: 28px; height: 28px; border-radius: 8px; display: block; }
+.topbar nav { display: flex; align-items: center; gap: 2px; margin-left: 8px; }
+.topbar nav a {
+  color: var(--ink-2);
+  text-decoration: none;
+  font-size: 0.88rem;
+  font-weight: 500;
+  padding: 6px 10px;
+  border-radius: 9px;
+  white-space: nowrap;
+  transition: background 0.18s, color 0.18s;
+}
+.topbar nav a:hover { background: var(--cyan-soft); color: var(--ice); }
+.spacer { flex: 1; }
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 38px;
+  padding: 0 14px;
+  border-radius: 10px;
+  border: 1px solid var(--cyan-line);
+  background: var(--surface-alt);
+  color: var(--ice);
+  font: 600 0.86rem var(--body);
+  text-decoration: none;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: transform 0.18s, border-color 0.18s, background 0.18s, box-shadow 0.18s;
+}
+.btn:hover { border-color: var(--cyan-strong); transform: translateY(-1px); }
+.btn.primary {
+  background: linear-gradient(135deg, rgba(95, 227, 255, 0.22), rgba(45, 165, 200, 0.24));
+  border-color: var(--cyan-strong);
+  color: #FFFFFF;
+  box-shadow: 0 0 24px -8px rgba(95, 227, 255, 0.55);
+}
+.btn.primary:hover {
+  background: linear-gradient(135deg, rgba(95, 227, 255, 0.34), rgba(45, 165, 200, 0.34));
+  box-shadow: 0 0 28px -6px rgba(95, 227, 255, 0.78);
+}
+.btn.lg { min-height: 46px; padding: 0 20px; font-size: 0.95rem; border-radius: 12px; }
+.btn.icon { width: 38px; padding: 0; }
+.btn svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.lang-btn { font-family: var(--mono); font-size: 0.78rem; letter-spacing: 0.06em; padding: 0 11px; }
+
+/* 섹션 헤더 */
+section { padding: clamp(56px, 8vw, 100px) 0; }
+.kicker {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font: 600 0.75rem/1 var(--mono);
+  letter-spacing: 0.2em;
+  text-transform: uppercase;
+  color: var(--cyan);
+  margin-bottom: 14px;
+}
+.kicker::before {
+  content: "";
+  width: 18px;
+  height: 2px;
+  background: var(--cyan);
+  box-shadow: 0 0 8px var(--cyan);
+}
+h1 {
+  font: 700 clamp(2.15rem, 4.7vw, 3.65rem)/1.14 var(--display);
+  letter-spacing: -0.025em;
+  color: #F4FDFF;
+  text-wrap: balance;
+}
+h1 em, h2 em {
+  font-style: normal;
+  background: linear-gradient(95deg, #D8FAFF 0%, #5FE3FF 55%, #3EE39A 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+h2 {
+  font: 700 clamp(1.7rem, 3.5vw, 2.55rem)/1.2 var(--display);
+  letter-spacing: -0.02em;
+  color: #F0FCFF;
+  text-wrap: balance;
+}
+h3 { font: 600 1.08rem/1.35 var(--display); color: var(--ice); }
+.head { max-width: 720px; margin-bottom: clamp(26px, 4vw, 44px); }
+.head.center { margin-inline: auto; text-align: center; }
+.head.center .kicker { justify-content: center; }
+.head p.sub { margin-top: 14px; font-size: 1.04rem; color: var(--ink-2); }
+
+/* Hero */
+.hero { padding: clamp(32px, 5vw, 60px) 0 clamp(44px, 6vw, 76px); }
+.hero-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.05fr) minmax(0, 0.95fr);
+  gap: clamp(28px, 4.5vw, 56px);
+  align-items: center;
+}
+.pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 13px;
+  border-radius: 999px;
+  border: 1px solid var(--cyan-line);
+  background: rgba(8, 18, 25, 0.85);
+  font: 500 0.74rem/1 var(--mono);
+  letter-spacing: 0.1em;
+  color: var(--ice);
+  margin-bottom: 18px;
+}
+.pill .dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--cyan);
+  box-shadow: 0 0 10px var(--cyan);
+  animation: pulseDot 2.2s ease-in-out infinite;
+}
+@keyframes pulseDot { 50% { opacity: 0.35; transform: scale(0.82); } }
+.hero .lede { margin-top: 18px; font-size: clamp(1rem, 1.45vw, 1.12rem); color: var(--ink-2); max-width: 52ch; }
+.cta { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 26px; }
+.hero-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 18px;
+  margin-top: 22px;
+  font: 500 0.78rem var(--mono);
+  color: var(--dim);
+}
+.hero-meta span { display: inline-flex; align-items: center; gap: 6px; }
+.hero-meta i { width: 5px; height: 5px; border-radius: 50%; background: var(--cyan); opacity: 0.7; }
+
+/* 인터랙티브 HUD 코어 패널 */
+.hud-frame {
+  position: relative;
+  border-radius: 26px;
+  padding: 18px;
+  background: radial-gradient(ellipse 80% 60% at 50% 42%, #0B2530 0%, #06121A 54%, #03070A 100%);
+  border: 1px solid var(--cyan-line);
+  box-shadow:
+    0 32px 80px -28px rgba(0, 0, 0, 0.92),
+    0 0 60px -30px rgba(95, 227, 255, 0.36),
+    inset 0 1px 0 rgba(216, 250, 255, 0.1);
+  overflow: hidden;
+}
+.hud-frame[data-alert="true"] {
+  border-color: rgba(255, 179, 71, 0.45);
+  box-shadow:
+    0 32px 80px -28px rgba(0, 0, 0, 0.92),
+    0 0 60px -26px rgba(255, 179, 71, 0.35),
+    inset 0 1px 0 rgba(255, 215, 150, 0.14);
+}
+.hud-bar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font: 500 0.7rem/1 var(--mono);
+  letter-spacing: 0.14em;
+  color: var(--dim);
+  padding: 2px 4px 10px;
+  border-bottom: 1px solid rgba(95, 227, 255, 0.12);
+}
+.hud-bar b { color: var(--cyan); font-weight: 600; }
+.hud-bar .right { display: inline-flex; align-items: center; gap: 10px; }
+.hud-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: var(--cyan-soft);
+  border: 1px solid rgba(95, 227, 255, 0.28);
+  color: var(--ice);
+  font-size: 0.68rem;
+  letter-spacing: 0.08em;
+}
+.hud-frame[data-alert="true"] .hud-badge {
+  background: var(--amber-soft);
+  border-color: rgba(255, 179, 71, 0.45);
+  color: var(--amber);
+}
+.hud-stage {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 11;
+  min-height: 250px;
+  cursor: pointer;
+  user-select: none;
+  -webkit-tap-highlight-color: transparent;
+}
+#hudCanvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+.corner-hud {
+  position: absolute;
+  font: 500 0.66rem/1.35 var(--mono);
+  letter-spacing: 0.12em;
+  color: var(--dim);
+  pointer-events: none;
+}
+.corner-hud b { display: block; font-size: 0.74rem; color: var(--ice); letter-spacing: 0.06em; }
+.corner-hud.tl { top: 10px; left: 6px; }
+.corner-hud.tr { top: 10px; right: 6px; text-align: right; }
+.corner-hud.bl { bottom: 8px; left: 6px; }
+.corner-hud.br { bottom: 8px; right: 6px; text-align: right; }
+.corner-hud b.amber { color: var(--amber); }
+.corner-hud b.ok { color: var(--emerald); }
+
+.hud-caption-box {
+  margin-top: 6px;
+  padding: 13px 15px;
+  border-radius: 14px;
+  background: rgba(3, 9, 13, 0.78);
+  border: 1px solid rgba(95, 227, 255, 0.16);
+  height: 96px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 5px;
+  overflow: hidden;
+}
+.hud-phase-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  font: 600 0.72rem/1 var(--mono);
+  letter-spacing: 0.1em;
+  color: var(--cyan);
+}
+.hud-frame[data-alert="true"] .hud-phase-row { color: var(--amber); }
+.hud-phase-row .metric { color: var(--dim); font-weight: 500; }
+.hud-text {
+  font-size: 0.96rem;
+  line-height: 1.5;
+  color: var(--ice);
+  min-height: 1.5em;
+}
+.hud-text .past { color: var(--cyan); }
+.hud-text .now { color: #FFFFFF; text-shadow: 0 0 12px rgba(95, 227, 255, 0.65); font-weight: 600; }
+.hud-text .rest { color: rgba(154, 181, 190, 0.52); }
+.hud-text .marker {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 1px 6px;
+  border-radius: 5px;
+  font: 500 0.7rem var(--mono);
+  background: rgba(62, 227, 154, 0.14);
+  border: 1px solid rgba(62, 227, 154, 0.35);
+  color: var(--emerald);
+  vertical-align: 1px;
+}
+
+.hud-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 12px;
+  align-items: center;
+}
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  border-radius: 999px;
+  border: 1px solid rgba(95, 227, 255, 0.18);
+  background: rgba(8, 18, 25, 0.9);
+  color: var(--ink-2);
+  font: 500 0.76rem var(--body);
+  cursor: pointer;
+  transition: border-color 0.16s, color 0.16s, background 0.16s;
+}
+.chip:hover { color: var(--ice); border-color: var(--cyan-strong); }
+.chip[aria-pressed="true"] {
+  background: rgba(95, 227, 255, 0.16);
+  border-color: var(--cyan);
+  color: #FFFFFF;
+}
+.chip[data-phase="watch"][aria-pressed="true"] {
+  background: var(--amber-soft);
+  border-color: var(--amber);
+  color: var(--amber);
+}
+.chip i { width: 6px; height: 6px; border-radius: 50%; background: var(--cyan); }
+.chip[data-phase="watch"] i { background: var(--amber); }
+.chip[data-phase="close"] i { background: var(--emerald); }
+.auto-btn {
+  font: 500 0.66rem/1 var(--mono);
+  padding: 4px 8px;
+  border-radius: 999px;
+  border: 1px solid rgba(95, 227, 255, 0.2);
+  background: rgba(8, 18, 25, 0.6);
+  color: var(--ink-2);
+  cursor: pointer;
+}
+.auto-btn:hover { color: var(--ice); border-color: var(--cyan-line); }
+.hud-hint {
+  margin-top: 8px;
+  font: 400 0.74rem var(--mono);
+  color: var(--dim);
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+/* 카드 공통 */
+.panel {
+  border-radius: var(--radius);
+  background: var(--surface);
+  border: 1px solid var(--cyan-line);
+  padding: 22px;
+  box-shadow: 0 20px 50px -30px rgba(0, 0, 0, 0.85);
+}
+.divider-rule {
+  display: flex;
+  align-items: center;
+  gap: 0;
+  margin-bottom: 18px;
+}
+.divider-rule::before { content: ""; width: 34px; height: 2px; background: var(--cyan); }
+.divider-rule::after { content: ""; flex: 1; height: 1px; background: rgba(95, 227, 255, 0.16); }
+
+/* 실시간 스트리밍 레이스 + DSP */
+.stream-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.85fr);
+  gap: 20px;
+  align-items: stretch;
+}
+.race-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 18px;
+}
+.lanes { display: grid; gap: 18px; }
+.lane-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 12px;
+  margin-bottom: 8px;
+}
+.lane-top strong { font-size: 0.96rem; color: var(--ice); }
+.lane-top .tag { font: 500 0.74rem var(--mono); color: var(--dim); }
+.lane-top .time {
+  font: 700 1.25rem var(--mono);
+  color: var(--dim);
+  min-width: 4.8em;
+  text-align: right;
+}
+.lane.fast .lane-top .time.done { color: var(--cyan); text-shadow: 0 0 14px rgba(95, 227, 255, 0.5); }
+.lane.slow .lane-top .time.done { color: var(--amber); }
+.track {
+  position: relative;
+  height: 44px;
+  border-radius: 12px;
+  background: #040B10;
+  border: 1px solid rgba(95, 227, 255, 0.14);
+  padding: 6px;
+  display: flex;
+  gap: 4px;
+  overflow: hidden;
+}
+.bar-seg {
+  position: relative;
+  height: 100%;
+  border-radius: 7px;
+  background: rgba(95, 227, 255, 0.05);
+  overflow: hidden;
+}
+.bar-seg span {
+  position: absolute;
+  inset: 0;
+  transform-origin: left;
+  transform: scaleX(0);
+  border-radius: 7px;
+}
+.bar-seg.wait span { background: repeating-linear-gradient(90deg, rgba(255, 179, 71, 0.55) 0 5px, rgba(255, 179, 71, 0.25) 5px 10px); }
+.bar-seg.play span { background: linear-gradient(90deg, #279BB8, #5FE3FF); }
+.bar-seg.pre span { background: rgba(95, 227, 255, 0.38); }
+.bar-seg.stream span { background: linear-gradient(90deg, #29C4A9, #5FE3FF); }
+.track-note {
+  display: flex;
+  justify-content: space-between;
+  font: 500 0.73rem var(--mono);
+  color: var(--dim);
+  margin-top: 6px;
+}
+.stats-row {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 10px;
+  margin-top: 20px;
+}
+.stat {
+  padding: 12px 13px;
+  border-radius: 12px;
+  background: #050E14;
+  border: 1px solid rgba(95, 227, 255, 0.13);
+}
+.stat b { display: block; font: 700 1.25rem var(--mono); color: var(--ice); }
+.stat span { font-size: 0.78rem; color: var(--ink-2); }
+
+/* DSP 패널 */
+.dsp-tabs { display: flex; gap: 6px; margin-bottom: 14px; flex-wrap: wrap; }
+.dsp-tab {
+  flex: 1;
+  min-width: 84px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid rgba(95, 227, 255, 0.18);
+  background: #050E14;
+  color: var(--ink-2);
+  font: 600 0.8rem var(--mono);
+  cursor: pointer;
+  transition: border-color 0.16s, background 0.16s, color 0.16s;
+}
+.dsp-tab[aria-pressed="true"] {
+  background: rgba(95, 227, 255, 0.16);
+  border-color: var(--cyan);
+  color: #FFFFFF;
+}
+.dsp-viz {
+  height: 92px;
+  border-radius: 12px;
+  background: #040A0E;
+  border: 1px solid rgba(95, 227, 255, 0.14);
+  padding: 10px 12px;
+  display: flex;
+  align-items: flex-end;
+  gap: 4px;
+  margin-bottom: 14px;
+}
+.dsp-viz i {
+  flex: 1;
+  border-radius: 3px 3px 1px 1px;
+  background: linear-gradient(180deg, #D8FAFF, #5FE3FF 55%, rgba(95, 227, 255, 0.25));
+  height: calc(var(--h) * 1%);
+  transition: height 0.35s cubic-bezier(0.2, 0.8, 0.2, 1), opacity 0.25s;
+}
+.dsp-desc { font-size: 0.9rem; color: var(--ink-2); margin-bottom: 14px; min-height: 3.4em; }
+.dsp-pills { display: flex; flex-wrap: wrap; gap: 6px; }
+.dsp-pills span {
+  font: 500 0.72rem var(--mono);
+  padding: 4px 8px;
+  border-radius: 7px;
+  background: rgba(95, 227, 255, 0.08);
+  border: 1px solid rgba(95, 227, 255, 0.16);
+  color: var(--ice);
+}
+
+/* 파이프라인 & 삼총사 생태계 */
+.pipeline {
+  display: grid;
+  grid-template-columns: 1fr auto 1fr auto 1fr auto 1fr;
+  gap: 12px;
+  align-items: stretch;
+}
+.pipe-node {
+  border-radius: 16px;
+  padding: 18px;
+  background: var(--surface);
+  border: 1px solid var(--cyan-line);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.pipe-node.core {
+  border-color: var(--cyan-strong);
+  background: linear-gradient(180deg, rgba(14, 38, 52, 0.92), rgba(8, 18, 25, 0.95));
+  box-shadow: 0 0 34px -18px rgba(95, 227, 255, 0.55);
+}
+.pipe-step {
+  font: 600 0.7rem/1 var(--mono);
+  letter-spacing: 0.16em;
+  color: var(--cyan);
+}
+.pipe-node p { font-size: 0.88rem; color: var(--ink-2); }
+.pipe-arrow {
+  display: grid;
+  place-items: center;
+  color: var(--dim);
+  font-family: var(--mono);
+  font-size: 0.72rem;
+}
+.pipe-arrow svg { width: 26px; height: 26px; stroke: var(--cyan); stroke-width: 1.8; fill: none; opacity: 0.7; }
+
+.ecosystem {
+  margin-top: 22px;
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 14px;
+}
+.eco-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 18px 20px;
+  border-radius: 16px;
+  background: rgba(8, 18, 25, 0.72);
+  border: 1px solid rgba(95, 227, 255, 0.16);
+  text-decoration: none;
+  color: inherit;
+  transition: border-color 0.18s, transform 0.18s, background 0.18s;
+}
+.eco-card:hover {
+  border-color: var(--cyan-strong);
+  background: var(--surface-alt);
+  transform: translateY(-2px);
+}
+.eco-card .eco-tag { font: 600 0.7rem var(--mono); letter-spacing: 0.14em; color: var(--cyan); }
+.eco-card h3 { margin-top: 4px; }
+.eco-card p { font-size: 0.88rem; color: var(--ink-2); margin-top: 4px; }
+.eco-card .go { flex: none; font: 600 0.8rem var(--mono); color: var(--cyan); }
+
+/* 6개 기능 카드 */
+.feature-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 16px;
+}
+.fcard {
+  border-radius: 16px;
+  padding: 20px;
+  background: var(--surface);
+  border: 1px solid rgba(95, 227, 255, 0.16);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  transition: border-color 0.2s, transform 0.2s;
+}
+.fcard:hover { border-color: var(--cyan-strong); transform: translateY(-2px); }
+.fcard .fcode {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font: 600 0.7rem/1 var(--mono);
+  letter-spacing: 0.16em;
+  color: var(--cyan);
+}
+.fcard .fcode span.amber { color: var(--amber); }
+.fcard .fcode span.em { color: var(--emerald); }
+.fcard p { font-size: 0.91rem; color: var(--ink-2); }
+
+/* 시작하기 / 설치 */
+.setup-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 16px;
+}
+.step-card {
+  border-radius: 16px;
+  padding: 20px;
+  background: var(--surface);
+  border: 1px solid rgba(95, 227, 255, 0.18);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.step-num {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font: 600 0.74rem/1 var(--mono);
+  letter-spacing: 0.16em;
+  color: var(--cyan);
+}
+.step-card p { font-size: 0.9rem; color: var(--ink-2); }
+.panel, .pipe-node, .fcard, .step-card, .eco-card, .hero-grid > div { min-width: 0; }
+.cmd-box {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-width: 0;
+  max-width: 100%;
+  padding: 10px 10px 10px 14px;
+  border-radius: 11px;
+  background: #040A0E;
+  border: 1px solid rgba(95, 227, 255, 0.18);
+  font: 400 0.82rem var(--mono);
+  color: var(--ice);
+  margin-top: auto;
+}
+.cmd-box code {
+  background: none;
+  border: 0;
+  padding: 0;
+  overflow-x: auto;
+  white-space: nowrap;
+  scrollbar-width: none;
+}
+.cmd-box code::-webkit-scrollbar { display: none; }
+.copy-btn {
+  flex: none;
+  border: 1px solid rgba(95, 227, 255, 0.25);
+  background: rgba(95, 227, 255, 0.1);
+  color: var(--ice);
+  border-radius: 8px;
+  padding: 5px 10px;
+  font: 600 0.72rem var(--mono);
+  cursor: pointer;
+}
+.copy-btn:hover { background: rgba(95, 227, 255, 0.22); }
+
+/* 푸터 */
+footer {
+  margin-top: 28px;
+  padding: 36px 0 56px;
+  border-top: 1px solid rgba(95, 227, 255, 0.14);
+  font-size: 0.86rem;
+  color: var(--dim);
+}
+.foot-row {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 20px;
+}
+.foot-links { display: flex; flex-wrap: wrap; gap: 16px; }
+.foot-links a { color: var(--ink-2); text-decoration: none; font-weight: 500; }
+.foot-links a:hover { color: var(--cyan); }
+.disclaimer { margin-top: 16px; font-size: 0.8rem; color: var(--dim); max-width: 78ch; }
+
+/* 반응형 */
+@media (max-width: 980px) {
+  .hero-grid, .stream-grid { grid-template-columns: 1fr; }
+  .feature-grid { grid-template-columns: repeat(2, 1fr); }
+  .pipeline { grid-template-columns: 1fr; }
+  .pipe-arrow { transform: rotate(90deg); height: 22px; }
+}
+@media (max-width: 680px) {
+  .topbar nav { display: none; }
+  .feature-grid, .setup-grid, .ecosystem, .stats-row { grid-template-columns: 1fr; }
+  .hud-stage { aspect-ratio: 4 / 3; }
+  .hud-hint { flex-direction: column; gap: 2px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  html { scroll-behavior: auto; }
+  .pill .dot { animation: none; }
+}
+</style>
+</head>
+<body>
+
+<!-- 상단 고정 HUD 내비게이션 -->
+<header class="top">
+  <div class="wrap">
+    <div class="topbar">
+      <a class="brand" href="#">
+        <img src="assets/icon.svg" alt="Jarvis icon" width="28" height="28">
+        <span>JARVIS</span>
+      </a>
+      <nav aria-label="Primary">
+        <a href="#demo"><span lang="ko">시연</span><span lang="en">Demo</span></a>
+        <a href="#streaming"><span lang="ko">스트리밍</span><span lang="en">Streaming</span></a>
+        <a href="#how"><span lang="ko">구조</span><span lang="en">How it works</span></a>
+        <a href="#features"><span lang="ko">특징</span><span lang="en">Features</span></a>
+        <a href="#setup"><span lang="ko">시작하기</span><span lang="en">Setup</span></a>
+      </nav>
+      <div class="spacer"></div>
+      <button class="btn lang-btn" id="langToggle" type="button" aria-label="Switch language">EN</button>
+      <a class="btn icon" href="https://github.com/KyongSik-Yoon/jarvis" target="_blank" rel="noopener" aria-label="GitHub">
+        <svg viewBox="0 0 24 24"><path d="M9 19c-4.3 1.4-4.3-2.5-6-3m12 5v-3.5c0-1 .1-1.4-.5-2 2.8-.3 5.5-1.4 5.5-6a4.6 4.6 0 0 0-1.3-3.2 4.2 4.2 0 0 0-.1-3.2s-1.1-.3-3.5 1.3a12.3 12.3 0 0 0-6.2 0C6.5 2.8 5.4 3.1 5.4 3.1a4.2 4.2 0 0 0-.1 3.2A4.6 4.6 0 0 0 4 9.5c0 4.6 2.7 5.7 5.5 6-.6.6-.6 1.2-.5 2V21"/></svg>
+      </a>
+      <a class="btn primary" href="https://github.com/KyongSik-Yoon/jarvis/releases/latest" target="_blank" rel="noopener">
+        <span lang="ko">APK 받기</span><span lang="en">Get APK</span>
+      </a>
+    </div>
+  </div>
+</header>
+
+<main>
+  <!-- Hero & 인터랙티브 HUD 코어 -->
+  <section class="hero" id="demo">
+    <div class="wrap">
+      <div class="hero-grid">
+        <div>
+          <div class="pill">
+            <span class="dot"></span>
+            <span lang="ko">ANDROID 12+ · 핸즈프리 AI 에이전트 클라이언트</span>
+            <span lang="en">ANDROID 12+ · HANDS-FREE AGENT CLIENT</span>
+          </div>
+          <h1>
+            <span lang="ko">화면 없이 말로 지휘하는<br><em>내 PC 코딩 에이전트</em></span>
+            <span lang="en">Command your PC agents<br><em>completely hands-free.</em></span>
+          </h1>
+          <p class="lede">
+            <span lang="ko">운전 중에도, 걷는 중에도 <strong>“헤이 자비스”</strong> 한마디면 충분합니다. 폰 안에서 호출어를 감지하고, <a href="https://soksak.ksyoon.com/" target="_blank" rel="noopener">속삭(Soksak)</a>으로 받아쓰고, <a href="https://agent-world.ksyoon.com/" target="_blank" rel="noopener">Agent World</a>의 코딩 에이전트에게 전달해 실시간 스트리밍 목소리로 보고를 듣습니다.</span>
+            <span lang="en">Say <strong>“Hey Jarvis”</strong> while driving or walking. On-device wake word detection, private <a href="https://soksak.ksyoon.com/" target="_blank" rel="noopener">Soksak</a> speech recognition, <a href="https://agent-world.ksyoon.com/" target="_blank" rel="noopener">Agent World</a> session orchestration, and real-time streaming Gemini TTS — engineered for zero screen glances.</span>
+          </p>
+          <div class="cta">
+            <a class="btn primary lg" href="https://github.com/KyongSik-Yoon/jarvis/releases/latest" target="_blank" rel="noopener">
+              <svg viewBox="0 0 24 24"><path d="M12 3v12m0 0-4-4m4 4 4-4M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>
+              <span lang="ko">최신 Release APK 다운로드</span>
+              <span lang="en">Download Latest APK</span>
+            </a>
+            <a class="btn lg" href="#setup">
+              <span lang="ko">빠른 시작 가이드</span>
+              <span lang="en">Quick Setup</span>
+            </a>
+            <a class="btn lg" href="https://github.com/KyongSik-Yoon/jarvis" target="_blank" rel="noopener">
+              <span>GitHub</span>
+            </a>
+          </div>
+          <div class="hero-meta">
+            <span><i></i>arm64-v8a · Android 12+</span>
+            <span><i></i><span lang="ko">Obtainium 자동 업데이트</span><span lang="en">Obtainium auto-update</span></span>
+            <span><i></i><span lang="ko">차량 A2DP · 이어폰 최적화</span><span lang="en">Car A2DP &amp; earbuds tuned</span></span>
+            <span><i></i>MIT License</span>
+          </div>
+        </div>
+
+        <!-- 인터랙티브 HUD 코어 무대 -->
+        <div class="hud-frame" id="hudFrame" data-alert="false">
+          <div class="hud-bar">
+            <span>JARVIS // <b>HUD CORE</b></span>
+            <span class="right">
+              <button class="auto-btn" id="autoToggle" type="button">AUTO: ON</button>
+              <span class="hud-badge" id="hudBadge">IDLE</span>
+            </span>
+          </div>
+          <div class="hud-stage" id="hudStage" role="button" tabindex="0" aria-label="Interactive Jarvis HUD core">
+            <canvas id="hudCanvas"></canvas>
+            <div class="corner-hud tl">LINK<b id="hudLink" class="ok">ONLINE</b></div>
+            <div class="corner-hud tr">WATCH<b id="hudWatch">SSE ACTIVE</b></div>
+            <div class="corner-hud bl">AUDIO<b id="hudAudio">A2DP · CAR</b></div>
+            <div class="corner-hud br">VOX<b id="hudVox">— dB</b></div>
+          </div>
+          <div class="hud-caption-box">
+            <div class="hud-phase-row">
+              <span id="hudPhaseLabel">STANDBY · OPENWAKEWORD</span>
+              <span class="metric" id="hudMetric">hey_jarvis · 0.50</span>
+            </div>
+            <div class="hud-text" id="hudCaption"></div>
+          </div>
+          <div class="hud-controls" role="group" aria-label="Simulation states">
+            <button class="chip" type="button" data-phase="wake" aria-pressed="false"><i></i><span lang="ko">호출</span><span lang="en">Wake</span></button>
+            <button class="chip" type="button" data-phase="listen" aria-pressed="false"><i></i><span lang="ko">듣기</span><span lang="en">Listen</span></button>
+            <button class="chip" type="button" data-phase="think" aria-pressed="false"><i></i><span lang="ko">전달</span><span lang="en">Dispatch</span></button>
+            <button class="chip" type="button" data-phase="speak" aria-pressed="true"><i></i><span lang="ko">응답</span><span lang="en">Stream</span></button>
+            <button class="chip" type="button" data-phase="close" aria-pressed="false"><i></i><span lang="ko">맺음말</span><span lang="en">Close</span></button>
+            <button class="chip" type="button" data-phase="watch" aria-pressed="false"><i></i><span lang="ko">보고</span><span lang="en">Watch</span></button>
+          </div>
+          <div class="hud-hint">
+            <span lang="ko">코어를 탭하면 파동과 함께 다음 단계로 넘어갑니다.</span>
+            <span lang="en">Tap the core to pulse and step through the live flow.</span>
+            <span>60 FPS · CANVAS HUD</span>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 실시간 스트리밍 TTS & DSP -->
+  <section id="streaming">
+    <div class="wrap">
+      <div class="head">
+        <div class="kicker">STREAMING TTS // DSP ENGINE</div>
+        <h2>
+          <span lang="ko">답변이 길어도 <em>1초 만에</em> 첫 소리가 나옵니다</span>
+          <span lang="en">First audio in <em>~1 second</em>, even on long replies</span>
+        </h2>
+        <p class="sub">
+          <span lang="ko">긴 답변을 전부 합성할 때까지 침묵 속에서 기다리지 않습니다. Gemini TTS SSE 스트림에서 첫 PCM 조각이 도착하자마자 상태 유지형 DSP를 거쳐 바로 재생합니다.</span>
+          <span lang="en">No awkward 10-second silence waiting for full synthesis. As soon as the first PCM chunk arrives from the Gemini TTS SSE stream, Jarvis processes it through a stateful DSP pipeline straight to AudioTrack.</span>
+        </p>
+      </div>
+
+      <div class="stream-grid">
+        <div class="panel">
+          <div class="race-head">
+            <div>
+              <h3><span lang="ko">290자 보고 응답 체감 속도 비교</span><span lang="en">Time-to-First-Audio (290-char briefing)</span></h3>
+            </div>
+            <button class="btn" id="replayRace" type="button">
+              <span lang="ko">다시 비교</span><span lang="en">Replay</span>
+            </button>
+          </div>
+          <div class="lanes">
+            <div class="lane slow">
+              <div class="lane-top">
+                <div>
+                  <strong><span lang="ko">기존 전체 합성 대기</span><span lang="en">Buffered full synthesis</span></strong>
+                  <div class="tag"><span lang="ko">전체 오디오 수신 완료 후 재생 시작</span><span lang="en">Waits until entire clip downloads</span></div>
+                </div>
+                <div class="time" id="slowTime">0.0s</div>
+              </div>
+              <div class="track">
+                <div class="bar-seg wait" style="width:74%"><span id="slowWait"></span></div>
+                <div class="bar-seg play" style="width:26%"><span id="slowPlay"></span></div>
+              </div>
+              <div class="track-note">
+                <span><span lang="ko">11.8초 동안 무음 대기</span><span lang="en">11.8s silence while generating</span></span>
+                <span><span lang="ko">재생 시작</span><span lang="en">Playback starts</span></span>
+              </div>
+            </div>
+
+            <div class="lane fast">
+              <div class="lane-top">
+                <div>
+                  <strong><span lang="ko">Jarvis 실시간 스트리밍</span><span lang="en">Jarvis real-time streaming</span></strong>
+                  <div class="tag">SSE → PcmStreamBuffer → Stateful VoiceDsp → AudioTrack</div>
+                </div>
+                <div class="time" id="fastTime">0.0s</div>
+              </div>
+              <div class="track">
+                <div class="bar-seg pre" style="width:9%"><span id="fastPre"></span></div>
+                <div class="bar-seg stream" style="width:91%"><span id="fastPlay"></span></div>
+              </div>
+              <div class="track-note">
+                <span><span lang="ko">선행 A2DP 워밍업 + 프리버퍼 (~1.0초)</span><span lang="en">A2DP pre-warm + prebuffer (~1.0s)</span></span>
+                <span><span lang="ko">끊김 없이 연속 재생</span><span lang="en">Continuous gapless playback</span></span>
+              </div>
+            </div>
+          </div>
+
+          <div class="stats-row">
+            <div class="stat">
+              <b>Vertex + Studio</b>
+              <span><span lang="ko">다중 키 풀 · AES-GCM 암호화 · 429 자동 전환</span><span lang="en">Multi-key pool · AES-GCM · auto 429 failover</span></span>
+            </div>
+            <div class="stat">
+              <b>Flash / Lite</b>
+              <span><span lang="ko">표준 품질과 초고속·저비용 모델 선택</span><span lang="en">Switch between Flash &amp; Flash Lite</span></span>
+            </div>
+            <div class="stat">
+              <b>voice_… ID</b>
+              <span><span lang="ko">프리빌트 10종 + 커스텀 보이스 직접 등록</span><span lang="en">10 presets + custom Voice Design IDs</span></span>
+            </div>
+          </div>
+        </div>
+
+        <div class="panel">
+          <div class="divider-rule"></div>
+          <h3><span lang="ko">실시간 16-bit PCM 경량 DSP</span><span lang="en">Real-time 16-bit PCM DSP</span></h3>
+          <p style="font-size:0.88rem;color:var(--ink-2);margin:6px 0 14px;">
+            <span lang="ko">캐시된 원음이나 스트리밍 청크에 필터 상태를 끊김 없이 이어 적용합니다.</span>
+            <span lang="en">Stateful stream processor maintains filter, compressor, and echo tails across chunks with bit-exact continuity.</span>
+          </p>
+          <div class="dsp-tabs" role="group" aria-label="DSP modes">
+            <button class="dsp-tab" type="button" data-dsp="raw" aria-pressed="false">RAW</button>
+            <button class="dsp-tab" type="button" data-dsp="light" aria-pressed="false">HUD Light</button>
+            <button class="dsp-tab" type="button" data-dsp="full" aria-pressed="true">HUD Full</button>
+          </div>
+          <div class="dsp-viz" id="dspViz" aria-hidden="true"></div>
+          <p class="dsp-desc" id="dspDesc"></p>
+          <div class="dsp-pills" id="dspPills"></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 동작 구조 & 삼총사 생태계 -->
+  <section id="how">
+    <div class="wrap">
+      <div class="head">
+        <div class="kicker">ARCHITECTURE // VOICE PIPELINE</div>
+        <h2>
+          <span lang="ko">호출부터 보고까지 <em>하나로 이어진 로컬 관제 파이프라인</em></span>
+          <span lang="en">From wake word to briefing: <em>one tight local pipeline</em></span>
+        </h2>
+        <p class="sub">
+          <span lang="ko">Jarvis는 단독 챗봇이 아닙니다. 온디바이스 음성 인식 앱 <strong>Soksak</strong>과 PC 코딩 에이전트 허브 <strong>Agent World</strong>를 이어 주는 전용 핸즈프리 관제 클라이언트입니다.</span>
+          <span lang="en">Jarvis isn't a standalone chatbot. It connects on-device <strong>Soksak</strong> dictation with your <strong>Agent World</strong> PC hub over your private Tailscale network.</span>
+        </p>
+      </div>
+
+      <div class="pipeline">
+        <div class="pipe-node">
+          <div class="pipe-step">01 // WAKE</div>
+          <h3><span lang="ko">온디바이스 호출</span><span lang="en">On-Device Wake</span></h3>
+          <p>
+            <span lang="ko"><code>openWakeWord</code>(“헤이 자비스”), 이어폰 버튼, 디지털 어시스턴트, 앱 숏컷으로 즉시 깨어납니다.</span>
+            <span lang="en"><code>openWakeWord</code> (“Hey Jarvis”), earbud button, Android digital assistant, or launcher shortcuts.</span>
+          </p>
+        </div>
+        <div class="pipe-arrow" aria-hidden="true">
+          <svg viewBox="0 0 24 24"><path d="M5 12h14m-5-5 5 5-5 5"/></svg>
+        </div>
+        <div class="pipe-node">
+          <div class="pipe-step">02 // STT</div>
+          <h3><span lang="ko">Soksak 받아쓰기</span><span lang="en">Soksak Dictation</span></h3>
+          <p>
+            <span lang="ko">Android <code>RecognitionService</code>로 연결해 100% 폰 안에서 Whisper·Cohere 2로 변환합니다.</span>
+            <span lang="en">Binds via Android <code>RecognitionService</code> for 100% on-device Whisper &amp; Cohere 2 transcription.</span>
+          </p>
+        </div>
+        <div class="pipe-arrow" aria-hidden="true">
+          <svg viewBox="0 0 24 24"><path d="M5 12h14m-5-5 5 5-5 5"/></svg>
+        </div>
+        <div class="pipe-node core">
+          <div class="pipe-step">03 // ORCHESTRATE</div>
+          <h3><span lang="ko">Agent World 상주 세션</span><span lang="en">Resident Agent Hub</span></h3>
+          <p>
+            <span lang="ko">Tailscale HTTPS로 전달된 지시를 <code>jarvis</code> 세션이 받아 작업 세션에 위임하고 2~3문장으로 요약합니다.</span>
+            <span lang="en">Over Tailscale HTTPS, the resident <code>jarvis</code> session delegates to coding sessions and replies in 2–3 spoken sentences.</span>
+          </p>
+        </div>
+        <div class="pipe-arrow" aria-hidden="true">
+          <svg viewBox="0 0 24 24"><path d="M5 12h14m-5-5 5 5-5 5"/></svg>
+        </div>
+        <div class="pipe-node">
+          <div class="pipe-step">04 // VOICE &amp; WATCH</div>
+          <h3><span lang="ko">스트리밍 응답 · 보고</span><span lang="en">Streaming &amp; Watch</span></h3>
+          <p>
+            <span lang="ko">실시간 Gemini TTS로 읽어 주고, <code>/api/events</code> SSE로 다른 세션 완료를 먼저 알려 줍니다.</span>
+            <span lang="en">Real-time Gemini TTS playback plus background <code>/api/events</code> SSE alerts when other sessions finish.</span>
+          </p>
+        </div>
+      </div>
+
+      <div class="ecosystem">
+        <a class="eco-card" href="https://soksak.ksyoon.com/" target="_blank" rel="noopener">
+          <div>
+            <div class="eco-tag">COMPANION // ON-DEVICE STT</div>
+            <h3>Soksak (속삭)</h3>
+            <p>
+              <span lang="ko">음성이 폰 밖으로 나가지 않는 Whisper · Cohere 2 온디바이스 음성 받아쓰기 (CPU &amp; Qualcomm NPU).</span>
+              <span lang="en">100% offline Android Whisper &amp; Cohere 2 dictation with Qualcomm NPU acceleration and speaker isolation.</span>
+            </p>
+          </div>
+          <span class="go">soksak.ksyoon.com →</span>
+        </a>
+        <a class="eco-card" href="https://agent-world.ksyoon.com/" target="_blank" rel="noopener">
+          <div>
+            <div class="eco-tag">COMPANION // PC AGENT SERVER</div>
+            <h3>Agent World</h3>
+            <p>
+              <span lang="ko">herdr의 Claude Code · Codex · Antigravity 세션을 3D 마을과 HTTP/SSE API로 관리하는 로컬 대시보드.</span>
+              <span lang="en">3D village dashboard &amp; local HTTP/SSE control server for Claude Code, Codex, and Antigravity sessions in herdr.</span>
+            </p>
+          </div>
+          <span class="go">agent-world.ksyoon.com →</span>
+        </a>
+      </div>
+    </div>
+  </section>
+
+  <!-- 실전 핸즈프리 엔지니어링 디테일 -->
+  <section id="features">
+    <div class="wrap">
+      <div class="head">
+        <div class="kicker">FIELD-TESTED // HANDS-FREE DETAILS</div>
+        <h2>
+          <span lang="ko">실제 운전석과 사무실에서 <em>깎아 낸 디테일</em></span>
+          <span lang="en">Built and refined in <em>real cars, offices, and earbuds</em></span>
+        </h2>
+        <p class="sub">
+          <span lang="ko">블루투스 차량 오디오 전환, 이어 듣기 중 끼어드는 알림, 끝없이 반복되는 확인 대화까지 — 실제 매일 쓰며 마주친 문제를 구조적으로 풀었습니다.</span>
+          <span lang="en">Car HFP/A2DP glitches, colliding background notices, endless follow-up loops — every rough edge solved from daily use.</span>
+        </p>
+      </div>
+
+      <div class="feature-grid">
+        <article class="fcard">
+          <div class="fcode"><span>01 // CAR &amp; BLUETOOTH</span><span class="em">A2DP AUTO</span></div>
+          <h3><span lang="ko">차량 A2DP 복귀 감지 &amp; 제외 기기</span><span lang="en">Car A2DP Settle &amp; Exclusion List</span></h3>
+          <p>
+            <span lang="ko">응답 오디오를 <code>USAGE_MEDIA + CONTENT_TYPE_SPEECH</code>로 통일해 차량 통화 모드(HFP) 전환을 막습니다. SCO 해제 후 실제 A2DP 복귀를 확인하고 차량/이어폰 프로필별 안정화 대기로 첫 음절 잘림을 방지합니다.</span>
+            <span lang="en">Unifies playback on <code>USAGE_MEDIA + CONTENT_TYPE_SPEECH</code> with AudioFocus. Polls real A2DP route recovery after SCO release using separate Car and Headset settle profiles, plus a per-device Bluetooth exclusion list.</span>
+          </p>
+        </article>
+
+        <article class="fcard">
+          <div class="fcode"><span>02 // CONTEXT CLOSING</span><span class="em">&lt;!-- end --&gt;</span></div>
+          <h3><span lang="ko">맥락 기반 맺음말 자동 종료</span><span lang="en">Context-Aware Closing Detection</span></h3>
+          <p>
+            <span lang="ko">단어 목록이 아니라 상주 세션이 문맥으로 판단합니다. 질문 뒤 “응”은 승낙, 보고 뒤 “응 알겠어”는 맺음말로 인식해 “네, 보스.” 한마디 후 이어 듣기를 깔끔히 닫습니다.</span>
+            <span lang="en">Instead of brittle word lists, the resident session judges intent in context: “okay” after a question confirms, while “got it” after a report appends a silent closing marker so follow-up listening ends cleanly.</span>
+          </p>
+        </article>
+
+        <article class="fcard">
+          <div class="fcode"><span>03 // NOTICE QUEUE</span><span class="amber">SSE WATCHER</span></div>
+          <h3><span lang="ko">대화 방해 없는 보고 알림 보류 큐</span><span lang="en">Non-Interrupting Notice Queue</span></h3>
+          <p>
+            <span lang="ko">이어 듣기나 질문 도중에 다른 PC 세션 완료 알림이 도착하면 끊지 않고 큐에 보관합니다. 같은 세션 알림은 최신 1건으로 합쳐 턴이 끝난 직후 순서대로 읽어 줍니다.</span>
+            <span lang="en">Background SSE completion alerts never cancel an active turn or follow-up window. They queue safely, coalesce per session to the latest update, and drain as soon as your turn wraps up.</span>
+          </p>
+        </article>
+
+        <article class="fcard">
+          <div class="fcode"><span>04 // DELIVERY FEEDBACK</span><span>2S GRACE</span></div>
+          <h3><span lang="ko">전송 확인 음성 &amp; 코어 터치 취소</span><span lang="en">Delivery Ack &amp; Tap-to-Cancel</span></h3>
+          <p>
+            <span lang="ko">말을 마치면 2초 유예 후 전송하며, HUD 코어를 한 번 더 터치하거나 “취소”·“멈춰”라고 말하면 즉시 중단합니다. 서버 전달이 확인되면 “전달했습니다.”로 알리고 지연·실패도 말로 안내합니다.</span>
+            <span lang="en">A 2-second grace window lets you cancel by tapping the HUD core or saying “cancel”. Once Agent World accepts your prompt, Jarvis confirms delivery verbally and alerts you on delays or failures.</span>
+          </p>
+        </article>
+
+        <article class="fcard">
+          <div class="fcode"><span>05 // APP SHORTCUTS</span><span>LONG-PRESS</span></div>
+          <h3><span lang="ko">홈 화면 숏컷 원탭 토글</span><span lang="en">Launcher Shortcuts Toggle</span></h3>
+          <p>
+            <span lang="ko">사무실에서 이어폰 없이 있을 때는 앱 아이콘을 길게 눌러 <code>보고 (켜짐/꺼짐)</code>과 <code>호출 대기 (켜짐/꺼짐)</code>을 화면을 열지 않고 바로 전환할 수 있습니다.</span>
+            <span lang="en">Long-press the app icon to toggle Watch Mode and Wake Word listening on the spot — with live on/off status right in the shortcut labels.</span>
+          </p>
+        </article>
+
+        <article class="fcard">
+          <div class="fcode"><span>06 // RESIDENT PERSONA</span><span>DELEGATION</span></div>
+          <h3><span lang="ko">직접 고치지 않는 음성 관제탑</span><span lang="en">Voice Control Tower Persona</span></h3>
+          <p>
+            <span lang="ko">포함된 <code>resident/CLAUDE.md</code> 규칙에 따라 상주 세션은 코드를 직접 수정하지 않고 열린 작업 세션에 위임합니다. 마크다운 기호 없이 귀로 듣기 좋은 2~3문장으로 보고합니다.</span>
+            <span lang="en">Guided by <code>resident/CLAUDE.md</code>, the resident session never collides with your active coding trees — it delegates edits to worker sessions and speaks concise, markdown-free briefings.</span>
+          </p>
+        </article>
+      </div>
+    </div>
+  </section>
+
+  <!-- 다운로드 및 빠른 시작 -->
+  <section id="setup">
+    <div class="wrap">
+      <div class="head">
+        <div class="kicker">GET STARTED // 4 STEPS</div>
+        <h2>
+          <span lang="ko">설치하고 <em>3분 만에</em> 첫 호출하기</span>
+          <span lang="en">Up and talking in <em>four steps</em></span>
+        </h2>
+        <p class="sub">
+          <span lang="ko"><code>main</code> 브랜치 변경마다 GitHub Actions가 서명된 <code>arm64-v8a</code> Release APK를 자동 게시합니다. Obtainium에 저장소 주소를 넣으면 자동 업데이트됩니다.</span>
+          <span lang="en">Every push to <code>main</code> publishes a signed <code>arm64-v8a</code> Release APK via GitHub Actions, ready for one-tap installs or Obtainium tracking.</span>
+        </p>
+      </div>
+
+      <div class="setup-grid">
+        <div class="step-card">
+          <div class="step-num">STEP 01 // INSTALL APK</div>
+          <h3><span lang="ko">Release APK 설치 (또는 Obtainium)</span><span lang="en">Install Release APK (or Obtainium)</span></h3>
+          <p>
+            <span lang="ko">Android 12+ (<code>arm64-v8a</code>) 기기에서 최신 APK를 설치합니다. Obtainium 앱에 아래 저장소 URL을 추가하면 새 빌드를 자동으로 받습니다.</span>
+            <span lang="en">Install the latest APK on Android 12+ (<code>arm64-v8a</code>). Add the repo URL to Obtainium for automatic updates.</span>
+          </p>
+          <div class="cmd-box">
+            <code>https://github.com/KyongSik-Yoon/jarvis</code>
+            <button class="copy-btn" type="button" data-copy="https://github.com/KyongSik-Yoon/jarvis">COPY</button>
+          </div>
+        </div>
+
+        <div class="step-card">
+          <div class="step-num">STEP 02 // STT &amp; PERMISSIONS</div>
+          <h3><span lang="ko">Soksak 설치 및 디지털 어시스턴트 설정</span><span lang="en">Install Soksak &amp; Grant Permissions</span></h3>
+          <p>
+            <span lang="ko"><a href="https://soksak.ksyoon.com/" target="_blank" rel="noopener">Soksak</a>을 설치해 온디바이스 음성 인식 모델을 내려받고, Jarvis 설정의 준비 상태 카드에서 마이크·디지털 어시스턴트 권한을 켭니다.</span>
+            <span lang="en">Install <a href="https://soksak.ksyoon.com/" target="_blank" rel="noopener">Soksak</a> and download an on-device model, then enable microphone and digital assistant permissions in Jarvis Setup.</span>
+          </p>
+          <div class="cmd-box">
+            <code>https://github.com/KyongSik-Yoon/soksak/releases/latest</code>
+            <button class="copy-btn" type="button" data-copy="https://github.com/KyongSik-Yoon/soksak/releases/latest">COPY</button>
+          </div>
+        </div>
+
+        <div class="step-card">
+          <div class="step-num">STEP 03 // PAIR AGENT WORLD</div>
+          <h3><span lang="ko">PC Agent World 연결 &amp; 상주 세션 규칙</span><span lang="en">Pair Agent World &amp; Resident Prompt</span></h3>
+          <p>
+            <span lang="ko">PC에서 Tailscale로 <a href="https://agent-world.ksyoon.com/" target="_blank" rel="noopener">Agent World</a>를 열고 QR 페어링 스크립트를 실행합니다. 상주 <code>jarvis</code> 세션 폴더에 <code>resident/CLAUDE.md</code>를 두면 관제 말투와 맺음말 규칙이 바로 적용됩니다.</span>
+            <span lang="en">Expose <a href="https://agent-world.ksyoon.com/" target="_blank" rel="noopener">Agent World</a> over Tailscale and run the QR helper. Drop <code>resident/CLAUDE.md</code> into your resident <code>jarvis</code> session workspace.</span>
+          </p>
+          <div class="cmd-box">
+            <code>./scripts/pair-qr.sh</code>
+            <button class="copy-btn" type="button" data-copy="./scripts/pair-qr.sh">COPY</button>
+          </div>
+        </div>
+
+        <div class="step-card">
+          <div class="step-num">STEP 04 // VOICE &amp; BUILD</div>
+          <h3><span lang="ko">Gemini TTS 키 등록 (선택) 또는 소스 빌드</span><span lang="en">Optional Gemini TTS Key or Build from Source</span></h3>
+          <p>
+            <span lang="ko"><strong>설정 → 목소리와 신호음</strong>에 Vertex AI 또는 AI Studio 키를 넣으면 실시간 스트리밍 Gemini 목소리로 말합니다(미설정 시 기기 TTS 사용). 직접 빌드할 때는 먼저 호출어 모델을 받습니다.</span>
+            <span lang="en">Add a Vertex AI or AI Studio key in <strong>Settings → Voice</strong> for streaming Gemini TTS (falls back to on-device TTS otherwise). Building locally? Download wake-word models first:</span>
+          </p>
+          <div class="cmd-box">
+            <code>./scripts/download-wakeword-models.sh &amp;&amp; env -C android ./gradlew :app:assembleRelease -Pabi=arm64</code>
+            <button class="copy-btn" type="button" data-copy="./scripts/download-wakeword-models.sh &amp;&amp; env -C android ./gradlew :app:assembleRelease -Pabi=arm64">COPY</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer>
+  <div class="wrap">
+    <div class="foot-row">
+      <div>
+        <strong style="color:var(--ice);font-family:var(--display);letter-spacing:0.08em;">JARVIS</strong>
+        <span style="margin-left:10px;">MIT License (source) · openWakeWord model CC BY-NC-SA 4.0 (non-commercial)</span>
+      </div>
+      <div class="foot-links">
+        <a href="https://github.com/KyongSik-Yoon/jarvis" target="_blank" rel="noopener">GitHub</a>
+        <a href="https://github.com/KyongSik-Yoon/jarvis/releases/latest" target="_blank" rel="noopener">Releases</a>
+        <a href="https://agent-world.ksyoon.com/" target="_blank" rel="noopener">Agent World</a>
+        <a href="https://soksak.ksyoon.com/" target="_blank" rel="noopener">Soksak</a>
+      </div>
+    </div>
+    <p class="disclaimer">
+      <span lang="ko">면책 안내: 이 프로젝트는 개인 개발 워크플로를 위해 만든 비공식 오픈소스 앱이며, 특정 영화·미디어 작품이나 상표권자와 무관합니다. Release APK에 포함된 호출어 모델(<code>hey_jarvis_v0.1.onnx</code>)은 openWakeWord 공식 모델로 비상업적 용도(CC BY-NC-SA 4.0) 라이선스가 적용됩니다.</span>
+      <span lang="en">Disclaimer: This is an unofficial open-source project built for personal developer workflows and is not affiliated with any film, media franchise, or trademark holder. The bundled wake-word model (<code>hey_jarvis_v0.1.onnx</code>) from openWakeWord is licensed under CC BY-NC-SA 4.0 (non-commercial).</span>
+    </p>
+  </div>
+</footer>
+
+<script>
+(function () {
+  var doc = document.documentElement;
+  var langBtn = document.getElementById("langToggle");
+
+  function currentLang() { return doc.dataset.lang === "en" ? "en" : "ko"; }
+  function updateLangUI() {
+    var en = currentLang() === "en";
+    langBtn.textContent = en ? "한" : "EN";
+    document.title = en
+      ? "Jarvis — Hands-Free Android Voice Client for PC Coding Agents"
+      : "Jarvis — 화면 없이 말로 지휘하는 Android AI 에이전트 음성 클라이언트";
+    renderHudText();
+    renderDsp(activeDsp);
+  }
+  langBtn.addEventListener("click", function () {
+    var next = currentLang() === "en" ? "ko" : "en";
+    doc.dataset.lang = next;
+    doc.lang = next;
+    try { localStorage.setItem("jarvis-lang", next); } catch (e) {}
+    updateLangUI();
+  });
+
+  // 복사 버튼
+  document.querySelectorAll(".copy-btn").forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      var text = btn.getAttribute("data-copy") || "";
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).catch(function () {});
+      }
+      var old = btn.textContent;
+      btn.textContent = currentLang() === "en" ? "COPIED" : "복사됨";
+      setTimeout(function () { btn.textContent = old; }, 1400);
+    });
+  });
+
+  // --- 인터랙티브 HUD 코어 시뮬레이터 (HudView.kt 기반 Canvas 2D) ---
+  var PHASES = ["wake", "listen", "think", "speak", "close", "watch"];
+  var PHASE_DATA = {
+    wake: {
+      badge: { ko: "WAKE · 호출 응답", en: "WAKE · READY" },
+      label: { ko: "OPENWAKEWORD · HEY JARVIS (0.94)", en: "OPENWAKEWORD · HEY JARVIS (0.94)" },
+      metric: { ko: "캐시 즉시 재생 · 118 ms", en: "Cached clip · 118 ms" },
+      audio: "A2DP · CAR",
+      vox: "-22 dB",
+      alert: false,
+      words: { ko: ["네,", "보스."], en: ["Yes,", "Boss."] },
+      speed: 1.5,
+      energy: 0.72,
+      mode: "speak",
+      duration: 2400
+    },
+    listen: {
+      badge: { ko: "LISTENING · 속삭 STT", en: "LISTENING · SOKSAK STT" },
+      label: { ko: "SOKSAK STT · 2s GRACE", en: "SOKSAK STT · 2s GRACE" },
+      metric: { ko: "온디바이스 NPU", en: "On-device NPU" },
+      audio: "MIC · PHONE",
+      vox: "-14 dB",
+      alert: false,
+      words: {
+        ko: ["클라라", "테스트", "통과했는지", "확인하고", "정리해", "줘."],
+        en: ["Check", "if", "the", "Clara", "tests", "passed", "and", "summarize."]
+      },
+      speed: 1.9,
+      energy: 0.85,
+      mode: "listen",
+      duration: 3400
+    },
+    think: {
+      badge: { ko: "DISPATCHED · 전달 완료", en: "DISPATCHED · ACK" },
+      label: { ko: "POST /API/PROMPT · 240 ms", en: "POST /API/PROMPT · 240 ms" },
+      metric: { ko: "전달 확인", en: "Confirmed" },
+      audio: "A2DP · CAR",
+      vox: "— dB",
+      alert: false,
+      words: { ko: ["전달했습니다."], en: ["Sent."] },
+      speed: 3.1,
+      energy: 0.9,
+      mode: "think",
+      duration: 2600
+    },
+    speak: {
+      badge: { ko: "STREAMING · GEMINI TTS", en: "STREAMING · GEMINI TTS" },
+      label: { ko: "VERTEX AI · FLASH LITE · HUD DSP", en: "VERTEX AI · FLASH LITE · HUD DSP" },
+      metric: { ko: "첫 소리 980 ms", en: "TTFA 980 ms" },
+      audio: "A2DP · CAR",
+      vox: "-11 dB",
+      alert: false,
+      words: {
+        ko: ["빌드는", "끝났습니다,", "보스.", "테스트", "이백열두", "개가", "모두", "통과했습니다."],
+        en: ["The", "build", "is", "done,", "Boss.", "All", "212", "tests", "passed."]
+      },
+      speed: 2.2,
+      energy: 0.96,
+      mode: "speak",
+      duration: 4200
+    },
+    close: {
+      badge: { ko: "CLOSING · 이어 듣기 생략", en: "CLOSING · AUTO STOP" },
+      label: { ko: "CONTEXT CLOSING · FOLLOW-UP OFF", en: "CONTEXT CLOSING · FOLLOW-UP OFF" },
+      metric: { ko: "“응 알겠어” → 맺음말", en: "“Got it” → Closing" },
+      audio: "A2DP · CAR",
+      vox: "-24 dB",
+      alert: false,
+      words: { ko: ["네,", "보스."], en: ["Understood,", "Boss."] },
+      marker: "&lt;!-- end --&gt;",
+      speed: 0.9,
+      energy: 0.45,
+      mode: "speak",
+      duration: 2800
+    },
+    watch: {
+      badge: { ko: "WATCH · 보고 알림", en: "WATCH · SSE ALERT" },
+      label: { ko: "NOTICE QUEUE · /API/EVENTS", en: "NOTICE QUEUE · /API/EVENTS" },
+      metric: { ko: "보류 큐 즉시 재생", en: "Queue drained" },
+      audio: "A2DP · CAR",
+      vox: "-15 dB",
+      alert: true,
+      words: {
+        ko: ["api-server", "세션이", "작업을", "마쳤습니다."],
+        en: ["Session", "api-server", "has", "finished", "its", "task."]
+      },
+      speed: 2.0,
+      energy: 0.88,
+      mode: "watch",
+      duration: 3400
+    }
+  };
+
+  var frameEl = document.getElementById("hudFrame");
+  var stageEl = document.getElementById("hudStage");
+  var canvas = document.getElementById("hudCanvas");
+  var ctx = canvas.getContext("2d");
+  var badgeEl = document.getElementById("hudBadge");
+  var phaseLabelEl = document.getElementById("hudPhaseLabel");
+  var metricEl = document.getElementById("hudMetric");
+  var captionEl = document.getElementById("hudCaption");
+  var audioEl = document.getElementById("hudAudio");
+  var voxEl = document.getElementById("hudVox");
+  var autoBtn = document.getElementById("autoToggle");
+  var chips = Array.prototype.slice.call(document.querySelectorAll(".chip"));
+
+  var activePhase = "speak";
+  var autoPlay = true;
+  var phaseStart = performance.now();
+  var wordIdx = 0;
+  var lastWordAt = 0;
+
+  var spinTicks = 0, spinSeg = 0, spinDash = 0, spinHex = 0, comet = 0;
+  var smoothEnergy = 0.7, smoothTint = 0;
+  var ripples = [];
+
+  var lastNow = performance.now();
+  function spawnRipple() {
+    ripples.push({ born: lastNow });
+    if (ripples.length > 8) ripples.shift();
+  }
+
+  function setPhase(name, fromUser) {
+    if (!PHASE_DATA[name]) return;
+    activePhase = name;
+    phaseStart = lastNow;
+    wordIdx = 0;
+    lastWordAt = lastNow;
+    spawnRipple();
+    var p = PHASE_DATA[name];
+    frameEl.dataset.alert = p.alert ? "true" : "false";
+    audioEl.textContent = p.audio;
+    voxEl.textContent = p.vox;
+    chips.forEach(function (c) { c.setAttribute("aria-pressed", c.dataset.phase === name ? "true" : "false"); });
+    renderHudText();
+    if (fromUser) {
+      autoPlay = false;
+      autoBtn.textContent = "AUTO: OFF";
+    }
+  }
+
+  function renderHudText() {
+    var lang = currentLang();
+    var p = PHASE_DATA[activePhase];
+    badgeEl.textContent = p.badge[lang];
+    phaseLabelEl.textContent = p.label[lang];
+    metricEl.textContent = p.metric[lang];
+    var words = p.words[lang];
+    var html = words.map(function (w, i) {
+      var cls = i < wordIdx ? "past" : (i === wordIdx ? "now" : "rest");
+      return '<span class="' + cls + '">' + w + "</span>";
+    }).join(" ");
+    if (p.marker) html += '<span class="marker">' + p.marker + "</span>";
+    captionEl.innerHTML = html;
+  }
+
+  chips.forEach(function (c) {
+    c.addEventListener("click", function () { setPhase(c.dataset.phase, true); });
+  });
+  autoBtn.addEventListener("click", function () {
+    autoPlay = !autoPlay;
+    autoBtn.textContent = autoPlay ? "AUTO: ON" : "AUTO: OFF";
+    phaseStart = performance.now();
+  });
+  function stepNext() {
+    var idx = (PHASES.indexOf(activePhase) + 1) % PHASES.length;
+    setPhase(PHASES[idx], true);
+  }
+  stageEl.addEventListener("click", stepNext);
+  stageEl.addEventListener("keydown", function (e) {
+    if (e.key === "Enter" || e.key === " ") { e.preventDefault(); stepNext(); }
+  });
+
+  function mixColor(t) {
+    // CYAN (#5FE3FF) -> AMBER (#FFB347)
+    var r = Math.round(95 + (255 - 95) * t);
+    var g = Math.round(227 + (179 - 227) * t);
+    var b = Math.round(255 + (71 - 255) * t);
+    return r + "," + g + "," + b;
+  }
+
+  function resizeCanvas() {
+    var dpr = Math.min(window.devicePixelRatio || 1, 2);
+    var rect = stageEl.getBoundingClientRect();
+    var targetW = Math.max(1, Math.round(rect.width * dpr));
+    var targetH = Math.max(1, Math.round(rect.height * dpr));
+    if (canvas.width !== targetW || canvas.height !== targetH) {
+      canvas.width = targetW;
+      canvas.height = targetH;
+    }
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  }
+  resizeCanvas();
+  window.addEventListener("resize", resizeCanvas);
+  if ("ResizeObserver" in window) {
+    new ResizeObserver(resizeCanvas).observe(stageEl);
+  }
+
+  var lastTs = performance.now();
+  function drawHud(now) {
+    lastNow = now;
+    var dt = Math.min(0.05, Math.max(0.001, (now - lastTs) / 1000));
+    lastTs = now;
+
+    var p = PHASE_DATA[activePhase];
+    var lang = currentLang();
+    var words = p.words[lang];
+    var wordStepMs = Math.max(240, (p.duration - 700) / Math.max(1, words.length));
+    if (now - lastWordAt > wordStepMs && wordIdx < words.length - 1) {
+      wordIdx++;
+      lastWordAt = now;
+      if (p.mode === "speak" || p.mode === "watch") spawnRipple();
+      renderHudText();
+    }
+    if (autoPlay && now - phaseStart > p.duration) {
+      var nextIdx = (PHASES.indexOf(activePhase) + 1) % PHASES.length;
+      setPhase(PHASES[nextIdx], false);
+    }
+
+    smoothEnergy += (p.energy - smoothEnergy) * Math.min(1, dt * 5);
+    smoothTint += ((p.alert ? 1 : 0) - smoothTint) * Math.min(1, dt * 6);
+    var rgb = mixColor(smoothTint);
+
+    spinTicks += dt * 0.22 * p.speed;
+    spinSeg -= dt * 0.42 * p.speed;
+    spinDash += dt * 0.55 * p.speed;
+    spinHex -= dt * 0.65 * p.speed;
+    comet += dt * 3.1;
+
+    var w = stageEl.clientWidth;
+    var h = stageEl.clientHeight;
+    var cx = w / 2;
+    var cy = h / 2;
+    var R = Math.min(w, h) * 0.41;
+
+    ctx.clearRect(0, 0, w, h);
+
+    // 가운데 라디얼 빛 번짐
+    var glowR = R * (1.15 + Math.sin(now * 0.003) * 0.05 * smoothEnergy);
+    var g = ctx.createRadialGradient(cx, cy, R * 0.08, cx, cy, glowR);
+    g.addColorStop(0, "rgba(" + rgb + "," + (0.28 * smoothEnergy) + ")");
+    g.addColorStop(0.5, "rgba(" + rgb + "," + (0.09 * smoothEnergy) + ")");
+    g.addColorStop(1, "rgba(" + rgb + ",0)");
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.arc(cx, cy, glowR, 0, Math.PI * 2);
+    ctx.fill();
+
+    // 동심원 발화 파동 (ripples)
+    for (var ri = ripples.length - 1; ri >= 0; ri--) {
+      var age = Math.max(0, (now - ripples[ri].born) / 1000);
+      if (age > 1.15) { ripples.splice(ri, 1); continue; }
+      var k = age / 1.15;
+      var rad = Math.max(1, R * (0.42 + k * 0.72));
+      ctx.strokeStyle = "rgba(" + rgb + "," + ((1 - k) * 0.55) + ")";
+      ctx.lineWidth = 1.6 * (1 - k * 0.5);
+      ctx.beginPath();
+      ctx.arc(cx, cy, rad, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+
+    // 120개 미세 눈금 (외곽 링)
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.rotate(spinTicks);
+    for (var i = 0; i < 120; i++) {
+      var a = (i * 3 * Math.PI) / 180;
+      var major = i % 10 === 0;
+      var mid = i % 5 === 0;
+      var len = R * (major ? 0.075 : mid ? 0.045 : 0.022);
+      var outer = R * 0.96;
+      ctx.strokeStyle = "rgba(" + rgb + "," + (major ? 0.85 : mid ? 0.52 : 0.28) + ")";
+      ctx.lineWidth = major ? 1.5 : 0.9;
+      ctx.beginPath();
+      ctx.moveTo(Math.cos(a) * outer, Math.sin(a) * outer);
+      ctx.lineTo(Math.cos(a) * (outer - len), Math.sin(a) * (outer - len));
+      ctx.stroke();
+    }
+    ctx.restore();
+
+    // 4개 분절 아크 고리
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.rotate(spinSeg);
+    ctx.strokeStyle = "rgba(" + rgb + ",0.92)";
+    ctx.lineWidth = 3.2;
+    ctx.lineCap = "round";
+    for (var s = 0; s < 4; s++) {
+      var startA = s * (Math.PI / 2) + 0.16;
+      var endA = startA + Math.PI / 2 - 0.34;
+      ctx.beginPath();
+      ctx.arc(0, 0, R * 0.82, startA, endA);
+      ctx.stroke();
+    }
+    ctx.restore();
+
+    // 점선 궤도 링
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.rotate(spinDash);
+    ctx.setLineDash([2, 6]);
+    ctx.strokeStyle = "rgba(" + rgb + ",0.46)";
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.arc(0, 0, R * 0.67, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.restore();
+
+    // 생각하는 중 혜성 궤적
+    if (p.mode === "think") {
+      ctx.save();
+      ctx.translate(cx, cy);
+      ctx.strokeStyle = "rgba(216,250,255,0.95)";
+      ctx.lineWidth = 3;
+      ctx.lineCap = "round";
+      ctx.beginPath();
+      ctx.arc(0, 0, R * 0.67, comet, comet + 0.9);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // 듣는 중 / 말하는 중 동적 음성 파형 링
+    var waveAmp = p.mode === "listen" ? 0.11 : (p.mode === "speak" || p.mode === "watch" ? 0.065 : 0.015);
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.strokeStyle = "rgba(216,250,255," + (0.45 + 0.45 * smoothEnergy) + ")";
+    ctx.lineWidth = 2.2;
+    ctx.beginPath();
+    var pts = 96;
+    for (var j = 0; j <= pts; j++) {
+      var ang = (j / pts) * Math.PI * 2;
+      var mod =
+        Math.sin(ang * 6 + now * 0.008) * 0.55 +
+        Math.cos(ang * 11 - now * 0.011) * 0.45;
+      var rad = R * (0.49 + mod * waveAmp * smoothEnergy);
+      var x = Math.cos(ang) * rad;
+      var y = Math.sin(ang) * rad;
+      if (j === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+    }
+    ctx.closePath();
+    ctx.stroke();
+    ctx.restore();
+
+    // 안쪽 밝은 고리 + 회전 육각형 + 중심 코어
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.strokeStyle = "rgba(216,250,255,0.92)";
+    ctx.lineWidth = 2.4;
+    ctx.beginPath();
+    ctx.arc(0, 0, R * 0.36, 0, Math.PI * 2);
+    ctx.stroke();
+
+    ctx.rotate(spinHex);
+    ctx.strokeStyle = "rgba(" + rgb + ",0.9)";
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    for (var hx = 0; hx < 6; hx++) {
+      var ha = (hx * Math.PI) / 3;
+      var hr = R * 0.22;
+      if (hx === 0) ctx.moveTo(Math.cos(ha) * hr, Math.sin(ha) * hr);
+      else ctx.lineTo(Math.cos(ha) * hr, Math.sin(ha) * hr);
+    }
+    ctx.closePath();
+    ctx.stroke();
+
+    ctx.fillStyle = "#FFFFFF";
+    ctx.beginPath();
+    ctx.arc(0, 0, R * (0.065 + Math.sin(now * 0.006) * 0.012 * smoothEnergy), 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+
+    requestAnimationFrame(drawHud);
+  }
+  setPhase("speak", false);
+  requestAnimationFrame(drawHud);
+
+  // --- 스트리밍 레이스 애니메이션 ---
+  var slowWait = document.getElementById("slowWait");
+  var slowPlay = document.getElementById("slowPlay");
+  var fastPre = document.getElementById("fastPre");
+  var fastPlay = document.getElementById("fastPlay");
+  var slowTime = document.getElementById("slowTime");
+  var fastTime = document.getElementById("fastTime");
+  var raceRaf = 0;
+
+  function runRace() {
+    cancelAnimationFrame(raceRaf);
+    var start = performance.now();
+    var totalMs = 3600;
+    slowTime.classList.remove("done");
+    fastTime.classList.remove("done");
+
+    function step(now) {
+      var p = Math.min(1, (now - start) / totalMs);
+      // Fast lane: 0..0.09 prebuffer (1.0s), 0.09..1.0 streaming
+      var fPre = Math.min(1, p / 0.09);
+      var fPlay = p > 0.09 ? Math.min(1, (p - 0.09) / 0.91) : 0;
+      fastPre.style.transform = "scaleX(" + fPre + ")";
+      fastPlay.style.transform = "scaleX(" + fPlay + ")";
+      if (p < 0.09) {
+        fastTime.textContent = (fPre * 1.0).toFixed(1) + "s";
+      } else {
+        fastTime.textContent = "1.0s";
+        fastTime.classList.add("done");
+      }
+
+      // Slow lane: 0..0.74 waiting (11.8s), 0.74..1.0 playback
+      var sWait = Math.min(1, p / 0.74);
+      var sPlay = p > 0.74 ? Math.min(1, (p - 0.74) / 0.26) : 0;
+      slowWait.style.transform = "scaleX(" + sWait + ")";
+      slowPlay.style.transform = "scaleX(" + sPlay + ")";
+      if (p < 0.74) {
+        slowTime.textContent = (sWait * 11.8).toFixed(1) + "s";
+      } else {
+        slowTime.textContent = "11.8s";
+        slowTime.classList.add("done");
+      }
+
+      if (p < 1) raceRaf = requestAnimationFrame(step);
+    }
+    raceRaf = requestAnimationFrame(step);
+  }
+  document.getElementById("replayRace").addEventListener("click", runRace);
+  // 초기에도 바가 채워진 상태를 보여 주고, 스크롤 진입 시 다시 재생
+  slowWait.style.transform = "scaleX(1)";
+  slowPlay.style.transform = "scaleX(1)";
+  fastPre.style.transform = "scaleX(1)";
+  fastPlay.style.transform = "scaleX(1)";
+  slowTime.textContent = "11.8s";
+  slowTime.classList.add("done");
+  fastTime.textContent = "1.0s";
+  fastTime.classList.add("done");
+  if ("IntersectionObserver" in window) {
+    var raceObs = new IntersectionObserver(function (entries) {
+      if (entries[0] && entries[0].isIntersecting) { runRace(); raceObs.disconnect(); }
+    }, { threshold: 0.35 });
+    raceObs.observe(document.getElementById("streaming"));
+  }
+
+  // --- DSP 모드 스펙트럼 프리뷰 ---
+  var DSP_PROFILES = {
+    raw: {
+      bars: [42, 64, 78, 86, 82, 74, 68, 72, 65, 58, 52, 48, 44, 40, 35, 30, 26, 22],
+      ko: "원음 (Raw) — Gemini TTS 출력을 가공 없이 그대로 재생합니다. 자연스러운 목소리 톤을 선호할 때 적합합니다.",
+      en: "Raw — Passes Gemini TTS PCM straight through untouched for the cleanest natural vocal timbre.",
+      pills: ["24 kHz 16-bit PCM", "Bypass", "Zero extra latency"]
+    },
+    light: {
+      bars: [22, 40, 62, 78, 88, 92, 85, 76, 70, 64, 58, 50, 42, 34, 28, 22, 16, 12],
+      ko: "HUD Light — 저역 웅웅거림을 정리하고 중·고역 명료도를 살짝 올려 차량 주행 소음 속에서도 또렷하게 들립니다.",
+      en: "HUD Light — Gently trims low-end rumble and lifts vocal presence for effortless clarity over road noise.",
+      pills: ["High-pass 140 Hz", "Presence +3 dB", "Soft Limiter"]
+    },
+    full: {
+      bars: [14, 28, 52, 76, 94, 98, 92, 86, 82, 78, 72, 64, 54, 44, 34, 24, 15, 10],
+      ko: "HUD Full — 300Hz~3.8kHz 대역 정형, 동적 컴프레서, 미세 플랜저·숏 에코를 실시간 스트림에 연속 적용해 선명한 HUD 집사 음색을 만듭니다.",
+      en: "HUD Full — Stateful bandpass (300 Hz–3.8 kHz), dynamic compressor, subtle flanger, and micro-echo for a crisp signature HUD voice.",
+      pills: ["Bandpass 300–3.8k", "Compressor", "Subtle Flanger", "Micro-Echo"]
+    }
+  };
+  var dspViz = document.getElementById("dspViz");
+  var dspDesc = document.getElementById("dspDesc");
+  var dspPills = document.getElementById("dspPills");
+  var dspTabs = Array.prototype.slice.call(document.querySelectorAll(".dsp-tab"));
+  var activeDsp = "full";
+
+  for (var b = 0; b < 18; b++) {
+    var bar = document.createElement("i");
+    bar.style.setProperty("--h", "30");
+    dspViz.appendChild(bar);
+  }
+  var dspBars = Array.prototype.slice.call(dspViz.children);
+
+  function renderDsp(mode) {
+    activeDsp = mode;
+    var prof = DSP_PROFILES[mode];
+    dspTabs.forEach(function (t) { t.setAttribute("aria-pressed", t.dataset.dsp === mode ? "true" : "false"); });
+    dspBars.forEach(function (el, idx) { el.style.setProperty("--h", String(prof.bars[idx] || 20)); });
+    dspDesc.textContent = prof[currentLang()];
+    dspPills.innerHTML = prof.pills.map(function (x) { return "<span>" + x + "</span>"; }).join("");
+  }
+  dspTabs.forEach(function (t) {
+    t.addEventListener("click", function () { renderDsp(t.dataset.dsp); });
+  });
+
+  // 외부 스크립트(데모 캡처)용 훅
+  window.jarvisDemo = {
+    setPhase: function (name) { setPhase(name, true); },
+    setLang: function (l) { doc.dataset.lang = l; doc.lang = l; updateLangUI(); },
+    runRace: runRace,
+    setDsp: renderDsp
+  };
+
+  updateLangUI();
+})();
+</script>
+</body>
+</html>

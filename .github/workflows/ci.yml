@@ -3,9 +3,10 @@ name: CI
 on:
   push:
     branches: [main]
-    # 문서·세션 프롬프트만 바뀐 커밋은 새 APK 릴리스를 만들지 않는다.
+    # 문서·홈페이지·세션 프롬프트만 바뀐 커밋은 새 APK 릴리스를 만들지 않는다.
     paths-ignore:
       - "**.md"
+      - "docs/**"
       - "resident/**"
   pull_request:
   workflow_dispatch:

@@ -1,95 +1,134 @@
-# Jarvis — Android 핸즈프리 음성 AI 에이전트 클라이언트
+<div align="center">
 
-운전 중이나 이동 중처럼 화면을 보기 어려운 환경에서, PC의 AI 에이전트 세션을 **음성만으로 호출하고 지시하며 완료 보고를 듣는** Android(12+) 음성 클라이언트입니다.
+<img src="docs/assets/icon.svg" width="68" height="68" alt="Jarvis icon" />
 
-> **면책 안내**: 이 프로젝트는 개인 개발 워크플로를 위해 만든 비공식 오픈소스 앱이며, 특정 영화·미디어 작품이나 상표권자와 무관합니다.
+# Jarvis
 
-## 다운로드
+**Hands-free Android voice client for your PC coding agents — on-device wake word, real-time streaming Gemini TTS with HUD DSP, car A2DP routing, and live background briefings.**
 
-`main` 브랜치에 코드가 반영될 때마다 GitHub Actions가 서명된 `arm64-v8a` Release APK를 자동 빌드해 게시합니다(최근 5개 빌드 유지).
+**English** · [한국어](README.ko.md) · [Homepage](https://jarvis.ksyoon.com/)
 
-- **최신 APK 다운로드**: [GitHub Releases (Latest)](https://github.com/KyongSik-Yoon/jarvis/releases/latest)
-- **자동 업데이트**: [Obtainium](https://github.com/ImranR98/Obtainium)에 이 저장소 주소(`https://github.com/KyongSik-Yoon/jarvis`)를 등록하면 새 빌드마다 바로 업데이트할 수 있습니다.
-- **모델 라이선스 안내**: Release APK에 포함된 호출어 모델(`hey_jarvis_v0.1.onnx`)은 `openWakeWord` 공식 모델로 **CC BY-NC-SA 4.0(비상업적 용도)** 라이선스가 적용됩니다.
+[![Latest APK](https://img.shields.io/github/v/release/KyongSik-Yoon/jarvis?label=Download%20APK&color=1B8CA8&style=flat-square)](https://github.com/KyongSik-Yoon/jarvis/releases/latest)
+[![Android](https://img.shields.io/badge/Android-12%2B%20(arm64)-0C2C3A?style=flat-square)](https://github.com/KyongSik-Yoon/jarvis/releases/latest)
+[![Wake Word](https://img.shields.io/badge/Wake%20Word-openWakeWord-0E5E75?style=flat-square)](#features)
+[![TTS](https://img.shields.io/badge/TTS-Gemini%20Streaming-25A894?style=flat-square)](#real-time-streaming-tts--dsp)
+[![Homepage](https://img.shields.io/badge/Homepage-jarvis.ksyoon.com-0A495C?style=flat-square)](https://jarvis.ksyoon.com/)
+[![License: MIT](https://img.shields.io/github/license/KyongSik-Yoon/jarvis?color=25A894&style=flat-square)](LICENSE)
 
-## 주요 기능
+<br />
 
-- **핸즈프리 호출 & 어시스트 오버레이**:
-  - 온디바이스 `openWakeWord` 호출어 감지(`헤이 자비스`) — 화면·충전·항상 절전 모드와 블루투스 이어폰 마이크 대기 지원
-  - Android 디지털 어시스턴트(`VoiceInteractionService`) 및 블루투스 이어폰 버튼(`ACTION_VOICE_COMMAND` / `ACTION_VOICE_SEARCH_HANDS_FREE`) 호출 지원
-  - 직접 호출 시 음성 응답(`"네, 보스."`), 2초 전송 취소 유예, 말로 `"취소"` / `"멈춰"` 제어, 무발화 자동 타임아웃
-- **실시간 음성 합성 (Gemini TTS + 온디바이스 폴백)**:
-  - `gemini-3.8-flash-tts` 스트리밍 합성, 문장 병렬 생성 및 짧은 고정 문구 로컬 PCM 캐시
-  - 다중 Gemini API 키 풀(Android Keystore AES-GCM 암호화 저장) 및 429/키 오류 시 자동 스위칭
-  - 공개 프리빌트 보이스 10종 + **사용자 커스텀 보이스 ID(`voice_...`) 직접 등록** 지원
-  - 16비트 모노 PCM 실시간 경량 DSP(`원음` / `HUD Light` / `HUD Full`) — 캐시된 원음에 즉시 적용
-  - 네트워크 오류 또는 모든 키 소진 시 기기 내장 한국어 TTS로 자동 폴백
-- **보고 모드 (Watcher)**:
-  - 백그라운드 SSE 스트림(`/api/events`)을 구독해 PC의 다른 작업 세션이 완료되거나 사용자 확인을 기다릴 때 먼저 음성으로 보고
+<a href="https://jarvis.ksyoon.com/">
+  <img src="docs/assets/demo.gif" alt="Jarvis interactive HUD showcase: Hey Jarvis wake word, Soksak dictation, Agent World dispatch, real-time streaming Gemini TTS, context-aware closing, and SSE watch alerts" width="880" />
+</a>
 
-## 아키텍처 및 필수 선행 구성
+<sub>Interactive HUD showcase at <a href="https://jarvis.ksyoon.com/">jarvis.ksyoon.com</a> · Pairs with <a href="https://soksak.ksyoon.com/">Soksak</a> (on-device STT) and <a href="https://agent-world.ksyoon.com/">Agent World</a> (PC agent hub) over Tailscale.</sub>
 
-이 앱은 단독 챗봇이 아니라 **PC의 상주 에이전트 서버(Agent World 호환 API)**와 **음성 인식(STT) 서비스**에 연결해 동작하는 클라이언트입니다.
+</div>
 
-1. **Android 12 이상 (API 31+)**
-   - `AttributionSource` 기반 마이크 권한 귀속을 사용하므로 `minSdk = 31`, `compileSdk / targetSdk = 36`입니다.
-2. **음성 인식 서비스 (Soksak / 속삭)**
-   - 현재 코드([`Soksak.kt`](android/app/src/main/java/com/ksyoon/jarvis/Soksak.kt))는 별도 한국어 음성 인식 앱의 `RecognitionService`(`com.voicerewriter.SoksakRecognitionService`)를 바인딩합니다.
-   - 다른 STT 엔진을 쓰려면 `Soksak.kt`와 `Listener.kt`의 `RecognitionService` 바인딩을 원하는 서비스로 교체해야 합니다.
-3. **PC 측 에이전트 서버 (Agent World 호환 HTTP/SSE API)**
-   - 앱은 HTTPS(예: `tailscale serve`)와 `x-agent-world-key` 헤더를 통해 다음 엔드포인트와 통신합니다([`AgentWorld.kt`](android/app/src/main/java/com/ksyoon/jarvis/AgentWorld.kt)):
-     - `GET /api/snapshot` — 실행 중인 세션 목록 및 상태 스냅샷
-     - `POST /api/prompt` — `jarvis` 세션([`Turn.kt`](android/app/src/main/java/com/ksyoon/jarvis/Turn.kt))으로 음성 프롬프트 전달
-     - `POST /api/stop` — 현재 작업 중단
-     - `GET /api/events` — 실시간 상태 변경 SSE 스트림 (보고 모드)
-   - PC 측 상주 `jarvis` 세션의 응답 말투·규칙 템플릿은 [`resident/CLAUDE.md`](resident/CLAUDE.md)에 있습니다.
-   - QR 페어링 도우미 [`scripts/pair-qr.sh`](scripts/pair-qr.sh)는 `tailscale serve`와 `qrencode`가 설치된 PC에서 연결 주소 QR을 출력합니다.
-4. **Gemini API 키 (선택)**
-   - 앱의 **설정 → 목소리와 신호음**에서 AI Studio API 키를 1개 이상 넣으면 Gemini 목소리로 말합니다(미설정 시 기기 TTS 사용).
-   - Google AI Studio의 Voice Design API(`POST /v1beta/voices`)로 본인 프로젝트에 만든 커스텀 보이스가 있다면, **커스텀 보이스 추가** 버튼으로 `voice_...` ID와 기본 DSP를 직접 등록해 사용할 수 있습니다.
+---
 
-## 빌드 및 테스트
+Say **"Hey Jarvis"** while driving, walking, or away from your desk — without looking at a screen. **Jarvis** listens on-device, transcribes privately via [Soksak](https://soksak.ksyoon.com/), dispatches to your resident PC agent in [Agent World](https://agent-world.ksyoon.com/), and speaks back in ~1 second through a real-time streaming Gemini TTS pipeline with a custom HUD voice core.
 
-### 요구사항
-- JDK 17+
-- Android SDK Platform 36 (`android/local.properties`에 `sdk.dir=...` 설정)
-- Gradle 9.9.0 / AGP 9.5.1 (Gradle Wrapper 포함)
+```text
+You    : "Hey Jarvis."
+Jarvis : "Yes, Boss."
+You    : "Check whether the Clara build passed and tell me what's left."
+Jarvis : "Sent."  ···  (streams in ~1s)  "The build finished, Boss. All 212 tests passed."
+You    : "Got it, thanks."
+Jarvis : "Yes, Boss."  ← context-aware closing ends follow-up cleanly (no awkward mic loop)
+         (later, via SSE) "Session api-server has finished its task."
+```
 
-### 1. 호출어 ONNX 모델 내려받기 (최초 1회)
+> **Disclaimer:** This is an unofficial open-source project built for personal developer workflows and is not affiliated with any film, media franchise, or trademark holder.
 
-`openWakeWord` 모델은 라이선스 분리(`hey_jarvis_v0.1.onnx`는 CC BY-NC-SA 4.0)를 위해 저장소에 포함하지 않았습니다. 빌드 전에 아래 스크립트로 공식 릴리스에서 내려받고 체크섬을 검증하세요.
+## Features
+
+### Hands-Free Invocation & HUD Core
+- **On-device wake word (`openWakeWord`)** — Listens locally for *"Hey Jarvis"* with configurable power modes (screen-on, charging, always-on), Bluetooth earbud mic support, and a per-device **Bluetooth exclusion list** so car head units don't get forced into call mode.
+- **Multiple entry points** — Android Digital Assistant (`VoiceInteractionService`), Bluetooth earbud voice button (`ACTION_VOICE_COMMAND` / `ACTION_VOICE_SEARCH_HANDS_FREE`), and launcher **App Shortcuts** (long-press the app icon to toggle **Watch** and **Wake** on/off with live state in the label).
+- **Safe cancel & delivery confirmation** — Speaks *"Yes, Boss."* on wake, gives a 2-second grace window before sending (tap the HUD core again or say *"cancel"* / *"stop"* to abort), confirms when Agent World receives your prompt, and announces delays or network failures verbally.
+
+### Real-Time Streaming TTS & DSP
+- **~1 s Time-to-First-Audio** — Streams `gemini-3.8-flash-tts` and `gemini-3.8-flash-lite-tts` over SSE directly through a thread-safe `PcmStreamBuffer` into `AudioTrack`, cutting first-sound latency on long briefings from ~10–13 s down to ~1 s, plus instant local PCM caching for short recurring phrases.
+- **Stateful 16-bit PCM DSP** — Switch between **Raw**, **HUD Light**, and **HUD Full** (bandpass, dynamic compressor, subtle flanger, micro-echo) with bit-exact continuity across streaming chunks.
+- **Vertex AI + AI Studio multi-key pool** — Mix Vertex AI and AI Studio keys in one pool encrypted with Android Keystore (AES-GCM), pin your primary key, automatically fail over on `429`/quota errors, pick from 10 presets or register your own **Voice Design custom voice IDs (`voice_...`)**, and fall back gracefully to Android on-device TTS if all keys are exhausted or offline.
+
+### Field-Tested Car & Daily Audio
+- **Car A2DP / HFP protection** — Unifies all playback and `AudioFocus` (`AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK`) on `USAGE_MEDIA + CONTENT_TYPE_SPEECH` so car head units stay in clean media audio instead of dropping into HFP phone-call mode.
+- **Real A2DP route settle & pre-warm** — After SCO/mic release, polls actual A2DP route recovery (`getAudioDevicesForAttributes`) with separate **Car** and **Headset** settle profiles plus pre-warming during HTTP wait so the first syllable is never clipped.
+- **Context-aware closing (`<!-- end -->`)** — Instead of a brittle keyword list, your resident PC session judges conversational context: *"okay"* after a question confirms, while *"got it"* after a briefing appends a silent closing marker (`<!-- end -->`) that Jarvis strips from speech/UI and uses to skip follow-up listening.
+- **Non-interrupting Watch Mode (SSE)** — Subscribes to `/api/events` and announces when other PC coding sessions finish or need input. If you are mid-turn or in follow-up listening, notices queue safely in `NoticeQueue` (coalescing repeated updates per session) and drain right after your turn ends.
+
+## How It Fits Together
+
+Jarvis is the voice front-end of a three-part local agent stack:
+
+| Component | Role | Link |
+| --- | --- | --- |
+| **Jarvis** (this repo) | Hands-free Android HUD client, wake word, streaming TTS & SSE watcher | [jarvis.ksyoon.com](https://jarvis.ksyoon.com/) |
+| **Soksak (속삭)** | 100% on-device Whisper & Cohere 2 `RecognitionService` (CPU & Qualcomm NPU) | [soksak.ksyoon.com](https://soksak.ksyoon.com/) |
+| **Agent World** | Local PC server & 3D village hub for Claude Code, Codex & Antigravity sessions | [agent-world.ksyoon.com](https://agent-world.ksyoon.com/) |
+
+<details>
+<summary><strong>Compatible Server API &amp; STT Binding Details</strong></summary>
+
+- **STT (`RecognitionService`)**: [`Soksak.kt`](android/app/src/main/java/com/ksyoon/jarvis/Soksak.kt) binds to `com.voicerewriter.SoksakRecognitionService`. To use another Android `RecognitionService`, swap the binding in `Soksak.kt` and `Listener.kt`.
+- **PC Agent Server (HTTPS over Tailscale + `x-agent-world-key`)**: [`AgentWorld.kt`](android/app/src/main/java/com/ksyoon/jarvis/AgentWorld.kt) communicates with:
+  - `GET /api/snapshot` — Active sessions and statuses
+  - `POST /api/prompt` — Sends voice prompt to the resident `jarvis` session ([`Turn.kt`](android/app/src/main/java/com/ksyoon/jarvis/Turn.kt))
+  - `POST /api/stop` — Stops the active turn
+  - `GET /api/events` — Real-time SSE stream for Watch Mode
+- **Resident control-tower persona**: [`resident/CLAUDE.md`](resident/CLAUDE.md) instructs the resident PC session to never edit code directly (delegating to worker sessions instead), respond in 2–3 markdown-free spoken sentences, and emit `<!-- end -->` on natural conversation closings.
+
+</details>
+
+## Download & Quick Start
+
+Every push to `main` builds a signed `arm64-v8a` Release APK via GitHub Actions (keeping the latest 5 builds).
+
+1. **Install Jarvis** — Download the latest APK from [**GitHub Releases**](https://github.com/KyongSik-Yoon/jarvis/releases/latest) (Android 12 / API 31+), or add `https://github.com/KyongSik-Yoon/jarvis` to [**Obtainium**](https://github.com/ImranR98/Obtainium) for automatic updates.
+2. **Install Soksak & grant permissions** — Install [Soksak](https://github.com/KyongSik-Yoon/soksak/releases/latest) and download an on-device speech model, then follow the readiness cards in Jarvis **Setup** to grant Microphone and Digital Assistant permissions.
+3. **Pair your PC (Agent World)** — Expose [Agent World](https://github.com/KyongSik-Yoon/agent-world) on your private Tailscale network (`tailscale serve`), run `./scripts/pair-qr.sh` to scan the keyed URL, and place [`resident/CLAUDE.md`](resident/CLAUDE.md) in your resident `jarvis` session directory.
+4. **Add Gemini TTS keys (optional)** — In **Settings → Voice & Earcons**, add one or more Vertex AI or AI Studio keys (and optional custom voice IDs). Without a key, Jarvis speaks using Android's built-in Korean TTS.
+
+## Build & Test
+
+### Requirements
+- JDK 25 (or JDK 17+ compatible with Gradle 9.9.0 / AGP 9.5.1)
+- Android SDK Platform 36 (`sdk.dir=...` in `android/local.properties`)
+
+### 1. Download openWakeWord ONNX Models (one-time)
+
+Wake-word ONNX binaries are excluded from Git for clean license separation (`hey_jarvis_v0.1.onnx` is CC BY-NC-SA 4.0). Fetch and SHA-256 verify them before building:
 
 ```bash
 ./scripts/download-wakeword-models.sh
 ```
 
-### 2. Debug APK 빌드 및 단위 테스트
+### 2. Build Release APK (`arm64-v8a`) & Run Unit Tests
 
 ```bash
-./android/gradlew -p android :app:assembleDebug :app:testDebugUnitTest
+env -C android ./gradlew :app:assembleRelease :app:testReleaseUnitTest -Pabi=arm64 --no-daemon
 ```
 
-- 휴대폰(`arm64-v8a`) 전용 슬림 빌드:
-  ```bash
-  ./android/gradlew -p android :app:assembleDebug -Pabi=arm64
-  ```
-- 참고: ONNX 모델 3종을 내려받지 않은 상태에서는 `WakeWordTest`의 실제 ONNX 추론 테스트만 자동으로 건너뜁니다.
+> If the 3 ONNX models are not downloaded locally, `WakeWordTest` automatically skips only the live ONNX inference test while running the rest of the unit test suite.
 
-## 프로젝트 구조
+## Project Structure
 
 ```text
 .
-├── android/                     # Android 앱 소스 (Kotlin, minSdk 31 / targetSdk 36)
+├── android/                           # Android app source (Kotlin, minSdk 31 / targetSdk 36)
 │   └── app/src/main/java/com/ksyoon/jarvis/
-├── resident/CLAUDE.md           # PC 상주 음성 관제 세션(jarvis)용 시스템 프롬프트 템플릿
+├── docs/                              # GitHub Pages interactive HUD showcase (jarvis.ksyoon.com)
+├── resident/CLAUDE.md                 # System prompt template for the PC resident jarvis session
 ├── scripts/
-│   ├── download-wakeword-models.sh  # openWakeWord ONNX 모델 다운로드 및 SHA-256 검증
-│   └── pair-qr.sh                   # Tailscale 연결 QR 생성 스크립트
-├── LICENSE                      # MIT License (소스 코드)
-└── THIRD_PARTY_NOTICES.md       # 외부 라이브러리 및 openWakeWord 모델 라이선스 고지
+│   ├── download-wakeword-models.sh    # Downloads & SHA-256 verifies openWakeWord ONNX models
+│   └── pair-qr.sh                     # Prints Tailscale pairing QR code for quick phone setup
+├── LICENSE                            # MIT License (source code)
+└── THIRD_PARTY_NOTICES.md             # Third-party libraries & openWakeWord model licenses
 ```
 
-## 라이선스
+## License
 
-- 본 저장소의 소스 코드는 [MIT License](LICENSE)를 따릅니다.
-- 외부 라이브러리 및 별도 다운로드하는 `openWakeWord` 모델(`hey_jarvis_v0.1.onnx` 포함)의 라이선스는 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)를 확인하세요.
+- Source code in this repository is licensed under the [MIT License](LICENSE).
+- Third-party libraries and the separately downloaded `openWakeWord` models (including `hey_jarvis_v0.1.onnx`, licensed under **CC BY-NC-SA 4.0 — non-commercial**) are documented in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
