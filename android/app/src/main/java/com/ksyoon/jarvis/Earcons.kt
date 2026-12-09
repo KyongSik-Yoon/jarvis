@@ -15,7 +15,7 @@ import kotlin.math.sin
  *
  * - [LISTEN] 듣기 시작(마이크가 열렸다). 짧게 오르는 소리 — 그 뒤에 말하면 된다. 녹음 첫머리에 들어가므로 짧게 둔다.
  * - [HEARD] 말이 끝났다(알아들었다). 짧게 내려앉는 소리.
- * - [SENT] PC 의 자비스 세션에 보냈다. 세 음이 차례로 오른다.
+ * - [SENT] PC 의 자비스 세션에 보냈다. 따뜻한 두 음이 부드럽게 오른다.
  * - [ERROR] 문제가 생겼다. 낮게 두 번 내려간다. 그 뒤에 무엇이 안 됐는지 말한다.
  * - [THINKING] 답을 기다리는 중이다(보낸 뒤 몇 초가 지나도 답이 없을 때 한 번). 아주 작고 낮게 부풀었다 사라진다.
  */
@@ -48,6 +48,9 @@ object Earcons {
     /** 따뜻한 소리: 옥타브 아래를 받쳐 준다. */
     private val WARM = listOf(1.0 to 1.0, 0.5 to 0.35, 2.0 to 0.06)
 
+    /** 부드러운 목관·마림바 질감: 고배음을 줄이고 옥타브 아래를 살짝 받친다. */
+    private val SOFT_WOOD = listOf(1.0 to 1.0, 0.5 to 0.22, 2.0 to 0.04)
+
     /** 속이 빈 소리: 홀수 배음. 경고에 쓴다. */
     private val HOLLOW = listOf(1.0 to 1.0, 3.0 to 0.12, 5.0 to 0.04)
 
@@ -63,11 +66,9 @@ object Earcons {
             Note(0.0, 0.085, 1321.5, 1049.0, gain = 0.3, attack = 0.004, release = 0.05, decay = 10.0),
         ) to 0.30
         Earcon.SENT -> listOf(
-            Note(0.00, 0.06, 784.0, release = 0.03),
-            Note(0.05, 0.06, 1174.7, release = 0.03),
-            Note(0.10, 0.16, 1568.0, release = 0.12, decay = 9.0),
-            Note(0.10, 0.16, 1571.5, gain = 0.3, release = 0.12, decay = 9.0),
-        ) to 0.38
+            Note(0.00, 0.10, 523.25, gain = 0.85, attack = 0.012, release = 0.06, decay = 10.0, partials = SOFT_WOOD),
+            Note(0.085, 0.18, 783.99, gain = 1.0, attack = 0.014, release = 0.12, decay = 8.5, partials = SOFT_WOOD),
+        ) to 0.29
         Earcon.ERROR -> listOf(
             Note(0.00, 0.14, 587.3, 554.4, release = 0.05, partials = HOLLOW),
             Note(0.15, 0.22, 440.0, 415.3, release = 0.14, decay = 4.0, partials = HOLLOW),
