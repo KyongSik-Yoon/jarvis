@@ -46,6 +46,12 @@ object SpeakerAudio {
         AudioDeviceInfo.TYPE_USB_DEVICE -> "USB_DEVICE"
         else -> "TYPE($type)"
     }
+
+    /**
+     * 기기 TextToSpeech 엔진이 장시간 유휴로 바인딩이 끊겨 재생 시작 전 오류가 났을 때
+     * 엔진을 재초기화해 1회 재시도해야 하는지 판단한다.
+     */
+    fun shouldRetryTts(started: Boolean, retried: Boolean): Boolean = !started && !retried
 }
 
 /** 폰이 내는 소리: 말(Gemini 목소리 또는 기기의 TTS 엔진)과 신호음([Earcons]). 모두 메인 스레드에서 부른다. */
@@ -54,16 +60,20 @@ object Speaker {
     private var tts: TextToSpeech? = null
     private var ready = false
 
-    /** 엔진이 뜨기 전에 들어온 말. */
-    private class Pending(val text: String, val lead: Earcon?, val onDone: ((Boolean) -> Unit)?)
+    /** 엔진이 뜨기 전에 들어온 말(또는 바인딩 끊김으로 1회 재연결 대기 중인 말). */
+    private data class Pending(val text: String, val lead: Earcon?, val onDone: ((Boolean) -> Unit)?, val retried: Boolean = false)
     private val waiting = ArrayDeque<Pending>()
+
+    /** 현재 엔진에 넘겨 진행 중인 발화 정보(재생 시작 전 바인더 단절 시 1회 재연결 재시도에 쓴다). */
+    private data class Attempt(val pending: Pending, @Volatile var started: Boolean = false)
 
     /** 엔진이 뜨면 할 일(목소리 목록 읽기 같은 것). 엔진이 끝내 안 뜨면 null 로 부른다. */
     private val onReady = ArrayList<(TextToSpeech?) -> Unit>()
-    private val callbacks = HashMap<String, (Boolean) -> Unit>()
+    private val attempts = ConcurrentHashMap<String, Attempt>()
 
     /** 엔진에 넘긴 글(아직 다 읽지 않은 것). 엔진의 스레드에서도 읽으므로 동시 접근에 안전한 것을 쓴다. */
     private val texts = ConcurrentHashMap<String, String>()
+    private var appContext: Context? = null
 
     /** 엔진에 오류 신호음을 붙여 뒀는지. 붙여 두면 오류 설명 바로 앞에 같은 줄에서 울린다(겹치지 않게). */
     private var errorLead = false
@@ -112,18 +122,21 @@ object Speaker {
 
     /** 기기의 TTS 엔진으로 말한다. */
     internal fun sayOnDevice(ctx: Context, text: String, lead: Earcon? = null, onDone: ((Boolean) -> Unit)? = null) {
+        val app = ctx.applicationContext
+        appContext = app
         if (Diagnostics.quiet || text.isBlank()) {
             if (text.isNotBlank()) Hud.said(text)
             onDone?.let { main.post { it(false) } }
             return
         }
+        val p = Pending(text, lead, onDone)
         val engine = tts
         if (engine != null && ready) {
-            Diagnostics.log(ctx.applicationContext, "· TTS 재생: ${describeAudioRoute(ctx)}")
-            return speak(engine, text, lead, onDone)
+            Diagnostics.log(app, "· TTS 재생: ${describeAudioRoute(app)}")
+            return speak(app, engine, p)
         }
-        waiting += Pending(text, lead, onDone)
-        start(ctx)
+        waiting += p
+        start(app)
     }
 
     /** 하던 말과 밀린 말을 끊는다. 끊긴 말의 onDone 도 불린다(completed=false). */
@@ -131,7 +144,10 @@ object Speaker {
         val pending = waiting.toList()
         waiting.clear()
         pending.forEach { p -> p.onDone?.let { main.post { it(false) } } }
+        val active = attempts.values.toList()
+        attempts.clear()
         texts.clear()
+        active.forEach { a -> a.pending.onDone?.let { main.post { it(false) } } }
         GeminiVoice.stop()
         Hud.silent()
         if (ready) tts?.stop()
@@ -180,9 +196,17 @@ object Speaker {
         start(ctx)
     }
 
+    private fun resetEngine() {
+        ready = false
+        val old = tts
+        tts = null
+        runCatching { old?.shutdown() }
+    }
+
     private fun start(ctx: Context) {
-        if (tts != null) return
         val app = ctx.applicationContext
+        appContext = app
+        if (tts != null) return
         tts = TextToSpeech(app) { status ->
             val t = tts
             if (status != TextToSpeech.SUCCESS || t == null) {
@@ -197,6 +221,7 @@ object Speaker {
             t.setAudioAttributes(attributes)
             t.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                 override fun onStart(utteranceId: String) {
+                    attempts[utteranceId]?.started = true
                     texts[utteranceId]?.let(Hud::speaking)
                 }
                 // 낱말을 읽기 시작할 때마다 온다(엔진에 따라 안 올 수도 있다 — 그때 HUD 는 시간으로 어림한다).
@@ -206,8 +231,8 @@ object Speaker {
                 override fun onDone(utteranceId: String) = finished(utteranceId, true)
                 override fun onStop(utteranceId: String, interrupted: Boolean) = finished(utteranceId, !interrupted)
                 @Deprecated("Deprecated in Java")
-                override fun onError(utteranceId: String) = finished(utteranceId, false)
-                override fun onError(utteranceId: String, errorCode: Int) = finished(utteranceId, false)
+                override fun onError(utteranceId: String) = failed(utteranceId, TextToSpeech.ERROR)
+                override fun onError(utteranceId: String, errorCode: Int) = failed(utteranceId, errorCode)
             })
             val korean = configure(t, VoicePrefs.load(app))
             errorLead = runCatching {
@@ -220,7 +245,14 @@ object Speaker {
                 "korean voices ${korean(t).joinToString(" ") { it.name }}")
             ready = true
             onReady.toList().also { onReady.clear() }.forEach { it(t) }
-            while (waiting.isNotEmpty()) waiting.removeFirst().let { speak(t, it.text, it.lead, it.onDone) }
+            while (waiting.isNotEmpty()) {
+                val next = waiting.removeFirst()
+                if (tts == null || !ready) {
+                    waiting.addFirst(next)
+                    break
+                }
+                speak(app, t, next)
+            }
         }
     }
 
@@ -239,18 +271,50 @@ object Speaker {
             .sortedWith(compareBy<Voice> { it.isNetworkConnectionRequired }.thenBy { it.name })
     }.getOrDefault(emptyList())
 
-    private fun speak(t: TextToSpeech, text: String, lead: Earcon?, onDone: ((Boolean) -> Unit)?) {
+    private fun speak(app: Context, t: TextToSpeech, pending: Pending) {
         val id = "jarvis-${System.nanoTime()}"
-        if (lead == Earcon.ERROR && errorLead) t.playEarcon(ERROR_LEAD, TextToSpeech.QUEUE_ADD, null, "$id-lead")
-        texts[id] = text
-        if (onDone != null) callbacks[id] = onDone
-        if (t.speak(text, TextToSpeech.QUEUE_ADD, null, id) != TextToSpeech.SUCCESS) finished(id, false)
+        if (pending.lead == Earcon.ERROR && errorLead) t.playEarcon(ERROR_LEAD, TextToSpeech.QUEUE_ADD, null, "$id-lead")
+        texts[id] = pending.text
+        attempts[id] = Attempt(pending)
+        val ret = runCatching { t.speak(pending.text, TextToSpeech.QUEUE_ADD, null, id) }.getOrDefault(TextToSpeech.ERROR)
+        if (ret != TextToSpeech.SUCCESS) {
+            texts.remove(id)
+            val attempt = attempts.remove(id)
+            if (attempt != null && SpeakerAudio.shouldRetryTts(attempt.started, attempt.pending.retried)) {
+                Diagnostics.log(app, "· TTS speak 실패(ret=$ret) — 바인딩 끊김으로 보고 엔진 재연결 재시도")
+                resetEngine()
+                waiting += attempt.pending.copy(retried = true)
+                start(app)
+            } else {
+                Diagnostics.log(app, "· TTS speak 실패(ret=$ret)")
+                if (texts.isEmpty()) Hud.silent()
+                attempt?.pending?.onDone?.let { main.post { it(false) } }
+            }
+        }
     }
 
     // 엔진은 자기 스레드에서 알린다.
+    private fun failed(id: String, errorCode: Int) {
+        if (texts.remove(id) != null && texts.isEmpty()) Hud.silent()
+        val attempt = attempts.remove(id) ?: return
+        val app = appContext
+        if (app != null && SpeakerAudio.shouldRetryTts(attempt.started, attempt.pending.retried)) {
+            main.post {
+                Diagnostics.log(app, "· TTS 오류(code=$errorCode) — 재생 전 실패라 엔진 재연결 재시도")
+                resetEngine()
+                waiting += attempt.pending.copy(retried = true)
+                start(app)
+            }
+            return
+        }
+        app?.let { Diagnostics.log(it, "· TTS 오류(code=$errorCode, started=${attempt.started})") }
+        attempt.pending.onDone?.let { main.post { it(false) } }
+    }
+
     private fun finished(id: String, completed: Boolean) {
         if (texts.remove(id) != null && texts.isEmpty()) Hud.silent()
-        main.post { callbacks.remove(id)?.invoke(completed) }
+        val attempt = attempts.remove(id) ?: return
+        attempt.pending.onDone?.let { main.post { it(completed) } }
     }
 
     private const val ERROR_LEAD = "[jarvis-error]"

@@ -26,4 +26,12 @@ class SpeakerAudioTest {
         assertEquals("BLUETOOTH_SCO", SpeakerAudio.deviceTypeName(AudioDeviceInfo.TYPE_BLUETOOTH_SCO))
         assertEquals("BUILTIN_SPEAKER", SpeakerAudio.deviceTypeName(AudioDeviceInfo.TYPE_BUILTIN_SPEAKER))
     }
+
+    @Test
+    fun 기기_TTS_재연결_재시도는_재생_시작_전_첫_실패에서만_1회_허용한다() {
+        assertEquals(true, SpeakerAudio.shouldRetryTts(started = false, retried = false))
+        assertEquals(false, SpeakerAudio.shouldRetryTts(started = true, retried = false))
+        assertEquals(false, SpeakerAudio.shouldRetryTts(started = false, retried = true))
+        assertEquals(false, SpeakerAudio.shouldRetryTts(started = true, retried = true))
+    }
 }

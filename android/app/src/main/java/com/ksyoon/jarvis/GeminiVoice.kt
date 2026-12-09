@@ -612,11 +612,18 @@ object GeminiVoice {
         Diagnostics.log(app, "· Gemini: $why — 기기 목소리로")
         if (job.cancelled || text.isBlank()) return false
         val done = CountDownLatch(1)
-        var completed = false
-        main.post { Speaker.sayOnDevice(app, text, lead) { ok -> completed = ok; done.countDown() } }
+        val completed = java.util.concurrent.atomic.AtomicBoolean(false)
+        main.post {
+            Speaker.sayOnDevice(app, text, lead) { ok ->
+                completed.set(ok)
+                done.countDown()
+            }
+        }
         val until = SystemClock.elapsedRealtime() + text.length * 400L + 20_000
         while (!job.cancelled && SystemClock.elapsedRealtime() < until && !done.await(200, TimeUnit.MILLISECONDS)) Unit
-        return completed && !job.cancelled
+        val ok = completed.get() && !job.cancelled
+        Diagnostics.log(app, "· Gemini: 기기 목소리 폴백 종료 (completed=$ok, cancelled=${job.cancelled})")
+        return ok
     }
 
     /**
