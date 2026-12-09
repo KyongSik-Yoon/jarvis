@@ -114,9 +114,10 @@ object GeminiVoice {
                         val id = obj.optString("id")
                         val tail = obj.optString("tail")
                         val sealed = obj.optString("sealed")
+                        val endpoint = GeminiEndpoint.of(obj.optString("endpoint").ifEmpty { null })
                         if (id.isNotEmpty() && sealed.isNotEmpty()) {
                             sealedKeys[id] = sealed
-                            metas += GeminiKeyMeta(id, tail.ifEmpty { "????" })
+                            metas += GeminiKeyMeta(id, tail.ifEmpty { "????" }, endpoint)
                         }
                     }
                 }
@@ -141,7 +142,13 @@ object GeminiVoice {
         val arr = JSONArray()
         for (m in metas) {
             val sealed = sealedKeys[m.id] ?: continue
-            arr.put(JSONObject().put("id", m.id).put("tail", m.tail).put("sealed", sealed))
+            arr.put(
+                JSONObject()
+                    .put("id", m.id)
+                    .put("tail", m.tail)
+                    .put("endpoint", m.endpoint.id)
+                    .put("sealed", sealed),
+            )
         }
         prefs(ctx).edit().putString(PREF_KEYS, arr.toString()).apply()
     }
@@ -167,13 +174,18 @@ object GeminiVoice {
         return keyPool.activeMeta()?.tail
     }
 
+    fun activeKeyEndpoint(ctx: Context): GeminiEndpoint? {
+        ensureLoaded(ctx)
+        return keyPool.activeMeta()?.endpoint
+    }
+
     fun keyStates(ctx: Context): List<GeminiKeyState> {
         ensureLoaded(ctx)
         return keyPool.states(SystemClock.elapsedRealtime())
     }
 
     /** 하나 이상의 키를 추가한다(줄바꿈·쉼표 구분 지원). 중복 키는 건너뛰고 새 키가 들어가면 Gemini 를 켠다. */
-    fun addKeys(ctx: Context, raw: String): AddKeysResult {
+    fun addKeys(ctx: Context, raw: String, endpoint: GeminiEndpoint = GeminiEndpoint.AI_STUDIO): AddKeysResult {
         ensureLoaded(ctx)
         val parsed = GeminiKeyPool.parseInput(raw)
         if (parsed.valid.isEmpty()) return AddKeysResult(emptyList(), 0, parsed.invalid)
@@ -184,7 +196,7 @@ object GeminiVoice {
             for (sealed in sealedKeys.values) {
                 runCatching { Vault.unseal(KEY_ALIAS, sealed) }.getOrNull()?.let { existingPlain += it }
             }
-            val metas = keyPool.states(SystemClock.elapsedRealtime()).map { GeminiKeyMeta(it.id, it.tail) }.toMutableList()
+            val metas = keyPool.states(SystemClock.elapsedRealtime()).map { GeminiKeyMeta(it.id, it.tail, it.endpoint) }.toMutableList()
             for (plain in parsed.valid) {
                 if (plain in existingPlain) {
                     duplicated++
@@ -193,7 +205,7 @@ object GeminiVoice {
                 val id = "k-${System.currentTimeMillis()}-${keySeq.incrementAndGet()}"
                 val tail = GeminiKeyPool.tailOf(plain)
                 sealedKeys[id] = Vault.seal(KEY_ALIAS, plain)
-                metas += GeminiKeyMeta(id, tail)
+                metas += GeminiKeyMeta(id, tail, endpoint)
                 existingPlain += plain
                 addedTails += tail
             }
@@ -213,8 +225,36 @@ object GeminiVoice {
     }
 
     /** 키 하나를 추가한다(기존 호출 호환). 키 원문은 로그에 남기지 않는다. */
-    fun saveKey(ctx: Context, key: String) {
-        addKeys(ctx, key)
+    fun saveKey(ctx: Context, key: String, endpoint: GeminiEndpoint = GeminiEndpoint.AI_STUDIO) {
+        addKeys(ctx, key, endpoint)
+    }
+
+    /** 등록된 키 하나의 API 경로(AI Studio ↔ Vertex AI)를 바꾸고 쿨다운을 푼다. */
+    fun setKeyEndpoint(ctx: Context, id: String, endpoint: GeminiEndpoint): Boolean {
+        ensureLoaded(ctx)
+        var changed = false
+        synchronized(keyLock) {
+            val metas = keyPool.states(SystemClock.elapsedRealtime()).map {
+                if (it.id == id) {
+                    changed = it.endpoint != endpoint
+                    GeminiKeyMeta(it.id, it.tail, endpoint)
+                } else {
+                    GeminiKeyMeta(it.id, it.tail, it.endpoint)
+                }
+            }
+            if (changed) {
+                persistLocked(ctx, metas)
+                keyPool.replaceAll(metas)
+                keyPool.prioritize(id)
+                networkCoolUntil = 0L
+                lastFallback = null
+            }
+        }
+        if (changed) {
+            clearCache(ctx)
+            notifyStatus()
+        }
+        return changed
     }
 
     /** 특정 키 하나만 지운다. 남은 키가 없으면 Gemini 도 끈다. */
@@ -222,7 +262,7 @@ object GeminiVoice {
         ensureLoaded(ctx)
         var removedTail: String? = null
         synchronized(keyLock) {
-            val metas = keyPool.states(SystemClock.elapsedRealtime()).map { GeminiKeyMeta(it.id, it.tail) }.toMutableList()
+            val metas = keyPool.states(SystemClock.elapsedRealtime()).map { GeminiKeyMeta(it.id, it.tail, it.endpoint) }.toMutableList()
             val idx = metas.indexOfFirst { it.id == id }
             if (idx >= 0) {
                 removedTail = metas.removeAt(idx).tail
@@ -336,6 +376,14 @@ object GeminiVoice {
         notifyStatus()
     }
 
+    fun model(ctx: Context): GeminiModel = GeminiModel.of(prefs(ctx).getString("model", null))
+
+    fun setModel(ctx: Context, model: GeminiModel) {
+        prefs(ctx).edit().putString("model", model.id).apply()
+        networkCoolUntil = 0L
+        notifyStatus()
+    }
+
     /** 지금 Gemini 로 말할지: 켜져 있고, 네트워크 쿨다운이 아니며, 쓸 수 있는 키가 하나 이상 남아 있다. */
     fun ready(ctx: Context): Boolean {
         ensureLoaded(ctx)
@@ -437,6 +485,7 @@ object GeminiVoice {
         val totalMs: Long,
         val saved: Boolean = false,
         val fallback: Boolean = false,
+        val endpoint: GeminiEndpoint? = null,
     )
 
     private fun speak(app: Context, item: Item, job: Job): Boolean {
@@ -444,13 +493,14 @@ object GeminiVoice {
         ensureLoaded(app)
         if (keyPool.isEmpty()) return onDevice(app, item.text, item.lead, job, "키가 없음")
         val preset = preset(app)
+        val model = model(app)
         val dsp = dspMode(app)
         val parts = GeminiTts.pieces(item.text)
         if (parts.isEmpty()) return false
         var track: AudioTrack? = null
         val clips: List<Future<Clip>> = parts.map { p ->
             synthPool.submit(Callable {
-                cached(app, p, preset) ?: synthWithFailover(app, p, preset, job).also { remember(app, p, preset, it) }
+                cached(app, p, preset, model) ?: synthWithFailover(app, p, preset, model, job).also { remember(app, p, preset, model, it) }
             })
         }
         try {
@@ -524,7 +574,11 @@ object GeminiVoice {
                         setFallback(null)
                     }
                     Hud.speaking(item.text)
-                    Diagnostics.log(app, "· Gemini: 첫 소리 ${firstSound - startedAt} ms (첫 문장 ${parts[0].length}자, " +
+                    val backendTag = buildString {
+                        clip.endpoint?.let { append("${it.label}, ") }
+                        if (model != GeminiModel.FLASH) append("${model.label}, ")
+                    }
+                    Diagnostics.log(app, "· Gemini: 첫 소리 ${firstSound - startedAt} ms (${backendTag}첫 문장 ${parts[0].length}자, " +
                         (if (clip.saved) "저장해 둔 소리" else "첫 조각 ${clip.firstMs} ms, 다 받음 ${clip.totalMs} ms") +
                         ", 대기 ${startedAt - item.queuedAt} ms, ${Speaker.describeAudioRoute(app, t)})")
                 }
@@ -633,7 +687,7 @@ object GeminiVoice {
      *   차례로 시도하고, 모든 가용 키에서 미지원일 때만 대체 프리빌트 보이스([GeminiPreset.fallbackVoice])로 합성한다.
      * - 대체 보이스로 합성된 클립은 `fallback=true` 로 표시해 커스텀 보이스 캐시에 오염 저장되지 않게 한다.
      */
-    private fun synthWithFailover(app: Context, text: String, preset: GeminiPreset, job: Job): Clip {
+    private fun synthWithFailover(app: Context, text: String, preset: GeminiPreset, model: GeminiModel, job: Job): Clip {
         val tried = HashSet<String>()
         val fallbackCandidates = ArrayList<Pair<GeminiKeyMeta, String>>()
         var lastError: Exception? = null
@@ -649,8 +703,18 @@ object GeminiVoice {
                 lastError = GeminiError(401, "키 복호화 실패")
                 continue
             }
+            // Vertex AI 는 AI Studio 커스텀 보이스 ID(voice_...)를 공유하지 않으므로 404 왕복 없이 다른 키를 먼저 확인한다.
+            if (preset.isCustomVoice && preset.fallbackVoice != null && meta.endpoint == GeminiEndpoint.VERTEX_AI) {
+                fallbackCandidates += meta to plain
+                val other = keyPool.selectAvailable(SystemClock.elapsedRealtime(), exclude = tried)
+                if (other != null) {
+                    Diagnostics.log(app, "· Gemini: Vertex AI 키 …${meta.tail} 커스텀 보이스(${preset.voice}) 미지원 → 다른 키 …${other.tail} 확인")
+                    continue
+                }
+                break
+            }
             try {
-                val clip = synth(plain, text, preset, job)
+                val clip = synth(plain, meta.endpoint, model, text, preset, job)
                 if (preset.isCustomVoice && fallbackCandidates.isNotEmpty()) {
                     // 다른 키를 거쳐 커스텀 보이스를 지원하는 키를 찾았으면 다음 발화부터 바로 이 키를 먼저 쓴다.
                     keyPool.prioritize(meta.id)
@@ -664,7 +728,7 @@ object GeminiVoice {
                     fallbackCandidates += meta to plain
                     val other = keyPool.selectAvailable(SystemClock.elapsedRealtime(), exclude = tried)
                     if (other != null) {
-                        Diagnostics.log(app, "· Gemini: 키 …${meta.tail} 에서 커스텀 보이스(${preset.voice}) 미지원(${e.status}) → 다른 키 …${other.tail} 확인")
+                        Diagnostics.log(app, "· Gemini: 키 …${meta.tail} [${meta.endpoint.label}] 커스텀 보이스(${preset.voice}) 미지원(${e.status}) → 다른 키 …${other.tail} 확인")
                         continue
                     }
                     break
@@ -674,10 +738,10 @@ object GeminiVoice {
                     val next = keyPool.markFailed(meta.id, coolMs, label, SystemClock.elapsedRealtime())
                     notifyStatus()
                     if (next != null) {
-                        Diagnostics.log(app, "· Gemini: 키 …${meta.tail} $label → 다음 키 …${next.tail} 로 자동 전환")
+                        Diagnostics.log(app, "· Gemini: 키 …${meta.tail} [${meta.endpoint.label}] $label → 다음 키 …${next.tail} [${next.endpoint.label}] 로 자동 전환")
                         continue
                     }
-                    Diagnostics.log(app, "· Gemini: 키 …${meta.tail} $label (남은 가용 키 없음)")
+                    Diagnostics.log(app, "· Gemini: 키 …${meta.tail} [${meta.endpoint.label}] $label (남은 가용 키 없음)")
                     throw e
                 }
                 throw e
@@ -689,17 +753,17 @@ object GeminiVoice {
             val fallbackPreset = preset.copy(voice = fallback, fallbackVoice = null)
             for ((meta, plain) in fallbackCandidates) {
                 if (job.cancelled) throw InterruptedException()
-                Diagnostics.log(app, "· Gemini: 키 …${meta.tail} 커스텀 보이스(${preset.voice}) 미지원 → 대체 보이스($fallback)로 재생 (캐시 미저장)")
+                Diagnostics.log(app, "· Gemini: 키 …${meta.tail} [${meta.endpoint.label}] 커스텀 보이스(${preset.voice}) 미지원 → 대체 보이스($fallback)로 재생 (캐시 미저장)")
                 try {
-                    val raw = synth(plain, text, fallbackPreset, job)
-                    return Clip(raw.pcm, raw.rate, raw.firstMs, raw.totalMs, saved = false, fallback = true)
+                    val raw = synth(plain, meta.endpoint, model, text, fallbackPreset, job)
+                    return Clip(raw.pcm, raw.rate, raw.firstMs, raw.totalMs, saved = false, fallback = true, endpoint = meta.endpoint)
                 } catch (fe: GeminiError) {
                     lastError = fe
                     if (fe.isKeyFailure) {
                         val (coolMs, label) = GeminiKeyPool.cooldownFor(fe)
                         keyPool.markFailed(meta.id, coolMs, label, SystemClock.elapsedRealtime())
                         notifyStatus()
-                        Diagnostics.log(app, "· Gemini: 키 …${meta.tail} 대체 보이스 실패 ($label)")
+                        Diagnostics.log(app, "· Gemini: 키 …${meta.tail} [${meta.endpoint.label}] 대체 보이스 실패 ($label)")
                         continue
                     }
                     throw fe
@@ -711,10 +775,17 @@ object GeminiVoice {
     }
 
     /** 한 조각을 만들어 받는다. 실패는 [GeminiError] 나 입출력 오류. */
-    private fun synth(key: String, text: String, preset: GeminiPreset, job: Job): Clip {
+    private fun synth(
+        key: String,
+        endpoint: GeminiEndpoint,
+        model: GeminiModel,
+        text: String,
+        preset: GeminiPreset,
+        job: Job,
+    ): Clip {
         if (job.cancelled) throw InterruptedException()
         val started = SystemClock.elapsedRealtime()
-        val conn = URL(GeminiTts.ENDPOINT).openConnection() as HttpURLConnection
+        val conn = URL(GeminiTts.endpoint(endpoint, model)).openConnection() as HttpURLConnection
         job.connections += conn
         try {
             conn.connectTimeout = CONNECT_MS
@@ -739,32 +810,32 @@ object GeminiVoice {
                 }
             }
             if (out.size() == 0) throw GeminiError(status, "소리가 오지 않음")
-            return Clip(out.toByteArray(), rate, first, SystemClock.elapsedRealtime() - started)
+            return Clip(out.toByteArray(), rate, first, SystemClock.elapsedRealtime() - started, endpoint = endpoint)
         } finally {
             job.connections -= conn
             conn.disconnect()
         }
     }
 
-    private fun cacheFile(app: Context, text: String, preset: GeminiPreset): File {
+    private fun cacheFile(app: Context, text: String, preset: GeminiPreset, model: GeminiModel): File {
         val digest = MessageDigest.getInstance("SHA-256")
-            .digest(GeminiTts.cacheKeySeed(text, preset).toByteArray())
+            .digest(GeminiTts.cacheKeySeed(text, preset, model).toByteArray())
             .joinToString("") { "%02x".format(it) }.take(40)
         return File(File(app.cacheDir, "gemini-voice"), "$digest.pcm")
     }
 
-    private fun cached(app: Context, text: String, preset: GeminiPreset): Clip? {
+    private fun cached(app: Context, text: String, preset: GeminiPreset, model: GeminiModel): Clip? {
         if (text.length > CACHE_CHARS) return null
-        val bytes = runCatching { cacheFile(app, text, preset).takeIf { it.isFile }?.readBytes() }.getOrNull() ?: return null
+        val bytes = runCatching { cacheFile(app, text, preset, model).takeIf { it.isFile }?.readBytes() }.getOrNull() ?: return null
         if (bytes.size <= 4) return null
         return Clip(bytes.copyOfRange(4, bytes.size), ByteBuffer.wrap(bytes, 0, 4).int, 0, 0, saved = true)
     }
 
-    private fun remember(app: Context, text: String, preset: GeminiPreset, clip: Clip) {
+    private fun remember(app: Context, text: String, preset: GeminiPreset, model: GeminiModel, clip: Clip) {
         // 대체 보이스로 폴백된 소리는 원래 커스텀 보이스 캐시에 절대 저장하지 않는다.
         if (clip.fallback || text.length > CACHE_CHARS) return
         runCatching {
-            val file = cacheFile(app, text, preset)
+            val file = cacheFile(app, text, preset, model)
             val dir = file.parentFile!!.apply { mkdirs() }
             file.writeBytes(ByteBuffer.allocate(4).putInt(clip.rate).array() + clip.pcm)
             // 매 문장마다 디렉터리 전체 stat 을 돌지 않고 16번에 한 번씩 정리한다.
@@ -787,9 +858,10 @@ object GeminiVoice {
         thread(name = "gemini-measure", isDaemon = true) {
             val parts = GeminiTts.pieces(text)
             val preset = preset(app)
+            val model = model(app)
             val job = Job()
             val started = SystemClock.elapsedRealtime()
-            val clips = parts.map { p -> synthPool.submit(Callable { synthWithFailover(app, p, preset, job) }) }
+            val clips = parts.map { p -> synthPool.submit(Callable { synthWithFailover(app, p, preset, model, job) }) }
             try {
                 val got = clips.mapIndexed { i, f ->
                     runCatching { f.get(PIECE_LIMIT_MS, TimeUnit.MILLISECONDS) }.getOrElse { e ->

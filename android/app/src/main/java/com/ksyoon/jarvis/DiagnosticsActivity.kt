@@ -146,7 +146,10 @@ class DiagnosticsActivity : Activity() {
                 GeminiVoice.isOn(this@DiagnosticsActivity) -> {
                     val count = GeminiVoice.keyCount(this@DiagnosticsActivity)
                     val tail = GeminiVoice.activeKeyTail(this@DiagnosticsActivity)
-                    "Gemini (${GeminiVoice.preset(this@DiagnosticsActivity).voice}, 키 ${count}개${tail?.let { ", …$it" }.orEmpty()})"
+                    val endpoint = GeminiVoice.activeKeyEndpoint(this@DiagnosticsActivity)?.label?.let { ", $it" }.orEmpty()
+                    val model = GeminiVoice.model(this@DiagnosticsActivity)
+                    val modelTag = if (model == GeminiModel.FLASH) "" else ", ${model.label}"
+                    "Gemini (${GeminiVoice.preset(this@DiagnosticsActivity).voice}$modelTag$endpoint, 키 ${count}개${tail?.let { ", …$it" }.orEmpty()})"
                 }
                 GeminiVoice.hasKey(this@DiagnosticsActivity) -> "기기 (Gemini 꺼짐 · 키 ${GeminiVoice.keyCount(this@DiagnosticsActivity)}개)"
                 else -> "기기 (Gemini 키 없음)"

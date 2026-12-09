@@ -15,6 +15,28 @@ class GeminiError(val status: Int, val brief: String) : IOException("$status $br
     val isKeyFailure: Boolean get() = status == 429 || status == 400 || status == 401 || status == 403
 }
 
+/** Gemini TTS 요청을 보낼 API 경로. 키마다 소속 경로를 함께 보관해 AI Studio 와 Vertex AI 키를 한 풀에서 섞어 쓸 수 있다. */
+enum class GeminiEndpoint(val id: String, val label: String) {
+    AI_STUDIO("ai_studio", "AI Studio"),
+    VERTEX_AI("vertex", "Vertex AI"),
+    ;
+
+    companion object {
+        fun of(id: String?): GeminiEndpoint = entries.firstOrNull { it.id == id } ?: AI_STUDIO
+    }
+}
+
+/** Gemini 음성 합성 모델 선택. */
+enum class GeminiModel(val id: String, val label: String, val summary: String) {
+    FLASH("gemini-3.8-flash-tts", "Flash", "표준 품질"),
+    FLASH_LITE("gemini-3.8-flash-lite-tts", "Flash Lite", "빠름 · 저비용"),
+    ;
+
+    companion object {
+        fun of(id: String?): GeminiModel = entries.firstOrNull { it.id == id } ?: FLASH
+    }
+}
+
 /**
  * Gemini 목소리 프리셋 하나: API voiceName 또는 커스텀 보이스 ID(`voice_...`), 말투 지시([style]),
  * 필요 시 언어 코드([languageCode]), 다른 프로젝트 키에서 커스텀 ID 를 못 쓸 때 쓸 대체 보이스([fallbackVoice]).
@@ -196,12 +218,19 @@ object GeminiTts {
         return arr.toString()
     }
 
-    /** 캐시 파일명용 안정 키 문자열(v2: 폴백 오저장 방지 이후 구 캐시 무효화). */
-    fun cacheKeySeed(text: String, preset: GeminiPreset): String =
-        "v2|$MODEL|${preset.languageCode.orEmpty()}|${preset.voice}|${preset.style}|$text"
+    /** 캐시 파일명용 안정 키 문자열(v2: 폴백 오저장 방지 이후 구 캐시 무효화, 모델별 분리). */
+    fun cacheKeySeed(text: String, preset: GeminiPreset, model: GeminiModel = GeminiModel.FLASH): String =
+        "v2|${model.id}|${preset.languageCode.orEmpty()}|${preset.voice}|${preset.style}|$text"
 
     /** 키는 주소가 아니라 머리글(`x-goog-api-key`)로 보낸다: 주소는 로그나 오류에 찍히기 쉽다. */
     const val ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/models/$MODEL:streamGenerateContent?alt=sse"
+
+    /** 선택한 백엔드([endpoint])와 모델([model])에 맞는 스트리밍 합성 주소를 돌려준다. */
+    fun endpoint(endpoint: GeminiEndpoint = GeminiEndpoint.AI_STUDIO, model: GeminiModel = GeminiModel.FLASH): String =
+        when (endpoint) {
+            GeminiEndpoint.AI_STUDIO -> "https://generativelanguage.googleapis.com/v1beta/models/${model.id}:streamGenerateContent?alt=sse"
+            GeminiEndpoint.VERTEX_AI -> "https://aiplatform.googleapis.com/v1/publishers/google/models/${model.id}:streamGenerateContent?alt=sse"
+        }
 
     /** 엔진이 소리의 높이를 알려 주지 않으면 이것(문서의 기본값). */
     const val DEFAULT_RATE = 24_000

@@ -109,6 +109,39 @@ class GeminiTtsTest {
     }
 
     @Test
+    fun 백엔드와_모델_조합별_엔드포인트와_캐시_키를_정확히_생성한다() {
+        val aiStudioFlash = GeminiTts.endpoint(GeminiEndpoint.AI_STUDIO, GeminiModel.FLASH)
+        assertEquals(GeminiTts.ENDPOINT, aiStudioFlash)
+
+        val vertexFlash = GeminiTts.endpoint(GeminiEndpoint.VERTEX_AI, GeminiModel.FLASH)
+        assertEquals(
+            "https://aiplatform.googleapis.com/v1/publishers/google/models/gemini-3.8-flash-tts:streamGenerateContent?alt=sse",
+            vertexFlash,
+        )
+        assertFalse(vertexFlash.contains("key="))
+
+        val vertexLite = GeminiTts.endpoint(GeminiEndpoint.VERTEX_AI, GeminiModel.FLASH_LITE)
+        assertEquals(
+            "https://aiplatform.googleapis.com/v1/publishers/google/models/gemini-3.8-flash-lite-tts:streamGenerateContent?alt=sse",
+            vertexLite,
+        )
+
+        assertEquals(GeminiEndpoint.AI_STUDIO, GeminiEndpoint.of(null))
+        assertEquals(GeminiEndpoint.AI_STUDIO, GeminiEndpoint.of("unknown"))
+        assertEquals(GeminiEndpoint.VERTEX_AI, GeminiEndpoint.of("vertex"))
+
+        assertEquals(GeminiModel.FLASH, GeminiModel.of(null))
+        assertEquals(GeminiModel.FLASH, GeminiModel.of("unknown"))
+        assertEquals(GeminiModel.FLASH_LITE, GeminiModel.of("gemini-3.8-flash-lite-tts"))
+
+        val flashSeed = GeminiTts.cacheKeySeed("네, 보스.", GeminiTts.DEFAULT_PRESET, GeminiModel.FLASH)
+        val liteSeed = GeminiTts.cacheKeySeed("네, 보스.", GeminiTts.DEFAULT_PRESET, GeminiModel.FLASH_LITE)
+        assertTrue(flashSeed.startsWith("v2|gemini-3.8-flash-tts|"))
+        assertTrue(liteSeed.startsWith("v2|gemini-3.8-flash-lite-tts|"))
+        assertFalse(flashSeed == liteSeed)
+    }
+
+    @Test
     fun 이백육십자_이하_일반_답변은_한_조각으로_묶어_할당량을_아낀다() {
         assertEquals(
             listOf("빌드는 끝났습니다, 보스. 테스트 이백열두 개가 모두 통과했습니다."),

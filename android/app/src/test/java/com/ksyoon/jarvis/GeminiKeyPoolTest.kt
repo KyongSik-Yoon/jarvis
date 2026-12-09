@@ -85,4 +85,22 @@ class GeminiKeyPoolTest {
         pool.clearCooldowns()
         assertTrue(pool.hasAvailable(t0 + 3_000L))
     }
+
+    @Test
+    fun Vertex와_AI_Studio_키가_섞여도_각_키의_엔드포인트가_보존되고_전환된다() {
+        val vertex = GeminiKeyMeta("kv", "V9X1", GeminiEndpoint.VERTEX_AI)
+        val studio = GeminiKeyMeta("ks", "A3K2", GeminiEndpoint.AI_STUDIO)
+        val pool = GeminiKeyPool().apply { replaceAll(listOf(vertex, studio)) }
+        val t0 = 20_000L
+
+        assertEquals(GeminiEndpoint.VERTEX_AI, pool.selectAvailable(t0)?.endpoint)
+        val states = pool.states(t0)
+        assertEquals(GeminiEndpoint.VERTEX_AI, states[0].endpoint)
+        assertEquals(GeminiEndpoint.AI_STUDIO, states[1].endpoint)
+
+        // Vertex 키가 일시 한도(RPM)에 걸리면 AI Studio 키로 자동 전환된다.
+        val next = pool.markFailed("kv", GeminiKeyPool.RPM_QUOTA_COOL_MS, "분당 한도(429)", t0)
+        assertEquals(studio, next)
+        assertEquals(GeminiEndpoint.AI_STUDIO, pool.activeMeta()?.endpoint)
+    }
 }

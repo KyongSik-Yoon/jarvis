@@ -1,7 +1,11 @@
 package com.ksyoon.jarvis
 
 /** 저장된 Gemini API 키 하나의 공개 메타데이터(평문 키는 절대 담지 않는다). */
-data class GeminiKeyMeta(val id: String, val tail: String)
+data class GeminiKeyMeta(
+    val id: String,
+    val tail: String,
+    val endpoint: GeminiEndpoint = GeminiEndpoint.AI_STUDIO,
+)
 
 /** UI·진단 표시용 키 상태 스냅샷. */
 data class GeminiKeyState(
@@ -10,6 +14,7 @@ data class GeminiKeyState(
     val active: Boolean,
     val coolingMs: Long,
     val reason: String?,
+    val endpoint: GeminiEndpoint = GeminiEndpoint.AI_STUDIO,
 )
 
 /**
@@ -126,6 +131,7 @@ class GeminiKeyPool {
             active = idx == activeIndex,
             coolingMs = remain,
             reason = if (remain > 0L) slot.reason else null,
+            endpoint = slot.meta.endpoint,
         )
     }
 

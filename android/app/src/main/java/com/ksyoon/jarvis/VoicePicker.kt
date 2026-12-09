@@ -185,7 +185,7 @@ class VoicePicker(private val activity: Activity, private val closed: () -> Unit
                     setOnClickListener { manageKey(ks, idx + 1, reopen) }
                 }
                 row.addView(TextView(activity).apply {
-                    text = "$dot  키 #${idx + 1}  …${ks.tail}"
+                    text = "$dot  키 #${idx + 1}  …${ks.tail}  ·  ${ks.endpoint.label}"
                     textSize = 12.5f
                     typeface = Typeface.MONOSPACE
                     setTextColor(color)
@@ -198,6 +198,20 @@ class VoicePicker(private val activity: Activity, private val closed: () -> Unit
                 keyListBox.addView(row, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply {
                     if (idx > 0) topMargin = px(5)
                 })
+            }
+        }
+        val modelButtons = LinkedHashMap<GeminiModel, TextView>()
+        fun renderModelTabs() {
+            val cur = GeminiVoice.model(activity)
+            modelButtons.forEach { (m, tab) ->
+                val selected = m == cur
+                tab.setTextColor(if (selected) HudColors.ICE else HudColors.DIM)
+                tab.background = HudTheme.rippleRounded(
+                    dp,
+                    fill = if (selected) HudColors.alpha(HudColors.CYAN, 0.18f) else HudTheme.TERMINAL_BG,
+                    stroke = if (selected) HudColors.alpha(HudColors.CYAN, 0.7f) else HudColors.alpha(HudColors.CYAN, 0.2f),
+                    radiusDp = 8f,
+                )
             }
         }
         val dspButtons = LinkedHashMap<VoiceDspMode, TextView>()
@@ -219,16 +233,21 @@ class VoicePicker(private val activity: Activity, private val closed: () -> Unit
             val fallback = GeminiVoice.lastFallback
             val count = GeminiVoice.keyCount(activity)
             val tail = GeminiVoice.activeKeyTail(activity)
+            val endpoint = GeminiVoice.activeKeyEndpoint(activity)
+            val model = GeminiVoice.model(activity)
             val dsp = GeminiVoice.dspMode(activity)
+            val modelTag = if (model == GeminiModel.FLASH) "" else " · ${model.label}"
+            val endpointTag = endpoint?.let { " · ${it.label}" }.orEmpty()
             val dspTag = if (dsp == VoiceDspMode.RAW) "" else " · ${dsp.label}"
             status.setTextColor(if (fallback != null && GeminiVoice.isOn(activity)) HudColors.AMBER else HudColors.DIM)
             status.text = when {
                 !hasKey -> "API 키가 없습니다. 키를 1개 이상 넣으면 고른 Gemini 목소리로 말합니다."
                 GeminiVoice.isOn(activity) && fallback != null -> "▲ $fallback (${p.label})"
-                GeminiVoice.isOn(activity) -> "켜짐 — ${p.label}$dspTag · 키 ${count}개 (…${tail ?: "????"} 사용 중). " +
+                GeminiVoice.isOn(activity) -> "켜짐 — ${p.label}$modelTag$dspTag$endpointTag · 키 ${count}개 (…${tail ?: "????"} 사용 중). " +
                     "한도가 차면 다음 키로 자동 전환되며, 모두 소진되면 기기 목소리로 말합니다."
                 else -> "꺼짐 — 아래 기기 목소리로 말합니다."
             }
+            renderModelTabs()
             renderDspTabs()
             renderKeys()
         }
@@ -298,6 +317,42 @@ class VoicePicker(private val activity: Activity, private val closed: () -> Unit
             },
             topMarginDp = 6,
         ))
+        // 합성 모델 2단 탭 (Flash / Flash Lite)
+        column.addView(TextView(activity).apply {
+            text = "합성 모델 — Flash Lite 는 더 빠르고 비용이 적습니다"
+            textSize = 11.5f
+            setTextColor(HudColors.DIM)
+            setPadding(0, px(8), 0, px(5))
+        })
+        val modelRow = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
+        GeminiModel.entries.forEachIndexed { idx, m ->
+            val tab = TextView(activity).apply {
+                text = "${m.label} · ${m.summary}"
+                textSize = 11.5f
+                typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+                gravity = Gravity.CENTER
+                setPadding(px(6), px(7), px(6), px(7))
+                isClickable = hasKey
+                alpha = if (hasKey) 1f else 0.45f
+                setOnClickListener {
+                    if (!hasKey) return@setOnClickListener
+                    GeminiVoice.setModel(activity, m)
+                    Diagnostics.log(activity, "· Gemini 모델 변경: ${m.id}")
+                    render()
+                    if (GeminiVoice.isOn(activity)) {
+                        GeminiVoice.retryNow()
+                        Speaker.stop()
+                        Speaker.say(activity, SAMPLE)
+                    }
+                }
+            }
+            modelButtons[m] = tab
+            modelRow.addView(tab, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply {
+                if (idx > 0) leftMargin = px(6)
+            })
+        }
+        renderModelTabs()
+        column.addView(modelRow)
         // 음향 효과(DSP) 3단 탭 — 캐시된 원음 PCM 에 실시간 적용하므로 전환 시 할당량 소모가 없다.
         column.addView(TextView(activity).apply {
             text = "음향 효과 (DSP) — 원음에 실시간 적용 (할당량 추가 소모 없음)"
@@ -428,29 +483,64 @@ class VoicePicker(private val activity: Activity, private val closed: () -> Unit
         HudTheme.styleDialog(activity, dialog)
     }
 
-    /** 등록된 키 하나를 우선 사용하거나 지운다. */
+    /** 등록된 키 하나를 우선 사용하거나 API 경로를 전환하거나 지운다. */
     private fun manageKey(ks: GeminiKeyState, number: Int, reopen: () -> Unit) {
-        val builder = AlertDialog.Builder(activity)
-            .setTitle("키 #$number (…${ks.tail})")
-            .setMessage("이 키를 우선 사용하거나 목록에서 삭제할 수 있습니다.")
-            .setPositiveButton("먼저 쓰기") { _, _ ->
-                GeminiVoice.prioritizeKey(activity, ks.id)
-                Diagnostics.log(activity, "· Gemini 키: …${ks.tail} 우선 사용으로 지정")
-                reopen()
-            }
-            .setNeutralButton("삭제") { _, _ ->
-                val removed = GeminiVoice.removeKey(activity, ks.id)
-                if (removed != null) Diagnostics.log(activity, "· Gemini 키 삭제: …$removed (남은 ${GeminiVoice.keyCount(activity)}개)")
+        val other = if (ks.endpoint == GeminiEndpoint.VERTEX_AI) GeminiEndpoint.AI_STUDIO else GeminiEndpoint.VERTEX_AI
+        val items = arrayOf(
+            "먼저 쓰기",
+            "${other.label} 경로로 전환",
+            "삭제",
+        )
+        val dialog = AlertDialog.Builder(activity)
+            .setTitle("키 #$number (…${ks.tail} · ${ks.endpoint.label})")
+            .setItems(items) { _, which ->
+                when (which) {
+                    0 -> {
+                        GeminiVoice.prioritizeKey(activity, ks.id)
+                        Diagnostics.log(activity, "· Gemini 키: …${ks.tail} [${ks.endpoint.label}] 우선 사용으로 지정")
+                    }
+                    1 -> {
+                        if (GeminiVoice.setKeyEndpoint(activity, ks.id, other)) {
+                            Diagnostics.log(activity, "· Gemini 키: …${ks.tail} 경로 변경 (${ks.endpoint.label} → ${other.label})")
+                        }
+                    }
+                    2 -> {
+                        val removed = GeminiVoice.removeKey(activity, ks.id)
+                        if (removed != null) Diagnostics.log(activity, "· Gemini 키 삭제: …$removed (남은 ${GeminiVoice.keyCount(activity)}개)")
+                    }
+                }
                 reopen()
             }
             .setNegativeButton("취소", null)
-        val dialog = builder.show()
+            .show()
         HudTheme.styleDialog(activity, dialog)
     }
 
     /** 키는 사용자가 직접 붙여넣는다(줄바꿈·쉼표로 여러 개 한 번에 추가 가능). 원문은 로그에 남기지 않는다. */
     private fun askKey(reopen: () -> Unit) {
         val hasKey = GeminiVoice.hasKey(activity)
+        var selectedEndpoint = GeminiEndpoint.VERTEX_AI
+        val endpointGroup = RadioGroup(activity).apply { orientation = RadioGroup.VERTICAL }
+        val endpointIds = HashMap<Int, GeminiEndpoint>()
+        val endpointOptions = listOf(
+            GeminiEndpoint.VERTEX_AI to "Vertex AI (권장 · 일일 횟수 제한 없음, 서비스 계정 AQ. 키)",
+            GeminiEndpoint.AI_STUDIO to "AI Studio (일일 100회 한도 · 커스텀 보이스 지원)",
+        )
+        endpointOptions.forEach { (ep, label) ->
+            val rb = RadioButton(activity).apply {
+                id = View.generateViewId()
+                text = label
+                textSize = 12.5f
+                HudTheme.styleRadio(this)
+                setPadding(px(2), px(4), px(4), px(4))
+            }
+            endpointIds[rb.id] = ep
+            endpointGroup.addView(rb)
+            if (ep == selectedEndpoint) endpointGroup.check(rb.id)
+        }
+        endpointGroup.setOnCheckedChangeListener { _, checkedId ->
+            endpointIds[checkedId]?.let { selectedEndpoint = it }
+        }
         val input = EditText(activity).apply {
             hint = "API 키 붙여넣기 (줄바꿈으로 여러 개 가능)"
             minLines = 2
@@ -459,20 +549,22 @@ class VoicePicker(private val activity: Activity, private val closed: () -> Unit
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
         }
         HudTheme.styleInput(activity, input)
-        val wrap = FrameLayout(activity).apply {
+        val wrap = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
             setPadding(px(20), px(8), px(20), px(4))
-            addView(input, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+            addView(endpointGroup, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+            addView(input, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = px(8) })
         }
         val builder = AlertDialog.Builder(activity)
             .setTitle(if (hasKey) "Gemini API 키 추가" else "Gemini API 키")
-            .setMessage("AI Studio(aistudio.google.com/api-keys) 키를 붙여넣으세요. 여러 프로젝트를 줄바꿈으로 함께 넣으면 할당량 초과(429) 시 자동으로 다음 키로 넘어갑니다.")
+            .setMessage("키가 소속된 API 경로를 고른 뒤 붙여넣으세요. 여러 키를 함께 등록하면 할당량 초과 시 자동으로 다음 키로 넘어갑니다.")
             .setView(wrap)
             .setPositiveButton("추가") { _, _ ->
-                val res = GeminiVoice.addKeys(activity, input.text.toString())
+                val res = GeminiVoice.addKeys(activity, input.text.toString(), selectedEndpoint)
                 when {
                     res.addedTails.isNotEmpty() -> {
                         val tails = res.addedTails.joinToString(", ") { "…$it" }
-                        Diagnostics.log(activity, "· Gemini 키 추가: ${res.addedTails.size}개 ($tails), 총 ${GeminiVoice.keyCount(activity)}개")
+                        Diagnostics.log(activity, "· Gemini 키 추가 [${selectedEndpoint.label}]: ${res.addedTails.size}개 ($tails), 총 ${GeminiVoice.keyCount(activity)}개")
                     }
                     res.duplicated > 0 -> Diagnostics.log(activity, "· Gemini 키: 이미 등록된 키(${res.duplicated}개)라 건너뜀")
                     else -> Diagnostics.log(activity, "· Gemini 키: 모양이 맞지 않아 저장하지 않음")
