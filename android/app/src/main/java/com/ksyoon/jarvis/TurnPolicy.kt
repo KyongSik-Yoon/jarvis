@@ -93,7 +93,8 @@ object TurnPolicy {
     /**
      * 답을 다 말한 뒤 자동으로 다시 들을지.
      * 옵션이 켜져 있고, 카드나 HUD 화면이 보이거나 핸즈프리 턴([handsFree])인 상태에서,
-     * 소리 있는 정상 답이 중단 없이 끝났고, 다른 작업(듣기·전송·남은 답 기다리기·남은 말하기)이 없을 때만 true.
+     * 대화를 닫는 맺음말 표시([closing])가 없으며 소리 있는 정상 답이 중단 없이 끝났고,
+     * 다른 작업(듣기·전송·남은 답 기다리기·남은 말하기)이 없을 때만 true.
      */
     fun shouldFollowUp(
         enabled: Boolean,
@@ -106,6 +107,7 @@ object TurnPolicy {
         awaiting: Int,
         speakerBusy: Boolean,
         handsFree: Boolean = false,
+        closing: Boolean = false,
     ): Boolean = followUpBlockReason(
         enabled = enabled,
         uiVisible = uiVisible,
@@ -117,6 +119,7 @@ object TurnPolicy {
         awaiting = awaiting,
         speakerBusy = speakerBusy,
         handsFree = handsFree,
+        closing = closing,
     ) == null
 
     /** 이어 듣기를 건너뛸 사유(통과하면 null). 진단 로그에 막힌 조건을 그대로 남기기 위해 쓴다. */
@@ -131,8 +134,10 @@ object TurnPolicy {
         awaiting: Int,
         speakerBusy: Boolean,
         handsFree: Boolean = false,
+        closing: Boolean = false,
     ): String? {
         val reasons = ArrayList<String>(4)
+        if (closing) reasons += "closing marker"
         if (!enabled) reasons += "enabled=false"
         if (!uiVisible && !handsFree) reasons += "uiVisible=false, handsFree=false"
         if (!isReply) reasons += "isReply=false"

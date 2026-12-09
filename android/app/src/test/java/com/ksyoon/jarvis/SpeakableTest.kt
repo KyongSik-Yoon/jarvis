@@ -1,6 +1,7 @@
 package com.ksyoon.jarvis
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -32,5 +33,34 @@ class SpeakableTest {
         assertTrue(cut, cut.endsWith("첫 문장입니다. 이하 생략."))
         assertTrue(cut.length <= 100 + " 이하 생략.".length)
         assertEquals("가".repeat(100) + " 이하 생략.", Speakable.clean("가".repeat(300), 100))
+    }
+
+    @Test
+    fun 맺음말_표시를_감지하고_소리와_화면용_텍스트에서_완전히_제거한다() {
+        val basic = Speakable.parse("네, 보스. <!-- end -->")
+        assertTrue(basic.closing)
+        assertEquals("네, 보스.", basic.text)
+
+        val newlineAndCase = Speakable.parse("알겠습니다.\n<!--END-->")
+        assertTrue(newlineAndCase.closing)
+        assertEquals("알겠습니다.", newlineAndCase.text)
+
+        // clean() 단독 호출에서도 표시가 절대 남지 않아야 한다.
+        assertEquals("네, 보스.", Speakable.clean("네, 보스. <!-- end -->"))
+
+        // 표시가 없으면 기존처럼 closing=false(하위 호환).
+        val normal = Speakable.parse("빌드가 끝났습니다.")
+        assertFalse(normal.closing)
+        assertEquals("빌드가 끝났습니다.", normal.text)
+
+        // 최대 글자 수를 넘겨 잘리는 답 끝에 붙은 표시도 잘리기 전에 감지한다.
+        val longClosing = Speakable.parse("첫 문장입니다. ".repeat(40) + "<!-- end -->", maxChars = 100)
+        assertTrue(longClosing.closing)
+        assertFalse(longClosing.text.contains("end"))
+
+        // 표시만 단독으로 왔을 때 빈 문자열과 closing=true.
+        val onlyMarker = Speakable.parse("   <!-- end --> ")
+        assertTrue(onlyMarker.closing)
+        assertEquals("", onlyMarker.text)
     }
 }

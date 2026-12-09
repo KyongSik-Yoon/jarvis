@@ -3,10 +3,25 @@ package com.ksyoon.jarvis
 /** 세션이 쓴 글을 소리로 읽을 수 있는 글로 다듬는다. 읽는 엔진은 기호를 그대로 읽는다. */
 object Speakable {
     const val MAX_CHARS = 500
+    /** 상주 세션이 대화를 닫는 맺음말 답 끝에 붙이는 비발화 표시. */
+    const val CLOSING_MARKER = "<!-- end -->"
+    private val CLOSING_MARKER_REGEX = Regex("""<!--\s*end\s*-->""", RegexOption.IGNORE_CASE)
     private const val CUT = " 이하 생략."
 
+    /** 소리로 읽을 글([text])과 대화를 닫는 맺음말 표시 여부([closing]). */
+    data class Parsed(val text: String, val closing: Boolean)
+
+    /**
+     * 원본 답에서 맺음말 표시([CLOSING_MARKER])를 잘리기 전에 먼저 감지·제거하고,
+     * 소리로 읽을 수 있게 다듬은 글과 함께 돌려준다.
+     */
+    fun parse(text: String, maxChars: Int = MAX_CHARS): Parsed {
+        val closing = CLOSING_MARKER_REGEX.containsMatchIn(text)
+        return Parsed(clean(text, maxChars), closing)
+    }
+
     fun clean(text: String, maxChars: Int = MAX_CHARS): String {
-        var s = text
+        var s = text.replace(CLOSING_MARKER_REGEX, " ")
         s = s.replace(Regex("```.*?(```|\\z)", RegexOption.DOT_MATCHES_ALL), " 코드 생략. ")
         s = s.replace(Regex("!?\\[([^\\]]*)]\\([^)]*\\)"), "$1")
         s = s.replace(Regex("https?://\\S+"), "링크")

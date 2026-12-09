@@ -241,4 +241,56 @@ class TurnPolicyTest {
         assertEquals("PC에 닿지 못했습니다.", TurnPolicy.sendFailureMessage(timeout = false, ioFailure = true))
         assertEquals("예상하지 못한 오류가 났습니다.", TurnPolicy.sendFailureMessage(timeout = false, ioFailure = false))
     }
+
+    @Test
+    fun 맺음말_표시가_있으면_이어_듣기를_건너뛰고_closing_marker_사유를_남긴다() {
+        assertFalse(
+            TurnPolicy.shouldFollowUp(
+                enabled = true,
+                uiVisible = true,
+                isReply = true,
+                silent = false,
+                completed = true,
+                listening = false,
+                userTurn = UserTurn.NONE,
+                awaiting = 0,
+                speakerBusy = false,
+                handsFree = true,
+                closing = true,
+            ),
+        )
+        assertEquals(
+            "closing marker",
+            TurnPolicy.followUpBlockReason(
+                enabled = true,
+                uiVisible = false,
+                isReply = true,
+                silent = false,
+                completed = true,
+                listening = false,
+                userTurn = UserTurn.NONE,
+                awaiting = 0,
+                speakerBusy = false,
+                handsFree = true,
+                closing = true,
+            ),
+        )
+        // 표시가 없으면 기존처럼 이어 듣기를 연다(하위 호환).
+        assertEquals(
+            null,
+            TurnPolicy.followUpBlockReason(
+                enabled = true,
+                uiVisible = false,
+                isReply = true,
+                silent = false,
+                completed = true,
+                listening = false,
+                userTurn = UserTurn.NONE,
+                awaiting = 0,
+                speakerBusy = false,
+                handsFree = true,
+                closing = false,
+            ),
+        )
+    }
 }
