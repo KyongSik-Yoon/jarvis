@@ -3,6 +3,7 @@ package com.ksyoon.jarvis
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /** 상태가 바뀌는 순서는 2026-12-07 에 실제 스트림에서 본 것들이다(idle→working→done→idle, done→idle, working→idle). */
@@ -127,5 +128,39 @@ class AnnouncerTest {
         a.feed("snapshot", snapshot(agent("p5", "working", name = "worker-5", where = "demo-api").put("title", "demo-api-worker")))
         val notices = a.feed("patch", patch(listOf("p5"), agent("p5", "done", name = "worker-5", where = "demo-api").put("title", "demo-api-worker")))
         assertEquals("demo-api-worker, 작업을 마쳤습니다.", Announcer.phrase(notices))
+    }
+
+    @Test
+    fun 보고_알림_큐는_도착_순서를_지키고_같은_세션은_마지막_알림만_남긴다() {
+        val q = NoticeQueue()
+        assertTrue(q.isEmpty)
+        q.enqueue(
+            listOf(
+                Notice("s1", Notice.Kind.BLOCKED, "demo-api", "claude-1", false, "진행할까요?"),
+                Notice("s2", Notice.Kind.DONE, "web-app", "worker-1", false, null),
+            ),
+        )
+        assertEquals(2, q.size)
+        // 같은 세션 s1 이 확인 대기에서 완료로 바뀌면 마지막 알림(DONE)으로 교체되고 순서는 유지된다.
+        q.enqueue(Notice("s1", Notice.Kind.DONE, "demo-api", "claude-1", false, null))
+        assertEquals(2, q.size)
+
+        val first = q.poll()!!
+        assertEquals("s1", first.id)
+        assertEquals(Notice.Kind.DONE, first.kind)
+        assertEquals("demo-api의 claude-1, 작업을 마쳤습니다.", Announcer.phrase(listOf(first)))
+
+        val second = q.poll()!!
+        assertEquals("s2", second.id)
+        assertEquals(Notice.Kind.DONE, second.kind)
+        assertTrue(q.isEmpty)
+        assertEquals(null, q.poll())
+
+        // id 가 비어 있는 익명 알림은 서로 덮어쓰지 않고 순서대로 남긴다.
+        q.enqueue(Notice("", Notice.Kind.DONE, "a", "c1", false, null))
+        q.enqueue(Notice("", Notice.Kind.DONE, "b", "c2", false, null))
+        assertEquals(2, q.size)
+        q.clear()
+        assertTrue(q.isEmpty)
     }
 }

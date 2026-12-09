@@ -25,6 +25,20 @@ object TurnPolicy {
         IGNORE,
     }
 
+    /**
+     * 보고 모드 알림을 지금 바로 읽지 않고 큐에 보류해야 하는지 판단한다.
+     * 듣기(직접·이어 듣기), 호출 응답("네, 보스."), 전송 대기·전송 중, 답 대기 중,
+     * 답 끝→이어 듣기 사이의 짧은 대기([followUpPending]), 말하기 중([speakerBusy]) 중 하나라도 해당하면 보류한다.
+     */
+    fun shouldDeferAnnouncement(
+        listening: Boolean,
+        ackPending: Boolean,
+        userTurn: UserTurn,
+        awaiting: Int,
+        followUpPending: Boolean,
+        speakerBusy: Boolean,
+    ): Boolean = listening || ackPending || userTurn != UserTurn.NONE || awaiting > 0 || followUpPending || speakerBusy
+
     /** HUD·오버레이 코어를 터치했을 때의 동작을 결정한다. */
     fun coreTapAction(
         listening: Boolean,

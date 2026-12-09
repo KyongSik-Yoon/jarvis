@@ -90,6 +90,8 @@ object Conversation {
     /** 폰이 보낸 말의 답을 기다리는 턴이 있는지. */
     val waitingForReply: Boolean get() = awaiting > 0
     private val held = ArrayList<Line>()
+    /** 이어 듣기·사용자 차례·답 읽기 중에 도착한 보고 알림 큐(세션 id 기준 최신 1건 유지). */
+    private val pendingAnnouncements = NoticeQueue()
 
     /** 보내고 답을 기다리는 턴들. */
     private val open = HashSet<Int>()
@@ -223,6 +225,7 @@ object Conversation {
     /** 진행 중인 듣기·호출 응답·전송 대기·말하기를 즉시 완전히 취소한다(받아쓰기나 전송으로 넘어가지 않는다). */
     fun cancel(ctx: Context, reason: String = "user") {
         val app = ctx.applicationContext
+        val wasUserAction = Listener.listening || ackPending || mine == Mine.CONFIRMING
         followUpGen++
         followUpPending = false
         followUpPendingHandsFree = false
@@ -247,6 +250,7 @@ object Conversation {
         }
         Diagnostics.log(app, "· 취소 ($reason)")
         if (changed && mine == Mine.NONE) release(app) else keepAwake(app)
+        if (wasUserAction) drainAnnouncements(app)
     }
 
     /** 오버레이 카드가 보이거나 내려갔다. 내려갈 때 화면 기반 자동 이어 듣기가 있으면 조용히 접는다. */
@@ -278,6 +282,7 @@ object Conversation {
             Listener.cancel(ctx.applicationContext)
         }
         keepAwake(ctx.applicationContext)
+        drainAnnouncements(ctx.applicationContext)
     }
 
     /** 차량 블루투스·블루투스 이어폰 등 블루투스 오디오 출력 장치가 연결되어 있는지(추가 권한 불필요). */
@@ -316,22 +321,21 @@ object Conversation {
             return
         }
         if (link == null) {
-            Speaker.say(app, "연결이 없어 보내지 않았습니다. 들은 말은, $text")
-            // 사용자의 차례는 여기서 끝난다.
             release(app)
+            say(app, "연결이 없어 보내지 않았습니다. 들은 말은, $text")
             return
         }
         if (Spoken.isCancel(text)) {
             Diagnostics.log(app, "· 말로 취소: $text")
-            Speaker.say(app, "취소했습니다.")
             release(app)
+            say(app, "취소했습니다.")
             return
         }
         if (Spoken.isStop(text)) {
             // 방금 취소한 전송을 두고 "그만"이라고 한 것이면 더 할 일이 없다. 세션이 하던 일까지 끊지는 않는다.
             if (cancelled) {
-                Speaker.say(app, "취소했습니다.")
                 release(app)
+                say(app, "취소했습니다.")
             } else stop(app, link)
             return
         }
@@ -382,26 +386,91 @@ object Conversation {
         when (TurnPolicy.notHeardAction(cancelled, auto, nothingSaid)) {
             TurnPolicy.NotHeardAction.CANCELLED -> {
                 Diagnostics.log(app, "· 취소 끝 — 아무것도 보내지 않음")
-                Speaker.say(app, "취소했습니다.")
+                say(app, "취소했습니다.")
             }
             TurnPolicy.NotHeardAction.SILENT -> {
                 Diagnostics.log(app, "· 이어 듣기 끝 — 말씀 없어 대기로 돌아감")
             }
             TurnPolicy.NotHeardAction.ERROR -> {
                 Hud.alert()
-                Speaker.say(app, error, lead = Earcon.ERROR)
+                say(app, error, lead = Earcon.ERROR)
             }
         }
         if (mine == Mine.NONE) release(app)
+        drainAnnouncements(app)
     }
 
-    /** 보고 모드: 다른 세션이 끝났거나 확인을 기다린다. 사용자의 차례 중이면 끝난 뒤에 말한다. */
+    /**
+     * 보고 모드: 다른 세션의 알림들을 큐에 넣고, 대화·이어 듣기가 한가할 때 하나씩 순서대로 읽는다.
+     * 같은 세션([Notice.id]) 알림이 대기 중 중복 도착하면 최신 것만 남긴다.
+     */
+    fun announceNotices(ctx: Context, notices: List<Notice>) {
+        if (notices.isEmpty()) return
+        val app = ctx.applicationContext
+        val before = pendingAnnouncements.size
+        pendingAnnouncements.enqueue(notices)
+        val defer = shouldDeferAnnouncement()
+        if (defer) {
+            Diagnostics.log(app, "· 보고 알림 ${notices.size}건 보류 (큐 ${pendingAnnouncements.size}건, 이전 ${before}건)")
+            keepAwake(app)
+            return
+        }
+        drainAnnouncements(app)
+    }
+
+    /** 보고 모드가 꺼지면 아직 읽지 않은 대기 보고 알림 큐를 비운다. */
+    fun clearPendingAnnouncements(ctx: Context) {
+        pendingAnnouncements.clear()
+        keepAwake(ctx.applicationContext)
+    }
+
+    /** 보고 모드 단일 문구 알림(호환용). */
     fun announce(ctx: Context, text: String) {
+        val app = ctx.applicationContext
         announced = text
         announcedAt = SystemClock.elapsedRealtime()
         // 무엇을 알렸는지는 적지 않는다(다른 세션의 이름이 들어 있다). 어느 세션인지는 Watch 가 id 로 적는다.
-        Diagnostics.log(ctx.applicationContext, "· announce ${text.length} chars")
-        deliver(ctx.applicationContext, text, Watch.silent(ctx))
+        Diagnostics.log(app, "· announce ${text.length} chars")
+        deliver(app, text, Watch.silent(app))
+    }
+
+    private fun shouldDeferAnnouncement(): Boolean = TurnPolicy.shouldDeferAnnouncement(
+        listening = Listener.listening,
+        ackPending = ackPending,
+        userTurn = mine,
+        awaiting = awaiting,
+        followUpPending = followUpPending,
+        speakerBusy = Speaker.busy,
+    )
+
+    /** 대화·이어 듣기·말하기가 모두 끝난 유휴 상태일 때 대기 중인 보고 알림을 큐에서 한 건 꺼내 읽는다. */
+    private fun drainAnnouncements(app: Context) {
+        if (pendingAnnouncements.isEmpty) {
+            keepAwake(app)
+            return
+        }
+        if (shouldDeferAnnouncement()) {
+            keepAwake(app)
+            return
+        }
+        val next = pendingAnnouncements.poll() ?: return
+        val text = Announcer.phrase(listOf(next))
+        if (text.isBlank()) {
+            drainAnnouncements(app)
+            return
+        }
+        announced = text
+        announcedAt = SystemClock.elapsedRealtime()
+        val silent = Watch.silent(app)
+        Diagnostics.log(app, "· announce ${next.id.ifBlank { "-" }} (${text.length} chars, 남은 큐 ${pendingAnnouncements.size}건)")
+        if (silent) {
+            Hud.said(text)
+            Diagnostics.log(app, "· (소리 없이) ${text.length} chars")
+            drainAnnouncements(app)
+        } else {
+            say(app, text, silent = false, lead = null, followUp = false, handsFree = false)
+        }
+        keepAwake(app)
     }
 
     /**
@@ -526,6 +595,7 @@ object Conversation {
                 if (!stopped) result.say?.let {
                     deliver(app, it, silent = quiet, lead = if (failed) Earcon.ERROR else null, followUp = !failed, handsFree = handsFree)
                 }
+                drainAnnouncements(app)
                 keepAwake(app)
             }
         }
@@ -598,6 +668,7 @@ object Conversation {
         held.clear()
         if (waiting.isNotEmpty()) Diagnostics.log(app, "· 붙잡아 둔 답 ${waiting.size}개를 읽음")
         waiting.forEach { say(app, it.text, it.silent, it.lead, it.followUp, it.handsFree) }
+        drainAnnouncements(app)
         keepAwake(app)
     }
 
@@ -609,9 +680,9 @@ object Conversation {
         followUp: Boolean = false,
         handsFree: Boolean = false,
     ) {
-        if (Listener.listening || mine != Mine.NONE || ackPending) {
+        if (Listener.listening || mine != Mine.NONE || ackPending || followUpPending) {
             held += Line(text, silent, lead, followUp, handsFree)
-            Diagnostics.log(app, "· 사용자 차례라 답을 붙잡아 둠 (${if (Listener.listening) "듣는 중" else if (ackPending) "호출 응답" else mine.name})")
+            Diagnostics.log(app, "· 사용자 차례라 답을 붙잡아 둠 (${if (Listener.listening) "듣는 중" else if (ackPending) "호출 응답" else if (followUpPending) "이어 듣기 대기" else mine.name})")
         } else say(app, text, silent, lead, followUp, handsFree)
     }
 
@@ -625,7 +696,10 @@ object Conversation {
     ) {
         val now = SystemClock.elapsedRealtime()
         val isError = lead == Earcon.ERROR
-        if (TurnPolicy.shouldSuppressDuplicate(text, lastSaid, now - lastSaidAt, SAME_REPLY_MS, isError)) return
+        if (TurnPolicy.shouldSuppressDuplicate(text, lastSaid, now - lastSaidAt, SAME_REPLY_MS, isError)) {
+            drainAnnouncements(app)
+            return
+        }
         if (!isError) {
             lastSaid = text
             lastSaidAt = now
@@ -633,12 +707,17 @@ object Conversation {
         if (silent) {
             Hud.said(text)
             Diagnostics.log(app, "· (소리 없이) ${text.length} chars")
+            drainAnnouncements(app)
         } else {
             val gen = followUpGen
             Speaker.say(app, text, lead) { completed ->
-                if (!followUp) return@say
+                if (!followUp) {
+                    if (completed) drainAnnouncements(app)
+                    return@say
+                }
                 if (gen != followUpGen) {
                     Diagnostics.log(app, "· 이어 듣기 건너뜀 (다른 호출로 취소됨)")
+                    drainAnnouncements(app)
                     return@say
                 }
                 scheduleFollowUp(app, completed, handsFree)
@@ -650,6 +729,7 @@ object Conversation {
     private fun scheduleFollowUp(app: Context, completed: Boolean, handsFree: Boolean) {
         followUpBlockReason(app, completed, handsFree)?.let { reason ->
             Diagnostics.log(app, "· 이어 듣기 건너뜀 ($reason)")
+            drainAnnouncements(app)
             return
         }
         val gen = ++followUpGen
@@ -661,11 +741,13 @@ object Conversation {
             followUpPendingHandsFree = false
             if (gen != followUpGen) {
                 Diagnostics.log(app, "· 이어 듣기 건너뜀 (대기 중 취소됨)")
+                drainAnnouncements(app)
                 keepAwake(app)
                 return@postDelayed
             }
             followUpBlockReason(app, completed = true, handsFree = handsFree)?.let { reason ->
                 Diagnostics.log(app, "· 이어 듣기 건너뜀 ($reason)")
+                drainAnnouncements(app)
                 keepAwake(app)
                 return@postDelayed
             }
@@ -692,7 +774,7 @@ object Conversation {
 
     // 화면이 꺼지면 CPU 가 잠들어 전송 대기 뒤의 전송도, 답을 기다리는 스트림도 멎는다. 할 일이 남은 동안만 깨워 둔다.
     private fun keepAwake(app: Context) {
-        val busy = Listener.listening || mine != Mine.NONE || awaiting > 0 || followUpPending || ackPending
+        val busy = Listener.listening || mine != Mine.NONE || awaiting > 0 || followUpPending || ackPending || !pendingAnnouncements.isEmpty
         if (busy && wakeLock?.isHeld != true) {
             wakeLock = app.getSystemService(PowerManager::class.java)
                 .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "jarvis:turn").apply { acquire(WAIT_LIMIT_MS + 120_000L) }

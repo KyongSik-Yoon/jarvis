@@ -19,6 +19,40 @@ data class Notice(
 }
 
 /**
+ * 사용자 차례·이어 듣기·말하기 중에 도착한 보고 알림을 순서대로 보관하는 큐.
+ * 같은 세션([Notice.id])의 알림이 대기 중 여러 번 쌓이면 기존 항목을 최신 상태로 교체해 마지막 것만 남긴다.
+ */
+class NoticeQueue {
+    private val items = LinkedHashMap<String, Notice>()
+    private var anonymousSeq = 0
+
+    val size: Int get() = items.size
+    val isEmpty: Boolean get() = items.isEmpty()
+
+    fun enqueue(notices: List<Notice>) {
+        for (n in notices) enqueue(n)
+    }
+
+    fun enqueue(notice: Notice) {
+        val key = if (notice.id.isNotBlank()) "id:${notice.id}" else "anon:${++anonymousSeq}"
+        items[key] = notice
+    }
+
+    /** 가장 먼저 대기한 알림 하나를 꺼낸다. 비어 있으면 null. */
+    fun poll(): Notice? {
+        val it = items.entries.iterator()
+        if (!it.hasNext()) return null
+        val first = it.next().value
+        it.remove()
+        return first
+    }
+
+    fun clear() {
+        items.clear()
+    }
+}
+
+/**
  * 이벤트 스트림의 프레임을 받아, 직전에 알던 상태와 견줘 알릴 것을 고른다. Agent World 의 푸시 알림과 같은 규칙이다
  * (`server/push.ts` 의 `observe`): 처음 본 스냅샷과 처음 보는 세션은 알리지 않고, 압축으로 끝난 것도 알리지 않는다.
  * 하나만 다르다 — `working → idle` 도 끝난 것으로 본다. PC 에 열어 둔 채 자리를 뜬 탭은 `done` 을 거치지 않는다.

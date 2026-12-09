@@ -207,4 +207,25 @@ class TurnPolicyTest {
             TurnPolicy.coreTapAction(listening = false, ackPending = false, userTurn = UserTurn.SENDING, speakerBusy = false),
         )
     }
+
+    @Test
+    fun 보고_알림은_이어듣기_사용자차례_답대기_말하기_중에_모두_보류하고_완전_유휴에만_재생한다() {
+        fun defer(
+            listening: Boolean = false,
+            ackPending: Boolean = false,
+            userTurn: UserTurn = UserTurn.NONE,
+            awaiting: Int = 0,
+            followUpPending: Boolean = false,
+            speakerBusy: Boolean = false,
+        ) = TurnPolicy.shouldDeferAnnouncement(listening, ackPending, userTurn, awaiting, followUpPending, speakerBusy)
+
+        assertFalse(defer())
+        assertTrue("이어 듣기 또는 직접 듣기 중", defer(listening = true))
+        assertTrue("호출 응답 재생·전환 중", defer(ackPending = true))
+        assertTrue("전송 대기 중", defer(userTurn = UserTurn.CONFIRMING))
+        assertTrue("프롬프트 전송 중", defer(userTurn = UserTurn.SENDING))
+        assertTrue("답 기다리는 중", defer(awaiting = 1))
+        assertTrue("답 끝→이어 듣기 350ms 틈", defer(followUpPending = true))
+        assertTrue("자비스 답 또는 직전 알림 읽는 중", defer(speakerBusy = true))
+    }
 }

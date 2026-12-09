@@ -67,6 +67,10 @@ object Watch {
         app.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().clear().apply()
         generation++
         running = false
+        main.post {
+            gathered.clear()
+            Conversation.clearPendingAnnouncements(app)
+        }
         releaseAnnounceLock()
         app.getSystemService(NotificationManager::class.java).cancel(NOTIFICATION)
         Diagnostics.log(app, "· watch off")
@@ -155,7 +159,7 @@ object Watch {
                         batch.filter { it.jarvis && it.kind == Notice.Kind.DONE }.forEach { n -> n.detail?.let { Conversation.jarvisSpoke(app, it) } }
                         // 자비스 세션이 폰이 보낸 말의 턴에서 멈춘 것은 그 턴이 알린다. 여기서 또 알리면 같은 일을 두 번 말한다.
                         val others = batch.filterNot { it.jarvis && (it.kind == Notice.Kind.DONE || Conversation.waitingForReply) }
-                        if (others.isNotEmpty()) Conversation.announce(app, Announcer.phrase(others))
+                        if (others.isNotEmpty()) Conversation.announceNotices(app, others)
                     } finally {
                         // 말하기에 넘긴 뒤에는 Speaker/GeminiVoice 가 자기 WakeLock 을 잡으므로 즉시 해제한다.
                         releaseAnnounceLock()
