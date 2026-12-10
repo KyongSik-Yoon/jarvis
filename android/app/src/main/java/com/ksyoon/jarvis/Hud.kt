@@ -53,8 +53,12 @@ data class HudState(
 
     fun alert(now: Long): Boolean = alertUntil > now
 
-    /** 화면이 보이는 창에서 듣기·이어 듣기 대기 중 화면 자동 꺼짐을 막아야 하는지. */
-    fun keepScreenOn(): Boolean = TurnPolicy.shouldKeepScreenOn(listening = listening, followUpPending = followUpPending)
+    /** 화면이 보이는 창에서 듣기·낭독·이어 듣기 대기 중 화면 자동 꺼짐을 막아야 하는지. */
+    fun keepScreenOn(): Boolean = TurnPolicy.shouldKeepScreenOn(
+        listening = listening,
+        followUpPending = followUpPending,
+        speaking = speaking != null,
+    )
 
     /** 전송까지 남은 몫(1 → 0). 시계를 걸기 전이면 1, 전송 대기가 아니면 0. */
     fun countdown(now: Long): Float = when {

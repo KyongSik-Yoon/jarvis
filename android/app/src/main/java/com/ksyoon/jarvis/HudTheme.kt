@@ -52,7 +52,7 @@ object HudTheme {
     }
 
     /**
-     * 듣는 중·이어 듣기 대기 중에 화면 자동 꺼짐을 막기 위해 창에 [WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON] 을 동기화한다.
+     * 듣는 중·낭독 중·이어 듣기 대기 중에 화면 자동 꺼짐을 막기 위해 창에 [WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON] 을 동기화한다.
      * 창이 화면에 보일 때만 효력이 있고 숨겨지면 시스템이 즉시 푼다(꺼진 화면을 강제로 켜지 않는다).
      */
     fun setKeepScreenOn(window: Window?, on: Boolean) {

@@ -295,11 +295,12 @@ class TurnPolicyTest {
     }
 
     @Test
-    fun 듣는_중과_이어_듣기_대기_중에만_화면_꺼짐을_막는다() {
-        assertTrue(TurnPolicy.shouldKeepScreenOn(listening = true, followUpPending = false))
-        assertTrue(TurnPolicy.shouldKeepScreenOn(listening = false, followUpPending = true))
-        assertTrue(TurnPolicy.shouldKeepScreenOn(listening = true, followUpPending = true))
-        assertFalse(TurnPolicy.shouldKeepScreenOn(listening = false, followUpPending = false))
+    fun 듣는_중과_낭독_중과_이어_듣기_대기_중에만_화면_꺼짐을_막는다() {
+        assertTrue(TurnPolicy.shouldKeepScreenOn(listening = true, followUpPending = false, speaking = false))
+        assertTrue(TurnPolicy.shouldKeepScreenOn(listening = false, followUpPending = true, speaking = false))
+        assertTrue(TurnPolicy.shouldKeepScreenOn(listening = false, followUpPending = false, speaking = true))
+        assertTrue(TurnPolicy.shouldKeepScreenOn(listening = true, followUpPending = true, speaking = true))
+        assertFalse(TurnPolicy.shouldKeepScreenOn(listening = false, followUpPending = false, speaking = false))
     }
 
     @Test
