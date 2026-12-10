@@ -116,4 +116,88 @@ class NoticeSummaryTest {
         assertTrue(trimmed.endsWith("_결론_END"))
         assertTrue(trimmed.contains("\n...\n"))
     }
+
+    @Test
+    fun 원문이_질문으로_끝나는데_Gemini가_평서문으로_바꾸면_원문_질문을_덧붙여_보존한다() {
+        val rawReply = buildString {
+            append("## clara-apm-dispatcher 전수 조사 요약\n")
+            append("- 호출 경로와 예외 처리 12건을 점검했습니다.\n")
+            append("- 1단계 검증 대상 목록을 표로 정리해 두었습니다.\n\n")
+            append("1단계 검증 착수를 진행할까요?")
+        }
+        val res = NoticeSummary.summarize(
+            rawReply = rawReply,
+            credentials = listOf(GeminiEndpoint.AI_STUDIO to "k1"),
+        ) { _, _, _, _ ->
+            "전수 조사가 끝나는 대로 결과를 정리해 드릴게요"
+        }
+        assertEquals(NoticeSummary.Source.GEMINI, res.source)
+        assertEquals("원문 질문 보강", res.note)
+        assertEquals(
+            "전수 조사가 끝나는 대로 결과를 정리해 드릴게요. 1단계 검증 착수를 진행할까요?",
+            res.text,
+        )
+        assertTrue(TurnPolicy.looksLikeQuestion(res.text!!))
+        assertTrue(res.text!!.length <= NoticeSummary.SUMMARY_MAX_CHARS)
+    }
+
+    @Test
+    fun Gemini_요약이_이미_질문으로_끝나면_원문_질문을_중복해_붙이지_않는다() {
+        val rawReply = "## 변경 내역\n" +
+            "- 보고 요약 프롬프트와 질문 보존 안전장치를 구현하고 단위 테스트를 모두 추가했습니다.\n" +
+            "- 릴리즈 APK 빌드와 전체 검증을 마쳤습니다.\n\n" +
+            "커밋하고 origin/main에 푸시할까요?"
+        val res = NoticeSummary.summarize(
+            rawReply = rawReply,
+            credentials = listOf(GeminiEndpoint.AI_STUDIO to "k1"),
+        ) { _, _, _, _ ->
+            "테스트와 릴리즈 빌드를 마쳤습니다. 커밋하고 푸시할까요?"
+        }
+        assertEquals(NoticeSummary.Source.GEMINI, res.source)
+        assertNull(res.note)
+        assertEquals("테스트와 릴리즈 빌드를 마쳤습니다. 커밋하고 푸시할까요?", res.text)
+    }
+
+    @Test
+    fun 긴_평서문_요약에_원문_질문을_덧붙이면_상한을_넘기므로_첫_문장만_남기거나_원문_질문으로_대체한다() {
+        val rawReply = "긴 조사 보고서 내용입니다. ".repeat(10) + "1단계 검증 착수를 진행할까요?"
+
+        // 두 문장 요약이 길면 첫 문장 + 원문 질문으로 줄인다.
+        val twoSentenceSummary = "전수 조사 대상 12개 모듈의 의존성과 호출 경로를 모두 확인했습니다. " +
+            "세부 항목별 리스크와 단계별 검증 계획 문서까지 정리해 두었으니 편하실 때 살펴보시면 됩니다."
+        val trimmed = NoticeSummary.ensureTrailingQuestion(twoSentenceSummary, rawReply)!!
+        assertTrue(trimmed.endsWith("1단계 검증 착수를 진행할까요?"))
+        assertTrue(trimmed.startsWith("전수 조사 대상 12개 모듈의"))
+        assertTrue(trimmed.length <= NoticeSummary.SUMMARY_MAX_CHARS)
+
+        // 단일 문장 자체가 너무 길어 원문 질문을 못 붙이면 원문 마지막 질문으로 대체한다.
+        val giantSingleSentence = "가".repeat(132)
+        val replaced = NoticeSummary.ensureTrailingQuestion(giantSingleSentence, rawReply)!!
+        assertEquals("1단계 검증 착수를 진행할까요?", replaced)
+        assertTrue(replaced.length <= NoticeSummary.SUMMARY_MAX_CHARS)
+    }
+
+    @Test
+    fun 온디바이스_발췌_폴백에서도_긴_원문_끝의_질문을_놓치지_않는다() {
+        val longReply = "전수 조사 결과를 모두 정리했습니다. ".repeat(30) + "\n\n1단계 검증 착수를 진행할까요?"
+        val res = NoticeSummary.summarize(longReply, emptyList())
+        assertEquals(NoticeSummary.Source.FALLBACK, res.source)
+        assertTrue(res.text!!.endsWith("1단계 검증 착수를 진행할까요?"))
+        assertTrue(TurnPolicy.looksLikeQuestion(res.text!!))
+        assertTrue(res.text!!.length <= NoticeSummary.SUMMARY_MAX_CHARS)
+    }
+
+    @Test
+    fun 요청_프롬프트는_원문_끝_질문을_감지해_평서문_변환_금지_지침을_포함한다() {
+        val questionRaw = "## 조사 완료\n- 항목 3건 확인\n\n1단계 검증 착수를 진행할까요?"
+        val questionBody = NoticeSummary.requestBody(questionRaw)
+        assertTrue(questionBody.contains("절대 평서문으로 바꾸지 말고"))
+        assertTrue(questionBody.contains("1단계 검증 착수를 진행할까요?"))
+        assertTrue(questionBody.contains("이 응답은 사용자에게 묻는 질문"))
+
+        val statementRaw = "왜 실패했을까요? 원인은 캐시 키 누락이었고 수정해서 테스트를 통과했습니다."
+        val statementBody = NoticeSummary.requestBody(statementRaw)
+        assertTrue(statementBody.contains("절대 평서문으로 바꾸지 말고"))
+        assertTrue(!statementBody.contains("이 응답은 사용자에게 묻는 질문"))
+    }
 }

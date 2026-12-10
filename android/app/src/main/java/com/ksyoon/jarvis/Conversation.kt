@@ -532,7 +532,7 @@ object Conversation {
                     summarizingAnnouncement = false
                     val len = result.text?.length ?: 0
                     val tag = when (result.source) {
-                        NoticeSummary.Source.GEMINI -> "Gemini ${result.model ?: ""}, ${len}자, ${elapsedMs} ms"
+                        NoticeSummary.Source.GEMINI -> "Gemini ${result.model ?: ""}, ${len}자, ${elapsedMs} ms${result.note?.let { " ($it)" }.orEmpty()}"
                         NoticeSummary.Source.DIRECT -> "직접 사용, ${len}자"
                         NoticeSummary.Source.FALLBACK -> "온디바이스 발췌, ${len}자, ${elapsedMs} ms${result.note?.let { " ($it)" }.orEmpty()}"
                     }
@@ -585,6 +585,7 @@ object Conversation {
                 spokenText = text,
                 hasMoreQueued = false,
                 priorQuestionInBatch = hadPriorQuestion,
+                rawDetail = next.detail,
             )
             if (!candidateFollowUp) pendingAnnouncementFollowUp = false
             say(
@@ -679,7 +680,7 @@ object Conversation {
             val askFollowUp = !silent &&
                 !parsed.closing &&
                 Watch.followUpOnQuestion(app) &&
-                TurnPolicy.looksLikeQuestion(text)
+                (TurnPolicy.looksLikeQuestion(text) || TurnPolicy.extractTrailingQuestion(reply) != null)
             deliver(
                 app,
                 text,

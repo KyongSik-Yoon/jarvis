@@ -441,4 +441,88 @@ class TurnPolicyTest {
             TurnPolicy.appendAnnouncedContext(fourth, "세션5, 작업을 마쳤습니다.", withinWindow = false),
         )
     }
+
+    @Test
+    fun 원문_마크다운에서_마지막_질문_문장만_정확히_추출하고_오탐을_막는다() {
+        // 마크다운 강조·목록 뒤 질문
+        assertEquals(
+            "1단계 검증 착수를 진행할까요?",
+            TurnPolicy.extractTrailingQuestion(
+                "## 전수 조사\n- 항목 1 완료\n- 항목 2 완료\n\n**1단계 검증 착수**를 진행할까요?",
+            ),
+        )
+        // 장식 구분선·맺음말 표시가 뒤에 붙어 있어도 원문 질문을 추출한다.
+        assertEquals(
+            "커밋하고 푸시할까요?",
+            TurnPolicy.extractTrailingQuestion("검증 완료했습니다.\n커밋하고 푸시할까요?\n\n---\n<!-- end -->"),
+        )
+        // 줄바꿈으로 잘린 짧은 질문 꼬리는 직전 문맥과 합쳐 추출한다.
+        assertEquals(
+            "1단계 검증 착수를 진행할까요?",
+            TurnPolicy.extractTrailingQuestion("조사 완료했습니다.\n\n1단계 검증 착수를\n진행할까요?"),
+        )
+        // 1,000자 넘는 긴 응답 끝의 질문도 앞부분 잘림 없이 추출한다.
+        val longWithQuestion = "세부 조사 항목을 정리했습니다. ".repeat(80) + "\n\n1단계 검증 착수를 진행할까요?"
+        assertEquals("1단계 검증 착수를 진행할까요?", TurnPolicy.extractTrailingQuestion(longWithQuestion))
+
+        // 앞쪽 수사적 질문 뒤 평서문으로 끝나면 질문이 아니다.
+        assertEquals(
+            null,
+            TurnPolicy.extractTrailingQuestion("왜 실패했을까요? 원인은 캐시 키 누락이었고 수정해서 테스트를 통과했습니다."),
+        )
+        // 코드 블록 안의 물음표나 URL 쿼리 물음표는 질문이 아니다.
+        assertEquals(
+            null,
+            TurnPolicy.extractTrailingQuestion("수정했습니다.\n```kotlin\nval prompt = \"진행할까요?\"\n```"),
+        )
+        assertEquals(
+            null,
+            TurnPolicy.extractTrailingQuestion("릴리즈를 올렸습니다. https://example.com/build?id=22"),
+        )
+    }
+
+    @Test
+    fun 질문형_보고_판정은_요약문이_평서문이거나_비어_있어도_원문_기준으로_감지한다() {
+        val rawQuestion = "## 조사 완료\n- 항목 정리 끝\n\n1단계 검증 착수를 진행할까요?"
+        // 요약이 꺼져 있거나 평서문으로 읽혀도 원문 끝이 질문이면 질문형 보고로 판정한다.
+        assertTrue(
+            TurnPolicy.isQuestionAnnouncement(
+                kind = Notice.Kind.DONE,
+                spokenText = "clara-apm-dispatcher, 작업을 마쳤습니다.",
+                rawDetail = rawQuestion,
+            ),
+        )
+        assertTrue(
+            TurnPolicy.shouldFollowUpAnnouncement(
+                optionEnabled = true,
+                silent = false,
+                kind = Notice.Kind.DONE,
+                spokenText = "clara-apm-dispatcher, 작업을 마쳤습니다. 결과를 정리해 두었습니다.",
+                hasMoreQueued = false,
+                rawDetail = rawQuestion,
+            ),
+        )
+        // 대기열에 보고가 남아 있으면 원문이 질문이어도 중간에서는 열지 않는다.
+        assertFalse(
+            TurnPolicy.shouldFollowUpAnnouncement(
+                optionEnabled = true,
+                silent = false,
+                kind = Notice.Kind.DONE,
+                spokenText = "clara-apm-dispatcher, 작업을 마쳤습니다.",
+                hasMoreQueued = true,
+                rawDetail = rawQuestion,
+            ),
+        )
+        // 요약문과 원문 모두 평서문이면 열지 않는다.
+        assertFalse(
+            TurnPolicy.shouldFollowUpAnnouncement(
+                optionEnabled = true,
+                silent = false,
+                kind = Notice.Kind.DONE,
+                spokenText = "clara-apm-dispatcher, 작업을 마쳤습니다. 빌드를 통과했습니다.",
+                hasMoreQueued = false,
+                rawDetail = "전체 빌드와 테스트가 모두 통과했습니다.",
+            ),
+        )
+    }
 }

@@ -181,8 +181,18 @@ object TurnPolicy {
     private val TRAILING_CLOSERS = Regex("""[\s"'”’)\]」』]+$""")
     private val TRAILING_PUNCT = Regex("""[.!。…\s"'”’)\]」』]+$""")
     private val QUESTION_ENDINGS = Regex(
-        """(?:까요|습니까|합니까|입니까|됩니까|있습니까|없습니까|맞습니까|괜찮습니까|시겠어요|인가요|건가요|맞나요|괜찮나요|필요하나요|원하시나요|원하세요|어떠세요|어떠신가요|(?:알려|말씀해|확인해|선택해|결정해|답해|골라)\s*주세요|(?:확인|답변|선택|결정)\s*부탁드립니다)$""",
+        """(?:까요|습니까|합니까|입니까|됩니까|있습니까|없습니까|맞습니까|괜찮습니까|시겠어요|인가요|건가요|맞나요|괜찮나요|괜찮으신가요|가능한가요|되나요|있나요|없나요|필요하나요|원하시나요|원하세요|어떠세요|어떠신가요|(?:알려|말씀해|확인해|선택해|결정해|답해|골라)\s*주세요|(?:확인|답변|선택|결정)\s*부탁드립니다)$""",
     )
+    private val CLOSING_MARKER_REGEX = Regex("""<!--\s*end\s*-->""", RegexOption.IGNORE_CASE)
+    private val FENCED_CODE_REGEX = Regex("```.*?(```|\\z)", RegexOption.DOT_MATCHES_ALL)
+    private val HORIZONTAL_RULE_REGEX = Regex("""^\s*(?:[-*_]\s*){3,}$""")
+    private val TABLE_SEP_REGEX = Regex("""^\s*\|?[\s:|-]{3,}\|?\s*$""")
+    private val HEADING_OR_TABLE_REGEX = Regex("""^\s*(?:#{1,6}\s+|\|)""")
+    private val LIST_ITEM_REGEX = Regex("""^\s*(?:[-*+]|\d+\.)\s+""")
+    private val INDENTED_LINE_REGEX = Regex("""^\s+""")
+    private val BLOCKQUOTE_PREFIX_REGEX = Regex("""^\s*(?:> ?)+""")
+    private val SENTENCE_SPLIT = Regex("(?<=[.?!…。])\\s+")
+    private val SENTENCE_END_PUNCT = Regex("""[.?!…。:]\s*$""")
 
     /** 문장이 질문이나 사용자 확인 요청으로 끝나는지 판단한다. */
     fun looksLikeQuestion(text: String): Boolean {
@@ -194,15 +204,90 @@ object TurnPolicy {
         return QUESTION_ENDINGS.containsMatchIn(noPunct)
     }
 
-    /** 단일 보고 알림이 사용자의 답이나 확인을 기다리는 성격인지(BLOCKED 또는 질문·확인 문구). */
-    fun isQuestionAnnouncement(kind: Notice.Kind, spokenText: String): Boolean =
-        kind == Notice.Kind.BLOCKED || looksLikeQuestion(spokenText)
+    /**
+     * 원문 응답(마크다운·코드 블록 포함 가능)의 마지막 문장이 질문이나 확인 요청으로 끝나는지 검사해,
+     * 질문이면 음성으로 읽을 수 있게 다듬은 마지막 질문 문장을 돌려준다(아니면 null).
+     * 앞부분을 자르지 않고 끝부분 문단부터 검사하므로 긴 응답 끝의 질문도 놓치지 않는다.
+     */
+    fun extractTrailingQuestion(rawText: String): String? {
+        if (rawText.isBlank()) return null
+        val sanitized = rawText
+            .replace(CLOSING_MARKER_REGEX, "")
+            .replace(FENCED_CODE_REGEX, "\n코드 생략.\n")
+        val lines = sanitized.lines()
+        var end = lines.lastIndex
+        while (end >= 0 && isIgnorableTrailingLine(lines[end])) end--
+        if (end < 0) return null
+
+        val lastLine = lines[end]
+        val endQuoteDepth = blockquoteDepth(lastLine)
+        val lastBody = stripBlockquote(lastLine)
+        val collected = ArrayList<String>()
+        collected += lastLine
+
+        // 마지막 줄만 다듬었을 때 짧은 꼬리("진행할까요?")이거나 들여쓴 이어쓰기 줄이면 직전 문맥 줄을 함께 묶는다.
+        val lastClean = Speakable.clean(lastLine, maxChars = Int.MAX_VALUE)
+        val isStandaloneBlockStart = HEADING_OR_TABLE_REGEX.containsMatchIn(lastBody) ||
+            LIST_ITEM_REGEX.containsMatchIn(lastBody)
+        val wantPrev = !isStandaloneBlockStart &&
+            (INDENTED_LINE_REGEX.containsMatchIn(lastBody) || lastClean.length < 12)
+
+        if (wantPrev) {
+            var i = end - 1
+            while (i >= 0 && collected.size < 4) {
+                val prev = lines[i]
+                if (isIgnorableTrailingLine(prev)) break
+                if (blockquoteDepth(prev) != endQuoteDepth) break
+                val prevBody = stripBlockquote(prev)
+                if (HEADING_OR_TABLE_REGEX.containsMatchIn(prevBody)) break
+                if (SENTENCE_END_PUNCT.containsMatchIn(prevBody.trimEnd())) break
+                val nextBody = stripBlockquote(lines[i + 1])
+                if (LIST_ITEM_REGEX.containsMatchIn(prevBody)) {
+                    if (INDENTED_LINE_REGEX.containsMatchIn(nextBody)) collected += prev
+                    break
+                }
+                collected += prev
+                i--
+            }
+        }
+
+        val block = collected.asReversed().joinToString("\n")
+        val cleaned = Speakable.clean(block, maxChars = Int.MAX_VALUE)
+        if (cleaned.isBlank()) return null
+        val lastSentence = cleaned.split(SENTENCE_SPLIT)
+            .map { it.trim() }
+            .lastOrNull { it.isNotEmpty() }
+            ?: return null
+        return lastSentence.takeIf { looksLikeQuestion(it) }
+    }
+
+    private fun isIgnorableTrailingLine(line: String): Boolean =
+        line.isBlank() || HORIZONTAL_RULE_REGEX.matches(line) || TABLE_SEP_REGEX.matches(line)
+
+    private fun blockquoteDepth(line: String): Int =
+        BLOCKQUOTE_PREFIX_REGEX.find(line)?.value?.count { it == '>' } ?: 0
+
+    private fun stripBlockquote(line: String): String =
+        line.replace(BLOCKQUOTE_PREFIX_REGEX, "")
+
+    /**
+     * 단일 보고 알림이 사용자의 답이나 확인을 기다리는 성격인지 판단한다.
+     * 확인 대기([Notice.Kind.BLOCKED]), 실제 읽는 문구([spokenText]), 그리고 요약 전 원문([rawDetail]) 중
+     * 어느 하나라도 질문·확인으로 끝나면 true.
+     */
+    fun isQuestionAnnouncement(
+        kind: Notice.Kind,
+        spokenText: String,
+        rawDetail: String? = null,
+    ): Boolean = kind == Notice.Kind.BLOCKED ||
+        looksLikeQuestion(spokenText) ||
+        (!rawDetail.isNullOrBlank() && extractTrailingQuestion(rawDetail) != null)
 
     /**
      * 보고 알림을 읽은 뒤 이어 듣기를 열 후보인지 판단한다.
      * - 옵션([optionEnabled])이 켜져 있고 소리 있는 보고([silent] == false)여야 한다.
      * - 대기열에 아직 읽을 보고가 남아 있으면([hasMoreQueued] == true) 중간 보고에서는 열지 않는다.
-     * - 이번 보고가 확인 대기([Notice.Kind.BLOCKED])이거나 질문·확인으로 끝나거나,
+     * - 이번 보고가 확인 대기([Notice.Kind.BLOCKED])이거나 읽는 문구·원문([rawDetail])이 질문·확인으로 끝나거나,
      *   연속 재생 중인 직전 보고에 미응답 질문·확인이 있었으면([priorQuestionInBatch]) true.
      * 실제 마이크 열기 여부는 기존 이어 듣기 게이트([followUpBlockReason])를 그대로 따른다.
      */
@@ -213,9 +298,10 @@ object TurnPolicy {
         spokenText: String,
         hasMoreQueued: Boolean,
         priorQuestionInBatch: Boolean = false,
+        rawDetail: String? = null,
     ): Boolean {
         if (!optionEnabled || silent || hasMoreQueued) return false
-        return priorQuestionInBatch || isQuestionAnnouncement(kind, spokenText)
+        return priorQuestionInBatch || isQuestionAnnouncement(kind, spokenText, rawDetail)
     }
 
     /**

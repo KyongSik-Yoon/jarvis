@@ -48,28 +48,81 @@ object NoticeSummary {
     /**
      * Gemini 호출이 불가능하거나 실패했을 때 쓰는 온디바이스 발췌.
      * 마크다운·코드 블록을 제거한 뒤 앞 1~2문장을 [FALLBACK_MAX_CHARS] 자 이내로 자른다.
+     * 원문 마지막 문장이 질문·확인 요청이면 발췌 끝에도 그 질문을 보존한다.
      */
     fun fallbackExcerpt(rawReply: String): String? {
         val cleaned = Speakable.clean(rawReply, maxChars = 600)
-        if (cleaned.isBlank()) return null
         val meaningful = cleaned.replace("코드 생략.", "").replace("링크", "").trim()
-        if (meaningful.length < 4) return null
-        if (cleaned.length <= FALLBACK_MAX_CHARS) return cleaned
-
-        val sentences = cleaned.split(SENTENCE_SPLIT).map { it.trim() }.filter { it.isNotEmpty() }
-        val picked = StringBuilder()
-        for (s in sentences) {
-            val cand = if (picked.isEmpty()) s else "$picked $s"
-            if (cand.length <= FALLBACK_MAX_CHARS) {
-                picked.clear()
-                picked.append(cand)
-            } else {
-                break
+        val base = when {
+            cleaned.isBlank() || meaningful.length < 4 -> null
+            cleaned.length <= FALLBACK_MAX_CHARS -> cleaned
+            else -> {
+                val sentences = cleaned.split(SENTENCE_SPLIT).map { it.trim() }.filter { it.isNotEmpty() }
+                val picked = StringBuilder()
+                for (s in sentences) {
+                    val cand = if (picked.isEmpty()) s else "$picked $s"
+                    if (cand.length <= FALLBACK_MAX_CHARS) {
+                        picked.clear()
+                        picked.append(cand)
+                    } else {
+                        break
+                    }
+                    if (picked.length >= FALLBACK_MAX_CHARS / 2) break
+                }
+                if (picked.isNotEmpty()) picked.toString() else Speakable.clean(cleaned, maxChars = FALLBACK_MAX_CHARS)
             }
-            if (picked.length >= FALLBACK_MAX_CHARS / 2) break
         }
-        if (picked.isNotEmpty()) return picked.toString()
-        return Speakable.clean(cleaned, maxChars = FALLBACK_MAX_CHARS)
+        return ensureTrailingQuestion(base, rawReply, maxChars = SUMMARY_MAX_CHARS)
+    }
+
+    /**
+     * 원문 마지막 문장이 질문·확인 요청일 때 요약 결과도 반드시 질문으로 끝나도록 보정한다.
+     * - 원문이 질문으로 끝나지 않으면 [summary] 를 그대로 돌려준다.
+     * - [summary] 가 이미 질문·확인으로 끝나면 그대로 유지한다.
+     * - 모델이 질문을 평서문으로 바꿨거나 앞부분 발췌로 질문을 놓쳤으면 [maxChars] 안에서
+     *   원문 마지막 질문을 덧붙이고, 길이가 넘치면 첫 문장 + 질문 또는 원문 질문 단독으로 대체한다.
+     */
+    fun ensureTrailingQuestion(
+        summary: String?,
+        rawReply: String,
+        maxChars: Int = SUMMARY_MAX_CHARS,
+    ): String? {
+        val rawQuestion = TurnPolicy.extractTrailingQuestion(rawReply) ?: return summary
+        val cleanSummary = summary?.trim().orEmpty()
+        if (cleanSummary.isNotEmpty() && TurnPolicy.looksLikeQuestion(cleanSummary)) {
+            return if (cleanSummary.length <= maxChars) cleanSummary else trimQuestionToMax(cleanSummary, maxChars)
+        }
+        val question = trimQuestionToMax(rawQuestion, maxChars)
+        if (cleanSummary.isEmpty()) return question
+
+        val base = cleanSummary.removeSuffix(" 이하 생략.").trimEnd()
+        if (base.isEmpty()) return question
+
+        appendQuestion(base, question, maxChars)?.let { return it }
+        val firstSentence = base.split(SENTENCE_SPLIT).firstOrNull()?.trim().orEmpty()
+        if (firstSentence.isNotEmpty() && firstSentence != base) {
+            appendQuestion(firstSentence, question, maxChars)?.let { return it }
+        }
+        return question
+    }
+
+    private fun appendQuestion(prefix: String, question: String, maxChars: Int): String? {
+        val hasEndPunct = prefix.endsWith('.') || prefix.endsWith('!') || prefix.endsWith('…') || prefix.endsWith('。')
+        val sep = if (hasEndPunct) " " else ". "
+        val withSep = "$prefix$sep$question"
+        if (withSep.length <= maxChars) return withSep
+        if (!hasEndPunct) {
+            val withSpace = "$prefix $question"
+            if (withSpace.length <= maxChars) return withSpace
+        }
+        return null
+    }
+
+    private fun trimQuestionToMax(question: String, maxChars: Int): String {
+        if (question.length <= maxChars) return question
+        val tail = question.takeLast(maxChars)
+        val space = tail.indexOf(' ')
+        return if (space in 1 until tail.length - 10) tail.substring(space + 1).trimStart() else tail.trimStart()
     }
 
     /** 긴 응답은 앞부분(요약/개요)과 끝부분(결론)을 균형 있게 담아 토큰과 지연을 줄인다. */
@@ -82,14 +135,21 @@ object NoticeSummary {
 
     /** Gemini `generateContent` 요청 JSON 본문을 만든다. */
     fun requestBody(rawReply: String): String {
+        val trailingQuestion = TurnPolicy.extractTrailingQuestion(rawReply)
         val prompt = buildString {
             append("다음은 코딩 AI 에이전트가 작업을 마친 마지막 응답입니다. ")
             append("사용자가 화면을 보지 않고 귀로 들을 수 있게 핵심 결과만 한국어 1~2문장(공백 포함 110자 이내)으로 요약하세요.\n")
             append("규칙:\n")
             append("- 마크다운, 코드, 파일 경로, URL, 목록 기호 없이 자연스러운 한국어 구어체(정중한 합쇼체/해요체)로만 답하세요.\n")
             append("- '작업을 마쳤습니다' 같은 도입 문구나 세션 이름은 이미 앞에서 말하므로 반복하지 마세요.\n")
-            append("- 성공·변경·검증 결과나 사용자에게 묻는 질문·확인 사항 등 가장 중요한 결론만 담고, 질문이 있으면 물음표로 끝내세요.\n\n")
-            append("[응답]\n")
+            append("- 원문에 없는 향후 진행 약속('정리해 드릴게요' 등)을 임의로 지어내지 마세요.\n")
+            append("- 원문이 사용자에게 질문하거나 승인·확인·선택을 요청하며 끝나면 절대 평서문으로 바꾸지 말고, 핵심 맥락 뒤에 그 질문을 반드시 그대로 살려 물음표(?)로 끝내세요.\n")
+            if (trailingQuestion != null) {
+                append("- 중요: 이 응답은 사용자에게 묻는 질문(\"")
+                append(trimQuestionToMax(trailingQuestion, 100))
+                append("\")으로 끝납니다. 요약의 마지막 문장도 반드시 이 질문의 뜻을 보존한 의문문(?로 끝남)으로 마무리하세요.\n")
+            }
+            append("\n[응답]\n")
             append(trimInput(rawReply))
         }
         return JSONObject()
@@ -173,7 +233,11 @@ object NoticeSummary {
             for (model in MODELS) {
                 try {
                     val out = invoke(key, ep, model, rawReply)
-                    if (!out.isNullOrBlank()) return Result(out, Source.GEMINI, model = model)
+                    if (!out.isNullOrBlank()) {
+                        val secured = ensureTrailingQuestion(out, rawReply)
+                        val note = if (secured != out.trim()) "원문 질문 보강" else null
+                        return Result(secured, Source.GEMINI, model = model, note = note)
+                    }
                     lastError = "빈 응답"
                     break
                 } catch (e: GeminiError) {
