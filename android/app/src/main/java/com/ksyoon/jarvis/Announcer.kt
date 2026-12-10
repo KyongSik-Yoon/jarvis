@@ -11,9 +11,11 @@ data class Notice(
     val name: String,
     /** 자비스 세션인지. 그 세션의 말은 음성용이라 내용을 그대로 읽는다. */
     val jarvis: Boolean,
-    /** 확인 필요면 무엇을 묻는지, 자비스 세션이 끝났으면 마지막 답. 다른 세션이 끝난 것에는 없다. */
+    /** 확인 필요면 무엇을 묻는지, 작업 완료면 마지막 응답 원문(요약 입력용; 자비스 세션은 그대로 읽는다). */
     val detail: String?,
     val title: String = "",
+    /** 보고 요약이 이미 준비됐으면 그 문장(null 이면 아직 미요약, 빈 문자열이면 요약 없음 확정). */
+    val summary: String? = null,
 ) {
     enum class Kind { DONE, BLOCKED }
 }
@@ -94,8 +96,7 @@ class Announcer {
         val jarvis = a.optString("name") == Turn.NAME
         val detail = when {
             kind == Notice.Kind.BLOCKED -> waitingFor(a.optJSONObject("pending"))
-            jarvis -> a.optString("lastReply").ifBlank { null }
-            else -> null
+            else -> a.optString("lastReply").ifBlank { null }
         }
         return Notice(
             id = a.optString("id"),
@@ -124,9 +125,10 @@ class Announcer {
 
         /**
          * 한꺼번에 알릴 것들을 한 번에 말할 글로. 자비스 세션의 것은 여기 넣지 않는다(그 답을 그대로 읽는다).
-         * 다른 세션의 답 내용은 읽지 않는다 — 어디가 끝났는지만 말하고, 궁금하면 물어보게 한다.
+         * 다른 세션의 원문([Notice.detail])은 그대로 읽지 않고, 단건 완료에 [summary](또는 [Notice.summary])가
+         * 준비된 경우에만 뒤에 짧게 덧붙인다.
          */
-        fun phrase(notices: List<Notice>): String {
+        fun phrase(notices: List<Notice>, summary: String? = null): String {
             val blocked = notices.filter { it.kind == Notice.Kind.BLOCKED }
             val done = notices.filter { it.kind == Notice.Kind.DONE }
             val parts = ArrayList<String>()
@@ -139,7 +141,12 @@ class Announcer {
                 blocked.size > LIST_UP_TO -> parts += "확인을 기다리는 세션이 ${blocked.size}개 있습니다."
             }
             when {
-                done.size == 1 -> parts += "${who(done[0])}, 작업을 마쳤습니다."
+                done.size == 1 -> {
+                    val sum = (summary ?: done[0].summary)
+                        ?.let { Speakable.clean(it, NoticeSummary.SUMMARY_MAX_CHARS) }
+                        ?.ifBlank { null }
+                    parts += listOfNotNull("${who(done[0])}, 작업을 마쳤습니다.", sum).joinToString(" ")
+                }
                 done.size in 2..LIST_UP_TO -> parts += "세션 ${done.size}개가 작업을 마쳤습니다. ${done.joinToString(". ") { who(it) }}."
                 done.size > LIST_UP_TO -> parts += "세션 ${done.size}개가 작업을 마쳤습니다."
             }

@@ -166,6 +166,23 @@ object GeminiVoice {
         return runCatching { Vault.unseal(KEY_ALIAS, sealed) }.getOrNull()
     }
 
+    /** 보고 알림 요약 등 보조 Gemini 텍스트 호출용: 현재 가용한 키들을 활성 우선순위로 돌려준다(평문 키는 로그에 남기지 않는다). */
+    internal fun availableCredentials(ctx: Context): List<Pair<GeminiEndpoint, String>> {
+        ensureLoaded(ctx)
+        val now = SystemClock.elapsedRealtime()
+        val states = keyPool.states(now)
+        if (states.isEmpty()) return emptyList()
+        val activeIdx = states.indexOfFirst { it.active }.coerceAtLeast(0)
+        val ordered = (0 until states.size).map { states[(activeIdx + it) % states.size] }
+        val usable = ordered.filter { it.coolingMs == 0L }.ifEmpty { ordered }
+        val out = ArrayList<Pair<GeminiEndpoint, String>>(usable.size)
+        for (s in usable) {
+            val plain = unsealKey(ctx, s.id) ?: continue
+            out += s.endpoint to plain
+        }
+        return out
+    }
+
     fun hasKey(ctx: Context): Boolean {
         ensureLoaded(ctx)
         return !keyPool.isEmpty()

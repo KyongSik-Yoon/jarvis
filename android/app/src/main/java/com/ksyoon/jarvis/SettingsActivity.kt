@@ -48,6 +48,7 @@ class SettingsActivity : Activity() {
     private lateinit var sendAck: Switch
     private lateinit var readBack: Switch
     private lateinit var watch: Switch
+    private lateinit var watchSummary: Switch
     private var rendering = false
     private var peakScore = 0f
     private val dp by lazy { resources.displayMetrics.density }
@@ -274,6 +275,14 @@ class SettingsActivity : Activity() {
             render()
         }.also(watchCard::addView)
         watchCard.addView(note().apply { text = "PC 의 세션이 일을 마치거나 확인을 기다리면 알려 드립니다. 알림창에서도 끌 수 있습니다." })
+        watchCard.addView(HudTheme.divider(this))
+        watchSummary = switch("완료 시 마지막 응답 요약해 읽기") { on ->
+            Watch.setSummary(this, on)
+            Diagnostics.log(this, "· 보고 완료 요약: ${if (on) "켬" else "끔"}")
+        }.also(watchCard::addView)
+        watchCard.addView(note().apply {
+            text = "켜면 다른 세션이 작업을 마쳤을 때 마지막 응답을 Gemini Flash Lite 로 1~2문장 요약해 함께 읽어 드립니다(키가 없거나 실패하면 앞부분만 짧게 발췌). 끄면 완료 여부만 알립니다."
+        })
         column.addView(watchCard)
 
         // 진단
@@ -443,6 +452,7 @@ class SettingsActivity : Activity() {
         readBack.isChecked = Conversation.readBack(this)
         watch.isChecked = Watch.isOn(this)
         watch.isEnabled = facts.linked || Watch.isOn(this)
+        watchSummary.isChecked = Watch.summary(this)
         rendering = false
     }
 

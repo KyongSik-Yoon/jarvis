@@ -1,0 +1,196 @@
+package com.ksyoon.jarvis
+
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.IOException
+import java.net.HttpURLConnection
+import java.net.URL
+
+/**
+ * 보고 모드에서 다른 세션이 작업을 마쳤을 때 마지막 응답을 귀로 듣기 좋은 1~2문장으로 요약한다.
+ * - 아주 짧은 평문 응답은 API 호출 없이 바로 사용한다.
+ * - 그 외에는 Gemini Flash Lite 로 요약하고, 키 미설정·타임아웃·오류 시 온디바이스 발췌로 폴백한다.
+ */
+object NoticeSummary {
+    /** 1순위 최신 Flash Lite 모델, 프로젝트/엔드포인트 미지원(404) 시 2순위로 폴백한다. */
+    val MODELS: List<String> = listOf("gemini-3.5-flash-lite", "gemini-2.5-flash-lite")
+
+    const val SUMMARY_MAX_CHARS = 140
+    const val FALLBACK_MAX_CHARS = 100
+    const val DIRECT_MAX_CHARS = 65
+
+    private const val INPUT_MAX_CHARS = 2_400
+    private const val CONNECT_MS = 2_500
+    private const val READ_MS = 3_500
+
+    private val SENTENCE_SPLIT = Regex("(?<=[.?!…。])\\s+")
+
+    enum class Source { DIRECT, GEMINI, FALLBACK }
+
+    data class Result(val text: String?, val source: Source, val model: String? = null, val note: String? = null)
+
+    fun endpoint(endpoint: GeminiEndpoint, model: String = MODELS.first()): String = when (endpoint) {
+        GeminiEndpoint.AI_STUDIO -> "https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent"
+        GeminiEndpoint.VERTEX_AI -> "https://aiplatform.googleapis.com/v1/publishers/google/models/$model:generateContent"
+    }
+
+    /**
+     * 이미 짧고 기호 치환(코드 생략·링크)이 없는 평문 응답이면 네트워크 호출 없이 그대로 돌려준다.
+     * 요약이 필요하면 null.
+     */
+    fun shortDirectSummary(rawReply: String): String? {
+        val cleaned = Speakable.clean(rawReply, maxChars = DIRECT_MAX_CHARS + 10)
+        if (cleaned.isBlank() || cleaned.length > DIRECT_MAX_CHARS) return null
+        if (cleaned.contains("코드 생략") || cleaned.contains("링크") || cleaned.contains("이하 생략")) return null
+        return cleaned
+    }
+
+    /**
+     * Gemini 호출이 불가능하거나 실패했을 때 쓰는 온디바이스 발췌.
+     * 마크다운·코드 블록을 제거한 뒤 앞 1~2문장을 [FALLBACK_MAX_CHARS] 자 이내로 자른다.
+     */
+    fun fallbackExcerpt(rawReply: String): String? {
+        val cleaned = Speakable.clean(rawReply, maxChars = 600)
+        if (cleaned.isBlank()) return null
+        val meaningful = cleaned.replace("코드 생략.", "").replace("링크", "").trim()
+        if (meaningful.length < 4) return null
+        if (cleaned.length <= FALLBACK_MAX_CHARS) return cleaned
+
+        val sentences = cleaned.split(SENTENCE_SPLIT).map { it.trim() }.filter { it.isNotEmpty() }
+        val picked = StringBuilder()
+        for (s in sentences) {
+            val cand = if (picked.isEmpty()) s else "$picked $s"
+            if (cand.length <= FALLBACK_MAX_CHARS) {
+                picked.clear()
+                picked.append(cand)
+            } else {
+                break
+            }
+            if (picked.length >= FALLBACK_MAX_CHARS / 2) break
+        }
+        if (picked.isNotEmpty()) return picked.toString()
+        return Speakable.clean(cleaned, maxChars = FALLBACK_MAX_CHARS)
+    }
+
+    /** 긴 응답은 앞부분(요약/개요)과 끝부분(결론)을 균형 있게 담아 토큰과 지연을 줄인다. */
+    internal fun trimInput(rawReply: String): String {
+        val trimmed = rawReply.trim()
+        if (trimmed.length <= INPUT_MAX_CHARS) return trimmed
+        val half = INPUT_MAX_CHARS / 2
+        return trimmed.take(half).trimEnd() + "\n...\n" + trimmed.takeLast(half).trimStart()
+    }
+
+    /** Gemini `generateContent` 요청 JSON 본문을 만든다. */
+    fun requestBody(rawReply: String): String {
+        val prompt = buildString {
+            append("다음은 코딩 AI 에이전트가 작업을 마친 마지막 응답입니다. ")
+            append("사용자가 화면을 보지 않고 귀로 들을 수 있게 핵심 결과만 한국어 1~2문장(공백 포함 110자 이내)으로 요약하세요.\n")
+            append("규칙:\n")
+            append("- 마크다운, 코드, 파일 경로, URL, 목록 기호 없이 자연스러운 한국어 구어체(정중한 합쇼체/해요체)로만 답하세요.\n")
+            append("- '작업을 마쳤습니다' 같은 도입 문구나 세션 이름은 이미 앞에서 말하므로 반복하지 마세요.\n")
+            append("- 성공·변경·검증 결과나 남은 확인 사항 등 가장 중요한 결론만 담으세요.\n\n")
+            append("[응답]\n")
+            append(trimInput(rawReply))
+        }
+        return JSONObject()
+            .put(
+                "contents",
+                JSONArray().put(
+                    JSONObject()
+                        .put("role", "user")
+                        .put("parts", JSONArray().put(JSONObject().put("text", prompt))),
+                ),
+            )
+            .put(
+                "generationConfig",
+                JSONObject()
+                    .put("temperature", 0.2)
+                    .put("maxOutputTokens", 180),
+            )
+            .toString()
+    }
+
+    /** Gemini `generateContent` JSON 응답에서 요약 문장을 뽑아 음성용으로 정제한다. */
+    fun parseResponse(json: String): String? {
+        val root = JSONObject(json)
+        root.optJSONObject("error")?.let { throw GeminiError(it.optInt("code"), GeminiTts.describe(it.optInt("code"), json)) }
+        val parts = root.optJSONArray("candidates")
+            ?.optJSONObject(0)
+            ?.optJSONObject("content")
+            ?.optJSONArray("parts")
+            ?: return null
+        val sb = StringBuilder()
+        for (i in 0 until parts.length()) {
+            val part = parts.optJSONObject(i) ?: continue
+            if (part.optBoolean("thought", false)) continue
+            val t = part.optString("text")
+            if (t.isNotBlank()) {
+                if (sb.isNotEmpty()) sb.append(' ')
+                sb.append(t.trim())
+            }
+        }
+        val cleaned = Speakable.clean(sb.toString(), maxChars = SUMMARY_MAX_CHARS)
+        return cleaned.ifBlank { null }
+    }
+
+    /** 단일 키·모델로 동기 HTTP 요약 요청을 보낸다(네트워크 스레드 전용). */
+    fun fetch(key: String, endpoint: GeminiEndpoint, model: String, rawReply: String): String? {
+        val conn = URL(endpoint(endpoint, model)).openConnection() as HttpURLConnection
+        try {
+            conn.connectTimeout = CONNECT_MS
+            conn.readTimeout = READ_MS
+            conn.requestMethod = "POST"
+            conn.setRequestProperty("x-goog-api-key", key)
+            conn.setRequestProperty("content-type", "application/json")
+            conn.doOutput = true
+            conn.outputStream.use { it.write(requestBody(rawReply).toByteArray()) }
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val body = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
+            if (code !in 200..299) throw GeminiError(code, GeminiTts.describe(code, body))
+            return parseResponse(body)
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    /**
+     * 가용한 키 목록과 모델 폴백으로 요약을 시도하고, 불가능하거나 실패하면 온디바이스 발췌로 폴백한다.
+     * [invoke] 를 주입할 수 있어 단위 테스트에서 네트워크 없이 전체 폴백 경로를 검증할 수 있다.
+     */
+    fun summarize(
+        rawReply: String,
+        credentials: List<Pair<GeminiEndpoint, String>>,
+        invoke: (key: String, endpoint: GeminiEndpoint, model: String, rawReply: String) -> String? = ::fetch,
+    ): Result {
+        if (rawReply.isBlank()) return Result(null, Source.DIRECT)
+        shortDirectSummary(rawReply)?.let { return Result(it, Source.DIRECT) }
+        if (credentials.isEmpty()) {
+            return Result(fallbackExcerpt(rawReply), Source.FALLBACK, note = "키 없음")
+        }
+        var lastError: String? = null
+        for ((ep, key) in credentials) {
+            for (model in MODELS) {
+                try {
+                    val out = invoke(key, ep, model, rawReply)
+                    if (!out.isNullOrBlank()) return Result(out, Source.GEMINI, model = model)
+                    lastError = "빈 응답"
+                    break
+                } catch (e: GeminiError) {
+                    lastError = "${e.status} ${e.brief}".take(100)
+                    // 404(모델 미지원)이면 같은 키로 다음 모델 시도, 키 오류(401/403/429)면 다음 키로 이동.
+                    if (e.status == 404) continue
+                    if (e.isKeyFailure) break
+                    return Result(fallbackExcerpt(rawReply), Source.FALLBACK, note = lastError)
+                } catch (e: IOException) {
+                    lastError = e.javaClass.simpleName
+                    return Result(fallbackExcerpt(rawReply), Source.FALLBACK, note = lastError)
+                } catch (e: Exception) {
+                    lastError = e.javaClass.simpleName
+                    return Result(fallbackExcerpt(rawReply), Source.FALLBACK, note = lastError)
+                }
+            }
+        }
+        return Result(fallbackExcerpt(rawReply), Source.FALLBACK, note = lastError ?: "요약 실패")
+    }
+}

@@ -80,11 +80,22 @@ class AnnouncerTest {
     }
 
     @Test
-    fun otherSessionsRepliesAreNotCarried() {
+    fun otherSessionsRepliesAreKeptForSummaryWithoutReadingRawInPhrase() {
         val a = Announcer()
         a.feed("snapshot", snapshot(agent("a", "working")))
-        val n = a.feed("patch", patch(listOf("a"), agent("a", "done").put("lastReply", "## 결과\n- 길고 기호가 많은 글")))
-        assertEquals(null, n.single().detail)
+        val n = a.feed("patch", patch(listOf("a"), agent("a", "done").put("lastReply", "## 결과\n- 길고 기호가 많은 글"))).single()
+        assertEquals("## 결과\n- 길고 기호가 많은 글", n.detail)
+        // 요약이 준비되지 않은 상태에서는 원문을 그대로 읽지 않고 완료 여부만 말한다.
+        assertEquals("agent-world의 claude-1, 작업을 마쳤습니다.", Announcer.phrase(listOf(n)))
+        // 요약 문장이 준비되면 완료 안내 뒤에 덧붙인다.
+        assertEquals(
+            "agent-world의 claude-1, 작업을 마쳤습니다. 빌드와 단위 테스트를 모두 통과했습니다.",
+            Announcer.phrase(listOf(n.copy(summary = "빌드와 단위 테스트를 모두 통과했습니다."))),
+        )
+        assertEquals(
+            "agent-world의 claude-1, 작업을 마쳤습니다. 수정 후 커밋했습니다.",
+            Announcer.phrase(listOf(n), summary = "수정 후 커밋했습니다."),
+        )
     }
 
     private fun done(where: String, name: String, title: String = "") = Notice("x", Notice.Kind.DONE, where, name, false, null, title)

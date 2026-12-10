@@ -104,6 +104,10 @@ object Conversation {
     /** 이어 듣기·사용자 차례·답 읽기 중에 도착한 보고 알림 큐(세션 id 기준 최신 1건 유지). */
     private val pendingAnnouncements = NoticeQueue()
 
+    /** 보고 알림 단건의 비동기 요약 진행 상태 및 세대(보고 모드 종료 시 무효화). */
+    private var summarizingAnnouncement = false
+    private var announceGen = 0
+
     /** 보내고 답을 기다리는 턴들. */
     private val open = HashSet<Int>()
 
@@ -440,8 +444,10 @@ object Conversation {
         drainAnnouncements(app)
     }
 
-    /** 보고 모드가 꺼지면 아직 읽지 않은 대기 보고 알림 큐를 비운다. */
+    /** 보고 모드가 꺼지면 아직 읽지 않은 대기 보고 알림 큐와 진행 중인 요약을 비운다. */
     fun clearPendingAnnouncements(ctx: Context) {
+        announceGen++
+        summarizingAnnouncement = false
         pendingAnnouncements.clear()
         keepAwake(ctx.applicationContext)
     }
@@ -465,9 +471,9 @@ object Conversation {
         speakerBusy = Speaker.busy,
     )
 
-    /** 대화·이어 듣기·말하기가 모두 끝난 유휴 상태일 때 대기 중인 보고 알림을 큐에서 한 건 꺼내 읽는다. */
+    /** 대화·이어 듣기·말하기가 모두 끝난 유휴 상태일 때 대기 중인 보고 알림을 큐에서 한 건 꺼내(필요 시 요약 후) 읽는다. */
     private fun drainAnnouncements(app: Context) {
-        if (pendingAnnouncements.isEmpty) {
+        if (summarizingAnnouncement || pendingAnnouncements.isEmpty) {
             keepAwake(app)
             return
         }
@@ -476,6 +482,61 @@ object Conversation {
             return
         }
         val next = pendingAnnouncements.poll() ?: return
+        val silent = Watch.silent(app)
+        val rawDetail = next.detail
+        val needSummary = next.kind == Notice.Kind.DONE &&
+            !next.jarvis &&
+            !silent &&
+            Watch.summary(app) &&
+            !rawDetail.isNullOrBlank() &&
+            next.summary == null
+        if (needSummary) {
+            val direct = NoticeSummary.shortDirectSummary(rawDetail!!)
+            if (direct != null) {
+                speakAnnouncement(app, next.copy(summary = direct), silent = false)
+                return
+            }
+            val gen = ++announceGen
+            summarizingAnnouncement = true
+            keepAwake(app)
+            val startedAt = SystemClock.elapsedRealtime()
+            thread(name = "jarvis-watch-summary") {
+                val result = runCatching {
+                    NoticeSummary.summarize(rawDetail, GeminiVoice.availableCredentials(app))
+                }.getOrElse {
+                    NoticeSummary.Result(NoticeSummary.fallbackExcerpt(rawDetail), NoticeSummary.Source.FALLBACK, note = it.javaClass.simpleName)
+                }
+                val elapsedMs = SystemClock.elapsedRealtime() - startedAt
+                main.post {
+                    if (gen != announceGen) {
+                        keepAwake(app)
+                        return@post
+                    }
+                    summarizingAnnouncement = false
+                    val len = result.text?.length ?: 0
+                    val tag = when (result.source) {
+                        NoticeSummary.Source.GEMINI -> "Gemini ${result.model ?: ""}, ${len}자, ${elapsedMs} ms"
+                        NoticeSummary.Source.DIRECT -> "직접 사용, ${len}자"
+                        NoticeSummary.Source.FALLBACK -> "온디바이스 발췌, ${len}자, ${elapsedMs} ms${result.note?.let { " ($it)" }.orEmpty()}"
+                    }
+                    Diagnostics.log(app, "· 보고 요약 ${next.id.ifBlank { "-" }} ($tag)")
+                    // 빈 문자열("")은 요약 없음 확정 표시 — 재큐잉 시 다시 API 를 부르지 않게 한다.
+                    val prepared = next.copy(summary = result.text.orEmpty())
+                    if (shouldDeferAnnouncement()) {
+                        pendingAnnouncements.enqueue(prepared)
+                        Diagnostics.log(app, "· 요약 완료됐으나 사용자 차례라 다시 보류 (큐 ${pendingAnnouncements.size}건)")
+                        keepAwake(app)
+                        return@post
+                    }
+                    speakAnnouncement(app, prepared, silent = Watch.silent(app))
+                }
+            }
+            return
+        }
+        speakAnnouncement(app, next, silent)
+    }
+
+    private fun speakAnnouncement(app: Context, next: Notice, silent: Boolean) {
         val text = Announcer.phrase(listOf(next))
         if (text.isBlank()) {
             drainAnnouncements(app)
@@ -483,7 +544,6 @@ object Conversation {
         }
         announced = text
         announcedAt = SystemClock.elapsedRealtime()
-        val silent = Watch.silent(app)
         Diagnostics.log(app, "· announce ${next.id.ifBlank { "-" }} (${text.length} chars, 남은 큐 ${pendingAnnouncements.size}건)")
         if (silent) {
             Hud.said(text)
@@ -854,7 +914,7 @@ object Conversation {
 
     // 화면이 꺼지면 CPU 가 잠들어 전송 대기 뒤의 전송도, 답을 기다리는 스트림도 멎는다. 할 일이 남은 동안만 깨워 둔다.
     private fun keepAwake(app: Context) {
-        val busy = Listener.listening || mine != Mine.NONE || awaiting > 0 || followUpPending || ackPending || !pendingAnnouncements.isEmpty
+        val busy = Listener.listening || mine != Mine.NONE || awaiting > 0 || followUpPending || ackPending || summarizingAnnouncement || !pendingAnnouncements.isEmpty
         if (busy && wakeLock?.isHeld != true) {
             wakeLock = app.getSystemService(PowerManager::class.java)
                 .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "jarvis:turn").apply { acquire(WAIT_LIMIT_MS + 120_000L) }

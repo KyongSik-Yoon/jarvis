@@ -52,6 +52,13 @@ object Watch {
     fun silent(ctx: Context): Boolean =
         ctx.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean("silent", false)
 
+    /** 다른 세션이 작업을 마쳤을 때 마지막 응답을 1~2문장으로 요약해 함께 읽을지. 기본은 켬. */
+    fun summary(ctx: Context): Boolean =
+        ctx.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean("summary", true)
+
+    fun setSummary(ctx: Context, on: Boolean) =
+        ctx.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean("summary", on).apply()
+
     /** 켠다. 연결이 설정돼 있지 않으면 켜지 않고 false. [silent] 는 시험용이다. */
     fun start(ctx: Context, silent: Boolean = false): Boolean {
         val app = ctx.applicationContext
@@ -65,7 +72,8 @@ object Watch {
 
     fun stop(ctx: Context) {
         val app = ctx.applicationContext
-        app.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().clear().apply()
+        // 요약 설정(summary)은 보고 모드를 껐다 켜도 유지한다.
+        app.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().remove("since").remove("silent").apply()
         generation++
         running = false
         main.post {
