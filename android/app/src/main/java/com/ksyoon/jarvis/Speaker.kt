@@ -53,6 +53,26 @@ enum class A2dpSettleProfile(
     CAR("차량", minTotalMs = 900L, postA2dpMs = 650L, maxWaitMs = 2_000L),
 }
 
+/** 답·보고 낭독 동안 다른 앱의 재생 소리(팟캐스트·영어 학습·음악 등)를 다루는 오디오 포커스 모드. */
+enum class ResponseAudioFocusMode(
+    val id: String,
+    val label: String,
+    val focusGain: Int,
+) {
+    /** 낭독 동안 다른 앱 재생을 잠시 멈추고 끝나면 자동 재개하도록 요청한다(기본값). */
+    PAUSE("pause", "잠시 멈추기", AudioManager.AUDIOFOCUS_GAIN_TRANSIENT),
+    /** 낭독 동안 다른 앱 음량만 작게 줄여(덕킹) 재생을 유지한다. */
+    DUCK("duck", "작게 줄이기(덕킹)", AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK),
+    ;
+
+    companion object {
+        val DEFAULT: ResponseAudioFocusMode = PAUSE
+
+        fun of(id: String?): ResponseAudioFocusMode =
+            entries.firstOrNull { it.id == id } ?: DEFAULT
+    }
+}
+
 /** 응답 음성·신호음 오디오 속성 상수와 진단용 라우팅 이름 변환(JVM 단위 테스트 가능). */
 object SpeakerAudio {
     /**
@@ -61,8 +81,11 @@ object SpeakerAudio {
      */
     const val RESPONSE_USAGE: Int = AudioAttributes.USAGE_MEDIA
     const val RESPONSE_CONTENT_TYPE: Int = AudioAttributes.CONTENT_TYPE_SPEECH
-    /** 차량·음악 재생 중 응답이 자연스럽게 덕킹되고 A2DP 채널이 열리도록 일시 덕킹 포커스를 쓴다. */
-    const val RESPONSE_FOCUS_GAIN: Int = AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK
+    /** 기본 응답 오디오 포커스(일시 정지): 말소리 콘텐츠가 목소리와 섞이지 않게 잠시 멈춘 뒤 끝나면 재개한다. */
+    const val RESPONSE_FOCUS_GAIN: Int = AudioManager.AUDIOFOCUS_GAIN_TRANSIENT
+
+    /** 선택한 응답 오디오 포커스 모드에 대응하는 `AudioManager.AUDIOFOCUS_*` 값을 돌려준다. */
+    fun focusGainFor(mode: ResponseAudioFocusMode): Int = mode.focusGain
 
     /** SCO 해제 직후 차량(HFP→A2DP) 전환을 위한 기본 프로필 상수(하위 호환·테스트 참조용). */
     const val SCO_SETTLE_MIN_TOTAL_MS: Long = 900L
@@ -322,8 +345,22 @@ object Speaker {
         val request: AudioFocusRequest?,
     )
 
+    /** 답·보고 낭독 동안 다른 앱 재생 소리를 어떻게 다룰지(기본: 잠시 멈추기). */
+    fun audioFocusMode(ctx: Context): ResponseAudioFocusMode =
+        ResponseAudioFocusMode.of(
+            ctx.applicationContext.getSharedPreferences(PREFS_VOICE, Context.MODE_PRIVATE)
+                .getString(PREF_AUDIO_FOCUS_MODE, null),
+        )
+
+    fun setAudioFocusMode(ctx: Context, mode: ResponseAudioFocusMode) {
+        ctx.applicationContext.getSharedPreferences(PREFS_VOICE, Context.MODE_PRIVATE)
+            .edit()
+            .putString(PREF_AUDIO_FOCUS_MODE, mode.id)
+            .apply()
+    }
+
     /**
-     * 응답 음성 재생 동안 미디어 일시 덕킹 오디오 포커스를 잡는다(HFP 통화 속성을 쓰지 않는다).
+     * 응답 음성 재생 동안 선택한 모드(잠시 멈추기 / 작게 줄이기)의 미디어 오디오 포커스를 잡는다(HFP 통화 속성을 쓰지 않는다).
      * [deferOnBusy] 가 true 이면 지연 포커스 승인을 허용하고, OS 가 DELAYED/FAILED 를 주면 `granted=false` 로 돌려준다.
      */
     internal fun acquireFocusResult(
@@ -331,15 +368,20 @@ object Speaker {
         deferOnBusy: Boolean = false,
         onDelayedGain: (() -> Unit)? = null,
     ): FocusResult {
-        val am = runCatching { ctx.applicationContext.getSystemService(AudioManager::class.java) }.getOrNull()
+        val app = ctx.applicationContext
+        val am = runCatching { app.getSystemService(AudioManager::class.java) }.getOrNull()
             ?: return FocusResult(granted = true, delayed = false, request = null)
+        val mode = audioFocusMode(app)
         return runCatching {
-            val req = AudioFocusRequest.Builder(SpeakerAudio.RESPONSE_FOCUS_GAIN)
+            val req = AudioFocusRequest.Builder(SpeakerAudio.focusGainFor(mode))
                 .setAudioAttributes(attributes)
                 .setAcceptsDelayedFocusGain(deferOnBusy)
-                .setOnAudioFocusChangeListener { change ->
-                    if (deferOnBusy && change == AudioManager.AUDIOFOCUS_GAIN) onDelayedGain?.invoke()
-                }
+                .setOnAudioFocusChangeListener(
+                    { change ->
+                        if (deferOnBusy && change == AudioManager.AUDIOFOCUS_GAIN) onDelayedGain?.invoke()
+                    },
+                    main,
+                )
                 .build()
             val res = am.requestAudioFocus(req)
             if (!deferOnBusy) {
@@ -349,10 +391,12 @@ object Speaker {
                 AudioManager.AUDIOFOCUS_REQUEST_DELAYED -> FocusResult(granted = false, delayed = true, request = req)
                 else -> FocusResult(granted = false, delayed = false, request = null)
             }
+        }.onFailure {
+            Diagnostics.log(app, "· 오디오 포커스 요청 실패(${mode.id}): ${it.javaClass.simpleName}")
         }.getOrDefault(FocusResult(granted = true, delayed = false, request = null))
     }
 
-    /** 응답 음성 재생 동안 미디어 일시 덕킹 오디오 포커스를 잡는다(기존 즉시 재생 호출용). */
+    /** 응답 음성 재생 동안 미디어 오디오 포커스를 잡는다(기존 즉시 재생 호출용). */
     internal fun acquireFocus(ctx: Context): AudioFocusRequest? = acquireFocusResult(ctx, deferOnBusy = false).request
 
     /** 응답 음성 재생이 끝나면 잡아 둔 오디오 포커스를 즉시 돌려준다. */
@@ -367,7 +411,8 @@ object Speaker {
         val mode = am?.let { SpeakerAudio.audioModeName(it.mode) } ?: "UNKNOWN"
         val comm = am?.let { runCatching { it.communicationDevice }.getOrNull() }?.let { SpeakerAudio.deviceTypeName(it.type) } ?: "none"
         val routed = track?.let { runCatching { it.routedDevice }.getOrNull() }?.let { SpeakerAudio.deviceTypeName(it.type) } ?: "-"
-        return "usage=USAGE_MEDIA content=CONTENT_TYPE_SPEECH mode=$mode comm=$comm routed=$routed"
+        val focus = audioFocusMode(ctx).id
+        return "usage=USAGE_MEDIA content=CONTENT_TYPE_SPEECH mode=$mode comm=$comm routed=$routed focus=$focus"
     }
 
     /**
@@ -660,4 +705,6 @@ object Speaker {
     }
 
     private const val ERROR_LEAD = "[jarvis-error]"
+    private const val PREFS_VOICE = "voice"
+    private const val PREF_AUDIO_FOCUS_MODE = "audioFocusMode"
 }

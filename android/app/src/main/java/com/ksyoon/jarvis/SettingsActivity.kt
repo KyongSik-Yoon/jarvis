@@ -34,6 +34,7 @@ class SettingsActivity : Activity() {
     private lateinit var linkDot: TextView
     private lateinit var linkStatus: TextView
     private lateinit var voiceStatus: TextView
+    private val focusModeButtons = LinkedHashMap<ResponseAudioFocusMode, TextView>()
     private lateinit var wakeWord: Switch
     private lateinit var wakeBluetooth: Switch
     private lateinit var wakeBtExcludeStatus: TextView
@@ -107,6 +108,35 @@ class SettingsActivity : Activity() {
             HudTheme.button(this, "목소리와 신호음", primary = true) { VoicePicker(this) { render() }.show() },
             LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = px(10) },
         )
+        voiceCard.addView(HudTheme.divider(this))
+        voiceCard.addView(note(color = HudColors.ICE, size = 12f).apply {
+            text = "답·보고 낭독 중 다른 앱 소리"
+            setPadding(0, 0, 0, px(6))
+        })
+        val focusRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        ResponseAudioFocusMode.entries.forEachIndexed { idx, m ->
+            val tab = TextView(this).apply {
+                text = m.label
+                textSize = 12f
+                typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+                gravity = Gravity.CENTER
+                setPadding(px(6), px(8), px(6), px(8))
+                isClickable = true
+                setOnClickListener {
+                    Speaker.setAudioFocusMode(this@SettingsActivity, m)
+                    Diagnostics.log(this@SettingsActivity, "· 낭독 중 다른 앱 소리: ${m.label}")
+                    render()
+                }
+            }
+            focusModeButtons[m] = tab
+            focusRow.addView(tab, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply {
+                if (idx > 0) leftMargin = px(6)
+            })
+        }
+        voiceCard.addView(focusRow)
+        voiceCard.addView(note().apply {
+            text = "자비스가 답이나 보고를 읽는 동안 다른 앱(영어 학습·팟캐스트·음악 등) 재생을 잠시 멈출지, 음량만 작게 줄일지 고릅니다. 통화나 다른 앱이 마이크를 쓰는 중에는 기존처럼 낭독을 미룹니다."
+        })
         column.addView(voiceCard)
 
         // 듣기
@@ -430,6 +460,17 @@ class SettingsActivity : Activity() {
             }
             GeminiVoice.hasKey(this) -> "기기 목소리 (Gemini 꺼짐 · 키 ${GeminiVoice.keyCount(this)}개)"
             else -> "기기 목소리 (Gemini 키 없음)"
+        }
+        val curFocus = Speaker.audioFocusMode(this)
+        focusModeButtons.forEach { (m, tab) ->
+            val selected = m == curFocus
+            tab.setTextColor(if (selected) HudColors.ICE else HudColors.DIM)
+            tab.background = HudTheme.rippleRounded(
+                dp,
+                fill = if (selected) HudColors.alpha(HudColors.CYAN, 0.18f) else HudTheme.TERMINAL_BG,
+                stroke = if (selected) HudColors.alpha(HudColors.CYAN, 0.7f) else HudColors.alpha(HudColors.CYAN, 0.2f),
+                radiusDp = 8f,
+            )
         }
         wakeWord.isChecked = WakeWord.isEnabled(this)
         wakeBluetooth.isChecked = WakeWord.bluetoothMic(this)

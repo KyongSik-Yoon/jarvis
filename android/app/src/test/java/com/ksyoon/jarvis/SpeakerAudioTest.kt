@@ -12,10 +12,24 @@ class SpeakerAudioTest {
     fun 응답_오디오_속성은_차량_HFP_전환을_막기_위해_USAGE_MEDIA와_CONTENT_TYPE_SPEECH를_쓴다() {
         assertEquals(AudioAttributes.USAGE_MEDIA, SpeakerAudio.RESPONSE_USAGE)
         assertEquals(AudioAttributes.CONTENT_TYPE_SPEECH, SpeakerAudio.RESPONSE_CONTENT_TYPE)
-        assertEquals(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK, SpeakerAudio.RESPONSE_FOCUS_GAIN)
+        assertEquals(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT, SpeakerAudio.RESPONSE_FOCUS_GAIN)
         assertNotEquals(AudioAttributes.USAGE_ASSISTANT, SpeakerAudio.RESPONSE_USAGE)
         assertNotEquals(AudioAttributes.USAGE_VOICE_COMMUNICATION, SpeakerAudio.RESPONSE_USAGE)
         assertNotEquals(AudioAttributes.USAGE_VOICE_COMMUNICATION_SIGNALLING, SpeakerAudio.RESPONSE_USAGE)
+    }
+
+    @Test
+    fun 응답_오디오_포커스_모드는_기본값이_잠시_멈추기이고_덕킹과_정확히_매핑된다() {
+        assertEquals(ResponseAudioFocusMode.PAUSE, ResponseAudioFocusMode.DEFAULT)
+        assertEquals(ResponseAudioFocusMode.PAUSE, ResponseAudioFocusMode.of(null))
+        assertEquals(ResponseAudioFocusMode.PAUSE, ResponseAudioFocusMode.of("unknown"))
+        assertEquals(ResponseAudioFocusMode.PAUSE, ResponseAudioFocusMode.of("pause"))
+        assertEquals(ResponseAudioFocusMode.DUCK, ResponseAudioFocusMode.of("duck"))
+
+        assertEquals(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT, SpeakerAudio.focusGainFor(ResponseAudioFocusMode.PAUSE))
+        assertEquals(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK, SpeakerAudio.focusGainFor(ResponseAudioFocusMode.DUCK))
+        // 포커스 모드 전환과 무관하게 A2DP 유지를 위한 USAGE_MEDIA 속성은 변하지 않는다.
+        assertEquals(AudioAttributes.USAGE_MEDIA, SpeakerAudio.RESPONSE_USAGE)
     }
 
     @Test
