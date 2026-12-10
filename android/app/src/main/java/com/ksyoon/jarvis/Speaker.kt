@@ -188,7 +188,14 @@ object Speaker {
     private var ready = false
 
     /** 엔진이 뜨기 전에 들어온 말(또는 바인딩 끊김으로 1회 재연결 대기 중인 말). */
-    private data class Pending(val text: String, val lead: Earcon?, val onDone: ((Boolean) -> Unit)?, val retried: Boolean = false)
+    private data class Pending(
+        val text: String,
+        val lead: Earcon?,
+        val onDone: ((Boolean) -> Unit)?,
+        val retried: Boolean = false,
+        val deferOnFocusBusy: Boolean = false,
+        val onDeferred: ((AudioFocusRequest?) -> Unit)? = null,
+    )
     private val waiting = ArrayDeque<Pending>()
 
     /** 현재 엔진에 넘겨 진행 중인 발화 정보(재생 시작 전 바인더 단절 시 1회 재연결 재시도에 쓴다). */
@@ -308,17 +315,45 @@ object Speaker {
         }
     }
 
-    /** 응답 음성 재생 동안 미디어 일시 덕킹 오디오 포커스를 잡는다(HFP 통화 속성을 쓰지 않는다). */
-    internal fun acquireFocus(ctx: Context): AudioFocusRequest? = runCatching {
-        val am = ctx.applicationContext.getSystemService(AudioManager::class.java) ?: return null
-        val req = AudioFocusRequest.Builder(SpeakerAudio.RESPONSE_FOCUS_GAIN)
-            .setAudioAttributes(attributes)
-            .setAcceptsDelayedFocusGain(false)
-            .setOnAudioFocusChangeListener { }
-            .build()
-        am.requestAudioFocus(req)
-        req
-    }.getOrNull()
+    /** 오디오 포커스 요청 결과(지연 승인/거절 시 재생을 강행하지 않고 보류할 수 있게 구분한다). */
+    internal data class FocusResult(
+        val granted: Boolean,
+        val delayed: Boolean,
+        val request: AudioFocusRequest?,
+    )
+
+    /**
+     * 응답 음성 재생 동안 미디어 일시 덕킹 오디오 포커스를 잡는다(HFP 통화 속성을 쓰지 않는다).
+     * [deferOnBusy] 가 true 이면 지연 포커스 승인을 허용하고, OS 가 DELAYED/FAILED 를 주면 `granted=false` 로 돌려준다.
+     */
+    internal fun acquireFocusResult(
+        ctx: Context,
+        deferOnBusy: Boolean = false,
+        onDelayedGain: (() -> Unit)? = null,
+    ): FocusResult {
+        val am = runCatching { ctx.applicationContext.getSystemService(AudioManager::class.java) }.getOrNull()
+            ?: return FocusResult(granted = true, delayed = false, request = null)
+        return runCatching {
+            val req = AudioFocusRequest.Builder(SpeakerAudio.RESPONSE_FOCUS_GAIN)
+                .setAudioAttributes(attributes)
+                .setAcceptsDelayedFocusGain(deferOnBusy)
+                .setOnAudioFocusChangeListener { change ->
+                    if (deferOnBusy && change == AudioManager.AUDIOFOCUS_GAIN) onDelayedGain?.invoke()
+                }
+                .build()
+            val res = am.requestAudioFocus(req)
+            if (!deferOnBusy) {
+                FocusResult(granted = true, delayed = false, request = req)
+            } else when (res) {
+                AudioManager.AUDIOFOCUS_REQUEST_GRANTED -> FocusResult(granted = true, delayed = false, request = req)
+                AudioManager.AUDIOFOCUS_REQUEST_DELAYED -> FocusResult(granted = false, delayed = true, request = req)
+                else -> FocusResult(granted = false, delayed = false, request = null)
+            }
+        }.getOrDefault(FocusResult(granted = true, delayed = false, request = null))
+    }
+
+    /** 응답 음성 재생 동안 미디어 일시 덕킹 오디오 포커스를 잡는다(기존 즉시 재생 호출용). */
+    internal fun acquireFocus(ctx: Context): AudioFocusRequest? = acquireFocusResult(ctx, deferOnBusy = false).request
 
     /** 응답 음성 재생이 끝나면 잡아 둔 오디오 포커스를 즉시 돌려준다. */
     internal fun releaseFocus(ctx: Context, req: AudioFocusRequest?) {
@@ -338,9 +373,18 @@ object Speaker {
     /**
      * [text] 를 말한다. [lead] 가 있으면 그 신호음을 먼저 울리고 말한다(지금은 오류만).
      * 다 말했거나 [stop] 으로 끊겼으면 [onDone] 을 메인 스레드에서 한 번 부른다(끝까지 다 말했으면 true, 끊겼거나 실패면 false).
+     * [deferOnFocusBusy] 가 true 이고 오디오 포커스가 지연·거절되면 재생하지 않고 [onDeferred] 를 부른다.
      * Gemini 목소리가 켜져 있으면 그쪽으로([GeminiVoice]), 아니면(또는 [cloud] 가 false 면) 기기 목소리로.
      */
-    fun say(ctx: Context, text: String, lead: Earcon? = null, cloud: Boolean = true, onDone: ((Boolean) -> Unit)? = null) {
+    fun say(
+        ctx: Context,
+        text: String,
+        lead: Earcon? = null,
+        cloud: Boolean = true,
+        deferOnFocusBusy: Boolean = false,
+        onDeferred: ((AudioFocusRequest?) -> Unit)? = null,
+        onDone: ((Boolean) -> Unit)? = null,
+    ) {
         if (Diagnostics.quiet || text.isBlank()) {
             // 소리 없는 시험은 Gemini 도 부르지 않는다: 시험 턴의 실제 답을 바깥으로 보내지 않는다.
             if (text.isNotBlank()) Hud.said(text)
@@ -352,13 +396,20 @@ object Speaker {
         if (cloud && GeminiVoice.ready(ctx)) {
             // Gemini 가 실패하면 기기 목소리로 넘긴다: 그때 엔진이 바로 말할 수 있게 미리 띄워 둔다.
             start(ctx)
-            return GeminiVoice.say(ctx, text, lead, onDone)
+            return GeminiVoice.say(ctx, text, lead, onDone, deferOnFocusBusy, onDeferred)
         }
-        sayOnDevice(ctx, text, lead, onDone)
+        sayOnDevice(ctx, text, lead, deferOnFocusBusy, onDeferred, onDone)
     }
 
     /** 기기의 TTS 엔진으로 말한다. */
-    internal fun sayOnDevice(ctx: Context, text: String, lead: Earcon? = null, onDone: ((Boolean) -> Unit)? = null) {
+    internal fun sayOnDevice(
+        ctx: Context,
+        text: String,
+        lead: Earcon? = null,
+        deferOnFocusBusy: Boolean = false,
+        onDeferred: ((AudioFocusRequest?) -> Unit)? = null,
+        onDone: ((Boolean) -> Unit)? = null,
+    ) {
         val app = ctx.applicationContext
         appContext = app
         if (Diagnostics.quiet || text.isBlank()) {
@@ -371,7 +422,7 @@ object Speaker {
         val needSettle = SpeakerAudio.shouldWaitForA2dp(audioRouteSnapshot(app), lastBtScoReleasedAt, now, currentSettleProfile(app))
         if (needSettle) {
             // 메인 스레드를 막지 않고 백그라운드에서 A2DP 복귀·안정화를 기다린 뒤 TTS 를 시작한다.
-            val p = Pending(text, lead, onDone)
+            val p = Pending(text, lead, onDone, deferOnFocusBusy = deferOnFocusBusy, onDeferred = onDeferred)
             waiting += p
             thread(name = "tts-a2dp-wait", isDaemon = true) {
                 awaitBluetoothA2dpReady(app) { gen != ttsSpeakGen }
@@ -390,7 +441,7 @@ object Speaker {
             }
             return
         }
-        val p = Pending(text, lead, onDone)
+        val p = Pending(text, lead, onDone, deferOnFocusBusy = deferOnFocusBusy, onDeferred = onDeferred)
         val engine = tts
         if (engine != null && ready) {
             Diagnostics.log(app, "· TTS 재생: ${describeAudioRoute(app)}")
@@ -541,7 +592,19 @@ object Speaker {
     }.getOrDefault(emptyList())
 
     private fun speak(app: Context, t: TextToSpeech, pending: Pending) {
-        if (ttsFocusRequest == null) ttsFocusRequest = acquireFocus(app)
+        if (ttsFocusRequest == null) {
+            val focus = acquireFocusResult(
+                app,
+                deferOnBusy = pending.deferOnFocusBusy,
+                onDelayedGain = ExternalAudio::onDelayedFocusGranted,
+            )
+            if (pending.deferOnFocusBusy && !focus.granted) {
+                val delayedReq = if (focus.delayed) focus.request else null
+                pending.onDeferred?.let { main.post { it(delayedReq) } }
+                return
+            }
+            ttsFocusRequest = focus.request
+        }
         val id = "jarvis-${System.nanoTime()}"
         if (pending.lead == Earcon.ERROR && errorLead) t.playEarcon(ERROR_LEAD, TextToSpeech.QUEUE_ADD, null, "$id-lead")
         texts[id] = pending.text

@@ -386,6 +386,7 @@ class WakeWordService : Service() {
             commDeviceHeld = false
         }
         if (r != null) {
+            activeRecorderSessionId = AudioManager.AUDIO_SESSION_ID_GENERATE
             runCatching { r.stop() }
             runCatching { r.release() }
         }
@@ -455,6 +456,7 @@ class WakeWordService : Service() {
                     false
                 } else {
                     recorder = rec
+                    activeRecorderSessionId = rec.audioSessionId
                     true
                 }
             }
@@ -630,6 +632,10 @@ class WakeWordService : Service() {
             private set
 
         @Volatile var bluetoothActive = false
+            private set
+
+        /** 현재 호출어 감지용 AudioRecord 의 오디오 세션 ID(타 앱 마이크 녹음 판별 시 자비스 자신을 제외). */
+        @Volatile var activeRecorderSessionId: Int = AudioManager.AUDIO_SESSION_ID_GENERATE
             private set
 
         @Volatile var mediaYielding = false

@@ -435,11 +435,20 @@ object GeminiVoice {
 
     // ── 말하기 ────────────────────────────────────────────
 
-    private class Item(val text: String, val lead: Earcon?, val onDone: ((Boolean) -> Unit)?, val queuedAt: Long = SystemClock.elapsedRealtime())
+    private class Item(
+        val text: String,
+        val lead: Earcon?,
+        val onDone: ((Boolean) -> Unit)?,
+        val deferOnFocusBusy: Boolean = false,
+        val onDeferred: ((android.media.AudioFocusRequest?) -> Unit)? = null,
+        val queuedAt: Long = SystemClock.elapsedRealtime(),
+    )
 
     /** 지금 하는 말 하나. [Speaker.stop] 이 끊을 수 있게 연결·스트림·재생기를 들고 있다. */
     private class Job {
         @Volatile var cancelled = false
+        @Volatile var deferred = false
+        @Volatile var deferredFocus: android.media.AudioFocusRequest? = null
         @Volatile var track: AudioTrack? = null
         val connections: MutableSet<HttpURLConnection> = Collections.synchronizedSet(HashSet())
         val streams: MutableSet<PcmStreamBuffer> = Collections.synchronizedSet(HashSet())
@@ -468,10 +477,17 @@ object GeminiVoice {
     val busy: Boolean get() = pending.get() > 0
 
     /** [text] 를 Gemini 목소리로. 메인 스레드에서 부른다. [onDone] 은 다 말했거나 끊겼을 때 메인 스레드에서 한 번. */
-    fun say(ctx: Context, text: String, lead: Earcon?, onDone: ((Boolean) -> Unit)?) {
+    fun say(
+        ctx: Context,
+        text: String,
+        lead: Earcon?,
+        onDone: ((Boolean) -> Unit)?,
+        deferOnFocusBusy: Boolean = false,
+        onDeferred: ((android.media.AudioFocusRequest?) -> Unit)? = null,
+    ) {
         val app = ctx.applicationContext
         pending.incrementAndGet()
-        items += Item(text, lead, onDone)
+        items += Item(text, lead, onDone, deferOnFocusBusy, onDeferred)
         if (worker?.isAlive != true) worker = thread(name = "gemini-voice", isDaemon = true) { loop(app) }
     }
 
@@ -505,7 +521,12 @@ object GeminiVoice {
                 lock.takeIf { it.isHeld }?.release()
                 // Hud.silent() 가 깨우는 리스너(WakeWordService 등)가 Speaker.busy == false 를 보도록 먼저 줄인다.
                 if (pending.decrementAndGet() <= 0) Hud.silent()
-                finish(item, completed && !job.cancelled, decrement = false)
+                if (job.deferred && !job.cancelled && item.onDeferred != null) {
+                    val req = job.deferredFocus
+                    main.post { item.onDeferred.invoke(req) }
+                } else {
+                    finish(item, completed && !job.cancelled, decrement = false)
+                }
             }
         }
     }
@@ -525,7 +546,7 @@ object GeminiVoice {
     private fun speak(app: Context, item: Item, job: Job): Boolean {
         val startedAt = SystemClock.elapsedRealtime()
         ensureLoaded(app)
-        if (keyPool.isEmpty()) return onDevice(app, item.text, item.lead, job, "키가 없음")
+        if (keyPool.isEmpty()) return onDevice(app, item.text, item.lead, job, "키가 없음", item.deferOnFocusBusy)
         val preset = preset(app)
         val model = model(app)
         val dsp = dspMode(app)
@@ -576,7 +597,17 @@ object GeminiVoice {
             if (item.lead == null && !buffers[0].isFinished && !job.cancelled) {
                 Speaker.awaitBluetoothA2dpReady(app) { job.cancelled }
                 if (job.cancelled) return false
-                focusReq = Speaker.acquireFocus(app)
+                val focus = Speaker.acquireFocusResult(
+                    app,
+                    deferOnBusy = item.deferOnFocusBusy,
+                    onDelayedGain = ExternalAudio::onDelayedFocusGranted,
+                )
+                if (item.deferOnFocusBusy && !focus.granted) {
+                    job.deferred = true
+                    job.deferredFocus = if (focus.delayed) focus.request else null
+                    return false
+                }
+                focusReq = focus.request
                 val t = newTrack(GeminiTts.DEFAULT_RATE).also { track = it; job.track = it }
                 val warm = GeminiTts.warmUpPcm(GeminiTts.DEFAULT_RATE, LEAD_IN_IDLE_MS)
                 if (warm.isNotEmpty()) {
@@ -592,7 +623,10 @@ object GeminiVoice {
                     if (job.cancelled) return false
                     // 아직 실제 음성 출력 전(선행 워밍업만 나간 상태)이면 워밍업 종료를 기다리지 않고 곧바로 폴백한다.
                     val drainFrames = if (firstSound < 0) 0L else frames
-                    return fallbackToOnDevice(app, parts, i, tasks, buffers, job, track, drainFrames, map, e)
+                    return fallbackToOnDevice(
+                        app, parts, i, tasks, buffers, job, track, drainFrames, map, e,
+                        deferOnFocusBusy = item.deferOnFocusBusy && firstSound < 0,
+                    )
                 }
                 if (job.cancelled) return false
                 if (track != null && track!!.sampleRate != header.sampleRate) {
@@ -608,7 +642,19 @@ object GeminiVoice {
                 if (isNewTrack) {
                     Speaker.awaitBluetoothA2dpReady(app) { job.cancelled }
                     if (job.cancelled) return false
-                    if (focusReq == null) focusReq = Speaker.acquireFocus(app)
+                    if (focusReq == null) {
+                        val focus = Speaker.acquireFocusResult(
+                            app,
+                            deferOnBusy = item.deferOnFocusBusy,
+                            onDelayedGain = ExternalAudio::onDelayedFocusGranted,
+                        )
+                        if (item.deferOnFocusBusy && !focus.granted) {
+                            job.deferred = true
+                            job.deferredFocus = if (focus.delayed) focus.request else null
+                            return false
+                        }
+                        focusReq = focus.request
+                    }
                 }
                 val t = track ?: newTrack(header.sampleRate).also { track = it; job.track = it }
                 if (isNewTrack || (i == 0 && prewarmed)) {
@@ -709,6 +755,7 @@ object GeminiVoice {
         map: List<LongArray>,
         error: Throwable,
         midStreamPiece: Int? = null,
+        deferOnFocusBusy: Boolean = false,
     ): Boolean {
         val why = unwrap(error)
         val brief = (why as? GeminiError)?.let { "${it.status} ${it.brief}" } ?: "${why.javaClass.simpleName} ${why.message.orEmpty().take(80)}"
@@ -739,7 +786,7 @@ object GeminiVoice {
         }
         val label = if (midStreamPiece != null) "조각 $midStreamPiece/${parts.size} 중간 끊김" else "조각 ${fallbackFromIndex + 1}/${parts.size} 실패"
         // 신호음은 이미 울렸다.
-        return onDevice(app, rest, null, job, "$label: $brief ($waitHint)")
+        return onDevice(app, rest, null, job, "$label: $brief ($waitHint)", deferOnFocusBusy)
     }
 
     /** 조각을 100ms 씩 쓴다: 끊으라는 말에 곧 멈출 수 있게. 쓰는 사이사이 읽는 위치를 HUD 에 알린다. */
@@ -798,21 +845,38 @@ object GeminiVoice {
     }
 
     /** 기기 목소리로 넘기고 그 말이 끝날 때까지 기다린다(다음 말이 먼저 나오지 않게). */
-    private fun onDevice(app: Context, text: String, lead: Earcon?, job: Job, why: String): Boolean {
+    private fun onDevice(
+        app: Context,
+        text: String,
+        lead: Earcon?,
+        job: Job,
+        why: String,
+        deferOnFocusBusy: Boolean = false,
+    ): Boolean {
         Diagnostics.log(app, "· Gemini: $why — 기기 목소리로")
         if (job.cancelled || text.isBlank()) return false
         val done = CountDownLatch(1)
         val completed = java.util.concurrent.atomic.AtomicBoolean(false)
         main.post {
-            Speaker.sayOnDevice(app, text, lead) { ok ->
+            Speaker.sayOnDevice(
+                app,
+                text,
+                lead,
+                deferOnFocusBusy = deferOnFocusBusy,
+                onDeferred = { delayedReq ->
+                    job.deferred = true
+                    job.deferredFocus = delayedReq
+                    done.countDown()
+                },
+            ) { ok ->
                 completed.set(ok)
                 done.countDown()
             }
         }
         val until = SystemClock.elapsedRealtime() + text.length * 400L + 20_000
         while (!job.cancelled && SystemClock.elapsedRealtime() < until && !done.await(200, TimeUnit.MILLISECONDS)) Unit
-        val ok = completed.get() && !job.cancelled
-        Diagnostics.log(app, "· Gemini: 기기 목소리 폴백 종료 (completed=$ok, cancelled=${job.cancelled})")
+        val ok = completed.get() && !job.cancelled && !job.deferred
+        Diagnostics.log(app, "· Gemini: 기기 목소리 폴백 종료 (completed=$ok, deferred=${job.deferred}, cancelled=${job.cancelled})")
         return ok
     }
 

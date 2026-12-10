@@ -446,10 +446,12 @@ object Conversation {
 
     /** 보고 모드가 꺼지면 아직 읽지 않은 대기 보고 알림 큐와 진행 중인 요약을 비운다. */
     fun clearPendingAnnouncements(ctx: Context) {
+        val app = ctx.applicationContext
         announceGen++
         summarizingAnnouncement = false
         pendingAnnouncements.clear()
-        keepAwake(ctx.applicationContext)
+        if (held.isEmpty()) ExternalAudio.stopWatching(app)
+        keepAwake(app)
     }
 
     /** 보고 모드 단일 문구 알림(호환용). */
@@ -471,7 +473,7 @@ object Conversation {
         speakerBusy = Speaker.busy,
     )
 
-    /** 대화·이어 듣기·말하기가 모두 끝난 유휴 상태일 때 대기 중인 보고 알림을 큐에서 한 건 꺼내(필요 시 요약 후) 읽는다. */
+    /** 대화·이어 듣기·말하기·외부 오디오 점유가 모두 끝난 유휴 상태일 때 대기 중인 보고 알림을 큐에서 한 건 꺼내(필요 시 요약 후) 읽는다. */
     private fun drainAnnouncements(app: Context) {
         if (summarizingAnnouncement || pendingAnnouncements.isEmpty) {
             keepAwake(app)
@@ -481,8 +483,16 @@ object Conversation {
             keepAwake(app)
             return
         }
-        val next = pendingAnnouncements.poll() ?: return
         val silent = Watch.silent(app)
+        if (!silent) {
+            ExternalAudio.busyReason(app)?.let { reason ->
+                Diagnostics.log(app, "· 보고 알림 보류 (외부 오디오: $reason, 큐 ${pendingAnnouncements.size}건)")
+                ExternalAudio.watchUntilClear(app) { flushExternalDeferred(app) }
+                keepAwake(app)
+                return
+            }
+        }
+        val next = pendingAnnouncements.poll() ?: return
         val rawDetail = next.detail
         val needSummary = next.kind == Notice.Kind.DONE &&
             !next.jarvis &&
@@ -522,13 +532,17 @@ object Conversation {
                     Diagnostics.log(app, "· 보고 요약 ${next.id.ifBlank { "-" }} ($tag)")
                     // 빈 문자열("")은 요약 없음 확정 표시 — 재큐잉 시 다시 API 를 부르지 않게 한다.
                     val prepared = next.copy(summary = result.text.orEmpty())
-                    if (shouldDeferAnnouncement()) {
+                    val nowSilent = Watch.silent(app)
+                    val extReason = if (nowSilent) null else ExternalAudio.busyReason(app)
+                    if (shouldDeferAnnouncement() || extReason != null) {
                         pendingAnnouncements.enqueue(prepared)
-                        Diagnostics.log(app, "· 요약 완료됐으나 사용자 차례라 다시 보류 (큐 ${pendingAnnouncements.size}건)")
+                        val why = extReason?.let { "외부 오디오: $it" } ?: "사용자 차례"
+                        Diagnostics.log(app, "· 요약 완료됐으나 $why 라 다시 보류 (큐 ${pendingAnnouncements.size}건)")
+                        if (extReason != null) ExternalAudio.watchUntilClear(app) { flushExternalDeferred(app) }
                         keepAwake(app)
                         return@post
                     }
-                    speakAnnouncement(app, prepared, silent = Watch.silent(app))
+                    speakAnnouncement(app, prepared, silent = nowSilent)
                 }
             }
             return
@@ -550,9 +564,67 @@ object Conversation {
             Diagnostics.log(app, "· (소리 없이) ${text.length} chars")
             drainAnnouncements(app)
         } else {
-            say(app, text, silent = false, lead = null, followUp = false, handsFree = false)
+            say(
+                app,
+                text,
+                silent = false,
+                lead = null,
+                followUp = false,
+                handsFree = false,
+                deferOnFocusBusy = true,
+                onFocusDeferred = { delayedReq ->
+                    pendingAnnouncements.enqueue(next)
+                    val tag = if (delayedReq != null) "오디오 포커스 지연" else "오디오 포커스 거절"
+                    Diagnostics.log(app, "· 보고 알림 보류 ($tag, 큐 ${pendingAnnouncements.size}건)")
+                    ExternalAudio.watchUntilClear(app, delayedReq) { flushExternalDeferred(app) }
+                    keepAwake(app)
+                },
+            )
         }
         keepAwake(app)
+    }
+
+    /** 외부 오디오 점유(통화·타 앱 마이크·독점 포커스)가 풀린 뒤 보류해 둔 답과 보고 알림을 차례대로 재생한다. */
+    private fun flushExternalDeferred(app: Context) {
+        if (!Listener.listening && mine == Mine.NONE && !ackPending && !followUpPending) {
+            flushHeld(app)
+        }
+        drainAnnouncements(app)
+        keepAwake(app)
+    }
+
+    private fun flushHeld(app: Context) {
+        if (held.isEmpty()) return
+        val nonSilent = held.any { !it.silent }
+        if (nonSilent) {
+            ExternalAudio.busyReason(app)?.let { reason ->
+                Diagnostics.log(app, "· 붙잡아 둔 답 ${held.size}건 계속 보류 (외부 오디오: $reason)")
+                ExternalAudio.watchUntilClear(app) { flushExternalDeferred(app) }
+                return
+            }
+        }
+        val waiting = held.toList()
+        held.clear()
+        Diagnostics.log(app, "· 붙잡아 둔 답 ${waiting.size}개를 읽음")
+        waiting.forEach { line ->
+            say(
+                app,
+                line.text,
+                line.silent,
+                line.lead,
+                line.followUp,
+                line.handsFree,
+                line.closing,
+                deferOnFocusBusy = !line.silent && line.lead != Earcon.ERROR,
+                onFocusDeferred = { delayedReq ->
+                    held += line
+                    val tag = if (delayedReq != null) "오디오 포커스 지연" else "오디오 포커스 거절"
+                    Diagnostics.log(app, "· 답 보류 ($tag, 대기 ${held.size}건)")
+                    ExternalAudio.watchUntilClear(app, delayedReq) { flushExternalDeferred(app) }
+                    keepAwake(app)
+                },
+            )
+        }
     }
 
     /**
@@ -793,10 +865,7 @@ object Conversation {
             Diagnostics.quiet = false
             Diagnostics.log(app, "· 소리 없는 시험 차례 끝")
         }
-        val waiting = held.toList()
-        held.clear()
-        if (waiting.isNotEmpty()) Diagnostics.log(app, "· 붙잡아 둔 답 ${waiting.size}개를 읽음")
-        waiting.forEach { say(app, it.text, it.silent, it.lead, it.followUp, it.handsFree, it.closing) }
+        flushHeld(app)
         drainAnnouncements(app)
         keepAwake(app)
     }
@@ -810,10 +879,37 @@ object Conversation {
         handsFree: Boolean = false,
         closing: Boolean = false,
     ) {
+        val line = Line(text, silent, lead, followUp, handsFree, closing)
         if (Listener.listening || mine != Mine.NONE || ackPending || followUpPending) {
-            held += Line(text, silent, lead, followUp, handsFree, closing)
+            held += line
             Diagnostics.log(app, "· 사용자 차례라 답을 붙잡아 둠 (${if (Listener.listening) "듣는 중" else if (ackPending) "호출 응답" else if (followUpPending) "이어 듣기 대기" else mine.name})")
-        } else say(app, text, silent, lead, followUp, handsFree, closing)
+            return
+        }
+        val extReason = if (!silent && lead != Earcon.ERROR) ExternalAudio.busyReason(app) else null
+        if (extReason != null) {
+            held += line
+            Diagnostics.log(app, "· 답 보류 (외부 오디오: $extReason, 대기 ${held.size}건)")
+            ExternalAudio.watchUntilClear(app) { flushExternalDeferred(app) }
+            keepAwake(app)
+            return
+        }
+        say(
+            app,
+            text,
+            silent,
+            lead,
+            followUp,
+            handsFree,
+            closing,
+            deferOnFocusBusy = !silent && lead != Earcon.ERROR,
+            onFocusDeferred = { delayedReq ->
+                held += line
+                val tag = if (delayedReq != null) "오디오 포커스 지연" else "오디오 포커스 거절"
+                Diagnostics.log(app, "· 답 보류 ($tag, 대기 ${held.size}건)")
+                ExternalAudio.watchUntilClear(app, delayedReq) { flushExternalDeferred(app) }
+                keepAwake(app)
+            },
+        )
     }
 
     private fun say(
@@ -824,6 +920,8 @@ object Conversation {
         followUp: Boolean = false,
         handsFree: Boolean = false,
         closing: Boolean = false,
+        deferOnFocusBusy: Boolean = false,
+        onFocusDeferred: ((android.media.AudioFocusRequest?) -> Unit)? = null,
     ) {
         val now = SystemClock.elapsedRealtime()
         val isError = lead == Earcon.ERROR
@@ -841,7 +939,20 @@ object Conversation {
             drainAnnouncements(app)
         } else {
             val gen = followUpGen
-            Speaker.say(app, text, lead) { completed ->
+            Speaker.say(
+                app,
+                text,
+                lead,
+                deferOnFocusBusy = deferOnFocusBusy,
+                onDeferred = { delayedReq ->
+                    // 재생하지 않고 보류됐으므로 직후 재개 시 중복 억제(10초)에 걸리지 않게 되돌린다.
+                    if (lastSaid == text) {
+                        lastSaid = ""
+                        lastSaidAt = 0L
+                    }
+                    onFocusDeferred?.invoke(delayedReq)
+                },
+            ) { completed ->
                 if (!followUp) {
                     if (completed) drainAnnouncements(app)
                     return@say
@@ -913,8 +1024,10 @@ object Conversation {
     )
 
     // 화면이 꺼지면 CPU 가 잠들어 전송 대기 뒤의 전송도, 답을 기다리는 스트림도 멎는다. 할 일이 남은 동안만 깨워 둔다.
+    // 외부 통화·타 앱 마이크 대기 중에는 장시간 WakeLock 을 쥐지 않고 AudioManager 콜백이 왔을 때 다시 깨운다.
     private fun keepAwake(app: Context) {
-        val busy = Listener.listening || mine != Mine.NONE || awaiting > 0 || followUpPending || ackPending || summarizingAnnouncement || !pendingAnnouncements.isEmpty
+        val hasPendingNotWaitingExternal = !pendingAnnouncements.isEmpty && !ExternalAudio.watching
+        val busy = Listener.listening || mine != Mine.NONE || awaiting > 0 || followUpPending || ackPending || summarizingAnnouncement || hasPendingNotWaitingExternal
         if (busy && wakeLock?.isHeld != true) {
             wakeLock = app.getSystemService(PowerManager::class.java)
                 .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "jarvis:turn").apply { acquire(WAIT_LIMIT_MS + 120_000L) }
