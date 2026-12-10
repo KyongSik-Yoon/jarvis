@@ -301,4 +301,144 @@ class TurnPolicyTest {
         assertTrue(TurnPolicy.shouldKeepScreenOn(listening = true, followUpPending = true))
         assertFalse(TurnPolicy.shouldKeepScreenOn(listening = false, followUpPending = false))
     }
+
+    @Test
+    fun 질문이나_확인_요청으로_끝나는_보고_문구만_정확히_감지한다() {
+        val questions = listOf(
+            "jarvis, 작업을 마쳤습니다. 커밋하고 푸시할까요?",
+            "jarvis, 작업을 마쳤습니다. 커밋하고 푸시할까요？",
+            "jarvis, 작업을 마쳤습니다. \"이대로 진행할까요?\"",
+            "jarvis, 작업을 마쳤습니다. 커밋하고 푸시할까요.",
+            "jarvis, 작업을 마쳤습니다. 다음 단계로 진행하시겠습니까.",
+            "jarvis, 작업을 마쳤습니다. 어떤 방식으로 진행할지 알려 주세요.",
+            "jarvis, 작업을 마쳤습니다. 진행 여부를 확인해주세요.",
+            "jarvis, 작업을 마쳤습니다. 배포 여부를 선택해 주세요.",
+            "jarvis, 작업을 마쳤습니다. 승인 여부 확인 부탁드립니다.",
+            "Build passed. Push now?",
+        )
+        for (q in questions) {
+            assertTrue("질문·확인으로 감지돼야 함: $q", TurnPolicy.looksLikeQuestion(q))
+        }
+
+        val statements = listOf(
+            "",
+            "   ",
+            "jarvis, 작업을 마쳤습니다.",
+            "jarvis, 작업을 마쳤습니다. 빌드와 단위 테스트를 모두 통과했습니다.",
+            "jarvis, 작업을 마쳤습니다. 수정 후 커밋하고 푸시했습니다.",
+            "jarvis, 작업을 마쳤습니다. 변경 사항을 정리해 두었습니다.",
+            "jarvis, 작업을 마쳤습니다. 자세한 로그는 참고 부탁드립니다.",
+            "jarvis, 작업을 마쳤습니다. 요약 내용 이하 생략.",
+        )
+        for (s in statements) {
+            assertFalse("일반 완료로 분류돼야 함: $s", TurnPolicy.looksLikeQuestion(s))
+        }
+    }
+
+    @Test
+    fun 보고_알림_이어_듣기는_질문이나_BLOCKED이고_대기열의_마지막일_때만_연다() {
+        // 단일 질문형 완료 보고
+        assertTrue(
+            TurnPolicy.shouldFollowUpAnnouncement(
+                optionEnabled = true,
+                silent = false,
+                kind = Notice.Kind.DONE,
+                spokenText = "jarvis, 작업을 마쳤습니다. 커밋하고 푸시할까요?",
+                hasMoreQueued = false,
+            ),
+        )
+        // 확인 대기(BLOCKED) 보고는 문구가 물음표로 끝나지 않아도 연다(예: 도구 실행 허락).
+        assertTrue(
+            TurnPolicy.shouldFollowUpAnnouncement(
+                optionEnabled = true,
+                silent = false,
+                kind = Notice.Kind.BLOCKED,
+                spokenText = "demo-api의 claude-1, 확인을 기다립니다. Bash 실행을 허락할지 기다립니다",
+                hasMoreQueued = false,
+            ),
+        )
+        // 대기열에 보고가 남아 있으면 질문이나 BLOCKED 여도 중간에는 열지 않는다.
+        assertFalse(
+            TurnPolicy.shouldFollowUpAnnouncement(
+                optionEnabled = true,
+                silent = false,
+                kind = Notice.Kind.BLOCKED,
+                spokenText = "demo-api의 claude-1, 확인을 기다립니다. 진행할까요?",
+                hasMoreQueued = true,
+            ),
+        )
+        assertFalse(
+            TurnPolicy.shouldFollowUpAnnouncement(
+                optionEnabled = true,
+                silent = false,
+                kind = Notice.Kind.DONE,
+                spokenText = "jarvis, 작업을 마쳤습니다. 푸시할까요?",
+                hasMoreQueued = true,
+            ),
+        )
+        // 앞선 연속 보고에 질문·확인이 있었으면 마지막 일반 완료 보고 뒤에 이어 듣기를 연다.
+        assertTrue(
+            TurnPolicy.shouldFollowUpAnnouncement(
+                optionEnabled = true,
+                silent = false,
+                kind = Notice.Kind.DONE,
+                spokenText = "web-app, 작업을 마쳤습니다. 빌드를 끝냈습니다.",
+                hasMoreQueued = false,
+                priorQuestionInBatch = true,
+            ),
+        )
+        // 일반 완료 보고 단독이면 열지 않는다.
+        assertFalse(
+            TurnPolicy.shouldFollowUpAnnouncement(
+                optionEnabled = true,
+                silent = false,
+                kind = Notice.Kind.DONE,
+                spokenText = "jarvis, 작업을 마쳤습니다. 빌드를 통과했습니다.",
+                hasMoreQueued = false,
+            ),
+        )
+        // 옵션이 꺼져 있거나 소리 없는 시험이면 열지 않는다.
+        assertFalse(
+            TurnPolicy.shouldFollowUpAnnouncement(
+                optionEnabled = false,
+                silent = false,
+                kind = Notice.Kind.BLOCKED,
+                spokenText = "jarvis, 확인을 기다립니다. 진행할까요?",
+                hasMoreQueued = false,
+            ),
+        )
+        assertFalse(
+            TurnPolicy.shouldFollowUpAnnouncement(
+                optionEnabled = true,
+                silent = true,
+                kind = Notice.Kind.BLOCKED,
+                spokenText = "jarvis, 확인을 기다립니다. 진행할까요?",
+                hasMoreQueued = false,
+            ),
+        )
+    }
+
+    @Test
+    fun 연속_보고_맥락은_유효_시간_내_최대_3건까지_누적하고_단일_보고는_그대로_둔다() {
+        val first = TurnPolicy.appendAnnouncedContext("", "세션1, 확인을 기다립니다. 푸시할까요?", withinWindow = false)
+        assertEquals("세션1, 확인을 기다립니다. 푸시할까요?", first)
+
+        // 유효 시간 내 두 번째 보고가 오면 구분자로 이어 붙인다.
+        val second = TurnPolicy.appendAnnouncedContext(first, "세션2, 작업을 마쳤습니다.", withinWindow = true)
+        assertEquals("세션1, 확인을 기다립니다. 푸시할까요? / 세션2, 작업을 마쳤습니다.", second)
+
+        // 직전과 같은 문구는 중복 추가하지 않는다.
+        assertEquals(second, TurnPolicy.appendAnnouncedContext(second, "세션2, 작업을 마쳤습니다.", withinWindow = true))
+
+        // 최대 3건까지만 유지한다.
+        val third = TurnPolicy.appendAnnouncedContext(second, "세션3, 작업을 마쳤습니다.", withinWindow = true)
+        val fourth = TurnPolicy.appendAnnouncedContext(third, "세션4, 작업을 마쳤습니다.", withinWindow = true)
+        assertEquals("세션2, 작업을 마쳤습니다. / 세션3, 작업을 마쳤습니다. / 세션4, 작업을 마쳤습니다.", fourth)
+
+        // 유효 시간이 지나면 새 보고 하나만 남긴다.
+        assertEquals(
+            "세션5, 작업을 마쳤습니다.",
+            TurnPolicy.appendAnnouncedContext(fourth, "세션5, 작업을 마쳤습니다.", withinWindow = false),
+        )
+    }
 }

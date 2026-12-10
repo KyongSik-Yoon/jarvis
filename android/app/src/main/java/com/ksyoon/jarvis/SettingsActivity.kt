@@ -49,6 +49,7 @@ class SettingsActivity : Activity() {
     private lateinit var readBack: Switch
     private lateinit var watch: Switch
     private lateinit var watchSummary: Switch
+    private lateinit var watchFollowUp: Switch
     private var rendering = false
     private var peakScore = 0f
     private val dp by lazy { resources.displayMetrics.density }
@@ -283,6 +284,14 @@ class SettingsActivity : Activity() {
         watchCard.addView(note().apply {
             text = "켜면 다른 세션이 작업을 마쳤을 때 마지막 응답을 Gemini Flash Lite 로 1~2문장 요약해 함께 읽어 드립니다(키가 없거나 실패하면 앞부분만 짧게 발췌). 끄면 완료 여부만 알립니다."
         })
+        watchCard.addView(HudTheme.divider(this))
+        watchFollowUp = switch("질문·확인 보고 뒤 이어서 듣기") { on ->
+            Watch.setFollowUpOnQuestion(this, on)
+            Diagnostics.log(this, "· 보고 질문 이어 듣기: ${if (on) "켬" else "끔"}")
+        }.also(watchCard::addView)
+        watchCard.addView(note().apply {
+            text = "켜면 보고 알림이 질문·확인으로 끝나거나 세션이 확인을 기다릴 때, 밀려 있는 보고를 모두 읽은 뒤 5초 동안 자동으로 이어서 듣습니다(화면이 떠 있거나 블루투스 연결 시, ‘답이 끝나면 이어서 듣기’가 켜져 있어야 동작)."
+        })
         column.addView(watchCard)
 
         // 진단
@@ -453,6 +462,7 @@ class SettingsActivity : Activity() {
         watch.isChecked = Watch.isOn(this)
         watch.isEnabled = facts.linked || Watch.isOn(this)
         watchSummary.isChecked = Watch.summary(this)
+        watchFollowUp.isChecked = Watch.followUpOnQuestion(this)
         rendering = false
     }
 

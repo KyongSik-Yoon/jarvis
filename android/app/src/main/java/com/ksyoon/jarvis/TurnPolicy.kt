@@ -177,4 +177,63 @@ object TurnPolicy {
         windowMs: Long,
         isError: Boolean,
     ): Boolean = !isError && text == lastSaid && elapsedMs in 0 until windowMs
+
+    private val TRAILING_CLOSERS = Regex("""[\s"'”’)\]」』]+$""")
+    private val TRAILING_PUNCT = Regex("""[.!。…\s"'”’)\]」』]+$""")
+    private val QUESTION_ENDINGS = Regex(
+        """(?:까요|습니까|합니까|입니까|됩니까|있습니까|없습니까|맞습니까|괜찮습니까|시겠어요|인가요|건가요|맞나요|괜찮나요|필요하나요|원하시나요|원하세요|어떠세요|어떠신가요|(?:알려|말씀해|확인해|선택해|결정해|답해|골라)\s*주세요|(?:확인|답변|선택|결정)\s*부탁드립니다)$""",
+    )
+
+    /** 문장이 질문이나 사용자 확인 요청으로 끝나는지 판단한다. */
+    fun looksLikeQuestion(text: String): Boolean {
+        val stripped = text.trim().replace(TRAILING_CLOSERS, "")
+        if (stripped.isEmpty()) return false
+        if (stripped.endsWith('?') || stripped.endsWith('？')) return true
+        val noPunct = stripped.replace(TRAILING_PUNCT, "")
+        if (noPunct.isEmpty()) return false
+        return QUESTION_ENDINGS.containsMatchIn(noPunct)
+    }
+
+    /** 단일 보고 알림이 사용자의 답이나 확인을 기다리는 성격인지(BLOCKED 또는 질문·확인 문구). */
+    fun isQuestionAnnouncement(kind: Notice.Kind, spokenText: String): Boolean =
+        kind == Notice.Kind.BLOCKED || looksLikeQuestion(spokenText)
+
+    /**
+     * 보고 알림을 읽은 뒤 이어 듣기를 열 후보인지 판단한다.
+     * - 옵션([optionEnabled])이 켜져 있고 소리 있는 보고([silent] == false)여야 한다.
+     * - 대기열에 아직 읽을 보고가 남아 있으면([hasMoreQueued] == true) 중간 보고에서는 열지 않는다.
+     * - 이번 보고가 확인 대기([Notice.Kind.BLOCKED])이거나 질문·확인으로 끝나거나,
+     *   연속 재생 중인 직전 보고에 미응답 질문·확인이 있었으면([priorQuestionInBatch]) true.
+     * 실제 마이크 열기 여부는 기존 이어 듣기 게이트([followUpBlockReason])를 그대로 따른다.
+     */
+    fun shouldFollowUpAnnouncement(
+        optionEnabled: Boolean,
+        silent: Boolean,
+        kind: Notice.Kind,
+        spokenText: String,
+        hasMoreQueued: Boolean,
+        priorQuestionInBatch: Boolean = false,
+    ): Boolean {
+        if (!optionEnabled || silent || hasMoreQueued) return false
+        return priorQuestionInBatch || isQuestionAnnouncement(kind, spokenText)
+    }
+
+    /**
+     * 직전 보고 문구([previous])에 새 보고 문구([latest])를 합쳐 맥락 문자열을 만든다.
+     * 유효 기간 내 연속 보고는 " / "로 최대 [maxItems]건까지 유지하고, 단일 보고는 기존처럼 문구 하나만 남긴다.
+     */
+    fun appendAnnouncedContext(
+        previous: String,
+        latest: String,
+        withinWindow: Boolean,
+        maxItems: Int = 3,
+    ): String {
+        val cleanLatest = latest.trim()
+        if (cleanLatest.isEmpty()) return previous
+        if (!withinWindow || previous.isBlank()) return cleanLatest
+        val parts = previous.split(" / ").map { it.trim() }.filter { it.isNotEmpty() }.toMutableList()
+        if (parts.lastOrNull() == cleanLatest) return parts.joinToString(" / ")
+        parts += cleanLatest
+        return parts.takeLast(maxItems).joinToString(" / ")
+    }
 }

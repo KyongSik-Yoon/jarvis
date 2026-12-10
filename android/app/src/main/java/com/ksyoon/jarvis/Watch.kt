@@ -59,6 +59,13 @@ object Watch {
     fun setSummary(ctx: Context, on: Boolean) =
         ctx.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean("summary", on).apply()
 
+    /** 보고 알림이 질문·확인으로 끝나거나 확인 대기(BLOCKED)일 때 읽은 뒤 이어 듣기를 열지. 기본은 켬. */
+    fun followUpOnQuestion(ctx: Context): Boolean =
+        ctx.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean("followUpOnQuestion", true)
+
+    fun setFollowUpOnQuestion(ctx: Context, on: Boolean) =
+        ctx.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean("followUpOnQuestion", on).apply()
+
     /** 켠다. 연결이 설정돼 있지 않으면 켜지 않고 false. [silent] 는 시험용이다. */
     fun start(ctx: Context, silent: Boolean = false): Boolean {
         val app = ctx.applicationContext
@@ -72,7 +79,7 @@ object Watch {
 
     fun stop(ctx: Context) {
         val app = ctx.applicationContext
-        // 요약 설정(summary)은 보고 모드를 껐다 켜도 유지한다.
+        // 요약(summary)·질문 보고 이어 듣기(followUpOnQuestion) 설정은 보고 모드를 껐다 켜도 유지한다.
         app.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().remove("since").remove("silent").apply()
         generation++
         running = false
