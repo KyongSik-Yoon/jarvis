@@ -218,6 +218,7 @@ object Speaker {
         val retried: Boolean = false,
         val deferOnFocusBusy: Boolean = false,
         val onDeferred: ((AudioFocusRequest?) -> Unit)? = null,
+        val transient: Boolean = false,
     )
     private val waiting = ArrayDeque<Pending>()
 
@@ -428,11 +429,12 @@ object Speaker {
         cloud: Boolean = true,
         deferOnFocusBusy: Boolean = false,
         onDeferred: ((AudioFocusRequest?) -> Unit)? = null,
+        transient: Boolean = false,
         onDone: ((Boolean) -> Unit)? = null,
     ) {
         if (Diagnostics.quiet || text.isBlank()) {
             // 소리 없는 시험은 Gemini 도 부르지 않는다: 시험 턴의 실제 답을 바깥으로 보내지 않는다.
-            if (text.isNotBlank()) Hud.said(text)
+            if (text.isNotBlank() && !transient) Hud.said(text)
             onDone?.let { main.post { it(false) } }
             return
         }
@@ -441,9 +443,9 @@ object Speaker {
         if (cloud && GeminiVoice.ready(ctx)) {
             // Gemini 가 실패하면 기기 목소리로 넘긴다: 그때 엔진이 바로 말할 수 있게 미리 띄워 둔다.
             start(ctx)
-            return GeminiVoice.say(ctx, text, lead, onDone, deferOnFocusBusy, onDeferred)
+            return GeminiVoice.say(ctx, text, lead, onDone, deferOnFocusBusy, onDeferred, transient)
         }
-        sayOnDevice(ctx, text, lead, deferOnFocusBusy, onDeferred, onDone)
+        sayOnDevice(ctx, text, lead, deferOnFocusBusy, onDeferred, transient, onDone)
     }
 
     /** 기기의 TTS 엔진으로 말한다. */
@@ -453,12 +455,13 @@ object Speaker {
         lead: Earcon? = null,
         deferOnFocusBusy: Boolean = false,
         onDeferred: ((AudioFocusRequest?) -> Unit)? = null,
+        transient: Boolean = false,
         onDone: ((Boolean) -> Unit)? = null,
     ) {
         val app = ctx.applicationContext
         appContext = app
         if (Diagnostics.quiet || text.isBlank()) {
-            if (text.isNotBlank()) Hud.said(text)
+            if (text.isNotBlank() && !transient) Hud.said(text)
             onDone?.let { main.post { it(false) } }
             return
         }
@@ -467,7 +470,7 @@ object Speaker {
         val needSettle = SpeakerAudio.shouldWaitForA2dp(audioRouteSnapshot(app), lastBtScoReleasedAt, now, currentSettleProfile(app))
         if (needSettle) {
             // 메인 스레드를 막지 않고 백그라운드에서 A2DP 복귀·안정화를 기다린 뒤 TTS 를 시작한다.
-            val p = Pending(text, lead, onDone, deferOnFocusBusy = deferOnFocusBusy, onDeferred = onDeferred)
+            val p = Pending(text, lead, onDone, deferOnFocusBusy = deferOnFocusBusy, onDeferred = onDeferred, transient = transient)
             waiting += p
             thread(name = "tts-a2dp-wait", isDaemon = true) {
                 awaitBluetoothA2dpReady(app) { gen != ttsSpeakGen }
@@ -486,7 +489,7 @@ object Speaker {
             }
             return
         }
-        val p = Pending(text, lead, onDone, deferOnFocusBusy = deferOnFocusBusy, onDeferred = onDeferred)
+        val p = Pending(text, lead, onDone, deferOnFocusBusy = deferOnFocusBusy, onDeferred = onDeferred, transient = transient)
         val engine = tts
         if (engine != null && ready) {
             Diagnostics.log(app, "· TTS 재생: ${describeAudioRoute(app)}")
@@ -586,8 +589,11 @@ object Speaker {
             t.setAudioAttributes(attributes)
             t.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                 override fun onStart(utteranceId: String) {
-                    attempts[utteranceId]?.started = true
-                    texts[utteranceId]?.let(Hud::speaking)
+                    val attempt = attempts[utteranceId]?.also { it.started = true }
+                    texts[utteranceId]?.let { text ->
+                        val rate = appContext?.let { VoicePrefs.load(it).rate } ?: 1f
+                        Hud.speaking(text, externalSync = false, speechRate = rate, transient = attempt?.pending?.transient == true)
+                    }
                 }
                 // 낱말을 읽기 시작할 때마다 온다(엔진에 따라 안 올 수도 있다 — 그때 HUD 는 시간으로 어림한다).
                 override fun onRangeStart(utteranceId: String, start: Int, end: Int, frame: Int) {

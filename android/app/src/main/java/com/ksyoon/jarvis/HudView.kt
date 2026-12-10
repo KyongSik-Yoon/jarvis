@@ -112,6 +112,8 @@ class HudView(context: Context, private val corners: Boolean = true) : View(cont
     private var amp = 0f
     private var tint = 0f
     private var envelope = 0f
+    private var lastRealLevel = 0f
+    private var lastSpeakRipple = -99f
     private val ripples = FloatArray(10) { -99f }
     private var nextRipple = 0
     private var lastSpoken = -1
@@ -262,18 +264,31 @@ class HudView(context: Context, private val corners: Boolean = true) : View(cont
         tint += ((if (alert) 1f else 0f) - tint) * ease(dt, 6f)
         cometAlpha += ((if (phase == Phase.SENDING || phase == Phase.THINKING) 1f else 0f) - cometAlpha) * ease(dt, 5f)
 
-        // 말하는 동안: 낱말을 넘길 때마다 파동 하나. 엔진이 읽는 위치를 알려 주지 않으면 시간으로 어림한 위치를 쓴다.
-        val text = s.speaking
-        if (phase == Phase.SPEAKING && text != null) {
-            val spoken = s.spokenChars(now)
-            if (lastSpoken in 0 until spoken && text.substring(lastSpoken, spoken).any { it == ' ' || it == '.' || it == ',' }) {
+        // 말하는 동안: Gemini 스트리밍이면 실제 PCM 음량(RMS)에 맞춰 파형과 파동을 움직이고, 아니면 낱말·합성 파형으로 폴백한다.
+        val realLevel = if (phase == Phase.SPEAKING) Hud.speakingLevel else -1f
+        if (realLevel >= 0f) {
+            val rate = if (realLevel > envelope) 24f else 9f
+            envelope += (realLevel - envelope) * ease(dt, rate)
+            if (realLevel > 0.45f && realLevel - lastRealLevel > 0.22f && t - lastSpeakRipple > 0.28f) {
                 spawnRipple()
-                envelope = 1f
+                lastSpeakRipple = t
             }
-            lastSpoken = spoken
-        } else lastSpoken = -1
-        val speechBase = if (phase == Phase.SPEAKING) 0.35f + 0.25f * abs(sin(t * 9.5f)) * (0.6f + 0.4f * sin(t * 2.7f)) else 0f
-        envelope = max(speechBase, envelope - dt * 2.5f)
+            lastRealLevel = realLevel
+            lastSpoken = -1
+        } else {
+            lastRealLevel = 0f
+            val text = s.speaking
+            if (phase == Phase.SPEAKING && text != null) {
+                val spoken = s.spokenChars(now)
+                if (lastSpoken in 0 until spoken && text.substring(lastSpoken, spoken).any { it == ' ' || it == '.' || it == ',' }) {
+                    spawnRipple()
+                    envelope = 1f
+                }
+                lastSpoken = spoken
+            } else lastSpoken = -1
+            val speechBase = if (phase == Phase.SPEAKING) 0.35f + 0.25f * abs(sin(t * 9.5f)) * (0.6f + 0.4f * sin(t * 2.7f)) else 0f
+            envelope = max(speechBase, envelope - dt * 2.5f)
+        }
 
         val targetAmp = r * when (phase) {
             Phase.LISTENING -> 0.012f + 0.13f * level

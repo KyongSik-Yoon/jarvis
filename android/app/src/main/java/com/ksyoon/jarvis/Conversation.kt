@@ -205,7 +205,7 @@ object Conversation {
             ackPending = true
             keepAwake(app)
             Diagnostics.log(app, "· 호출 응답: \"$VOICE_ACK_TEXT\" (trigger=$trigger)")
-            Speaker.say(app, VOICE_ACK_TEXT) { completed ->
+            Speaker.say(app, VOICE_ACK_TEXT, transient = true) { completed ->
                 if (gen != ackGen) return@say
                 if (!completed) {
                     ackPending = false
@@ -766,7 +766,7 @@ object Conversation {
             )
             if (shouldSpeak) {
                 Diagnostics.log(app, "· turn $turn 전송 지연 안내 (${SENDING_SLOW_CUE_MS / 1000}초 경과)")
-                Speaker.say(app, SENDING_SLOW_TEXT)
+                Speaker.say(app, SENDING_SLOW_TEXT, transient = true)
             }
         }
         main.postDelayed(slowCue, SENDING_SLOW_CUE_MS)
@@ -789,7 +789,7 @@ object Conversation {
                             open += turn
                             if (!quiet && sendAck(app)) {
                                 // 캐시된 짧은 확인 말을 비차단으로 재생: 백그라운드 await() 는 이미 동시에 답을 기다린다.
-                                Speaker.say(app, SENT_ACK_TEXT)
+                                Speaker.say(app, SENT_ACK_TEXT, transient = true)
                             } else {
                                 Speaker.earcon(app, Earcon.SENT, quiet)
                             }

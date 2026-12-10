@@ -107,14 +107,20 @@ class JarvisSession(context: Context) : VoiceInteractionSession(context) {
     }
 
     /** 200ms 폴링 대신 상태 변화 시점에만 정확한 시각으로 자동 닫기를 1회 예약한다. */
-    private fun scheduleDismiss() {
+    private fun scheduleDismiss(lingerMs: Long = LINGER_MS) {
         main.removeCallbacks(autoDismiss)
         if (closing || !shown) return
         val now = SystemClock.elapsedRealtime()
         val s = Hud.state
         if (s.phase() != Phase.IDLE) return
-        val wait = if (s.alert(now)) (s.alertUntil - now) + LINGER_MS else LINGER_MS
+        val wait = if (s.alert(now)) (s.alertUntil - now) + lingerMs else lingerMs
         main.postDelayed(autoDismiss, wait.coerceAtLeast(50L))
+    }
+
+    /** 사용자가 자막을 스크롤·터치하면 자동 닫기 시계를 여유 있게 미룬다. */
+    private fun extendDismiss() {
+        if (closing || !shown) return
+        if (Hud.state.phase() == Phase.IDLE) scheduleDismiss(INTERACT_LINGER_MS)
     }
 
     private fun checkDismiss() {
@@ -142,7 +148,10 @@ class JarvisSession(context: Context) : VoiceInteractionSession(context) {
     override fun onCreateContentView(): View {
         configureWindow()
         syncKeepScreenOn()
-        val cap = HudCaptions(context, compact = true)
+        val cap = HudCaptions(context, compact = true).apply {
+            onUserInteract = { extendDismiss() }
+            onTap = { dismiss() }
+        }
         val cView = HudView(context, corners = false).apply {
             isClickable = true
             contentDescription = "자비스 코어. 누르면 듣기를 시작하고, 진행 중 다시 누르면 취소합니다"
@@ -327,6 +336,9 @@ class JarvisSession(context: Context) : VoiceInteractionSession(context) {
     private companion object {
         /** 턴이 끝나 대기 상태가 된 뒤 이만큼 더 보이고 내려간다: 마지막 답을 눈으로 다시 볼 틈. */
         const val LINGER_MS = 4_000L
+
+        /** 사용자가 자막을 스크롤·터치했을 때 추가로 부여하는 닫기 유예 시간. */
+        const val INTERACT_LINGER_MS = 6_000L
     }
 }
 

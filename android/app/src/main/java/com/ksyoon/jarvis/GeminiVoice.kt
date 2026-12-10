@@ -2,6 +2,7 @@ package com.ksyoon.jarvis
 
 import android.content.Context
 import android.media.AudioFormat
+import android.media.AudioTimestamp
 import android.media.AudioTrack
 import android.os.Handler
 import android.os.Looper
@@ -17,6 +18,7 @@ import java.nio.ByteBuffer
 import java.security.MessageDigest
 import java.util.Collections
 import java.util.concurrent.Callable
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.Executors
@@ -53,8 +55,6 @@ object GeminiVoice {
     private const val SILENCE_MS = 15_000
     /** 한 조각의 시작 또는 다음 청크를 기다리는 가장 긴 시간. */
     private const val PIECE_LIMIT_MS = 40_000L
-    /** 스트리밍 중 HUD 자막 진행률 추정용 글자당 평균 발화 시간(ms, 한국어 실측 기준). */
-    private const val EST_MS_PER_CHAR = 155L
     /** 짧은 고정 문구·알림만 디스크에 캐시해 두고, 일회성 긴 답은 저장하지 않는다. */
     private const val CACHE_CHARS = 120
     private const val CACHE_FILES = 300
@@ -441,6 +441,7 @@ object GeminiVoice {
         val onDone: ((Boolean) -> Unit)?,
         val deferOnFocusBusy: Boolean = false,
         val onDeferred: ((android.media.AudioFocusRequest?) -> Unit)? = null,
+        val transient: Boolean = false,
         val queuedAt: Long = SystemClock.elapsedRealtime(),
     )
 
@@ -468,6 +469,8 @@ object GeminiVoice {
     private val items = LinkedBlockingQueue<Item>()
     private val pending = AtomicInteger()
     private val cacheWrites = AtomicInteger()
+    /** 완료된 스트리밍 조각의 실측 속도를 학습해 다음 조각의 자막 추정 오차를 줄인다. */
+    private val speechRateTracker = SpeechRateTracker()
     /** 매 발화마다 스레드 풀을 만들고 파괴하지 않고 고정 크기 데몬 풀을 재사용한다. */
     private val synthPool = Executors.newFixedThreadPool(PARALLEL) { r -> Thread(r, "gemini-synth").apply { isDaemon = true } }
     @Volatile private var current: Job? = null
@@ -484,10 +487,11 @@ object GeminiVoice {
         onDone: ((Boolean) -> Unit)?,
         deferOnFocusBusy: Boolean = false,
         onDeferred: ((android.media.AudioFocusRequest?) -> Unit)? = null,
+        transient: Boolean = false,
     ) {
         val app = ctx.applicationContext
         pending.incrementAndGet()
-        items += Item(text, lead, onDone, deferOnFocusBusy, onDeferred)
+        items += Item(text, lead, onDone, deferOnFocusBusy, onDeferred, transient)
         if (worker?.isAlive != true) worker = thread(name = "gemini-voice", isDaemon = true) { loop(app) }
     }
 
@@ -543,15 +547,106 @@ object GeminiVoice {
 
     private class StreamCommittedException(cause: Throwable) : Exception(cause)
 
+    /** 스트리밍 한 조각의 프레임 범위와 화면 자막 구간 매핑. */
+    private class PieceSpan(
+        val startFrame: Long,
+        @Volatile var frames: Long,
+        val charStart: Int,
+        val charEnd: Int,
+        val timeline: CaptionTimeline,
+    )
+
+    /**
+     * 재생 중인 [AudioTrack] 의 실제 출력 위치(AudioTimestamp 지연 보정)를 일정 주기(33ms)로 읽어
+     * 자막 하이라이트(단조 증가·가중치 매핑)와 코어 파형(실시간 PCM RMS)을 함께 동기화한다.
+     */
+    private class PlaybackSync(private val displayLength: Int) {
+        val pieces = CopyOnWriteArrayList<PieceSpan>()
+        @Volatile private var envelope: PcmEnvelopeTrack? = null
+        @Volatile private var stopped = false
+        private val cursor = MonotonicCaptionCursor(displayLength)
+        private val timestamp = AudioTimestamp()
+
+        fun ensureEnvelope(sampleRate: Int): PcmEnvelopeTrack {
+            val cur = envelope
+            if (cur != null && cur.sampleRate == sampleRate) return cur
+            return PcmEnvelopeTrack(sampleRate).also { envelope = it }
+        }
+
+        fun resetForNewTrack(sampleRate: Int) {
+            pieces.clear()
+            envelope = PcmEnvelopeTrack(sampleRate)
+        }
+
+        fun recordPcm(startFrame: Long, pcm: ByteArray) {
+            envelope?.append(startFrame, pcm)
+        }
+
+        fun startTicker(job: Job) {
+            thread(name = "gemini-caption-sync", isDaemon = true) {
+                var lastMs = SystemClock.elapsedRealtime()
+                while (!stopped && !job.cancelled) {
+                    val now = SystemClock.elapsedRealtime()
+                    val dt = ((now - lastMs).coerceIn(1L, 200L)) / 1_000f
+                    lastMs = now
+                    tick(job.track, dt, snapToEnd = false)
+                    try {
+                        Thread.sleep(33L)
+                    } catch (_: InterruptedException) {
+                        break
+                    }
+                }
+            }
+        }
+
+        fun stopTicker() {
+            stopped = true
+            Hud.speakingLevel(-1f)
+        }
+
+        /** HAL·블루투스 A2DP 출력 지연을 반영해 현재 귀에 들리는 프레임 위치를 구한다. */
+        private fun heardFrame(track: AudioTrack): Long {
+            val rawHead = track.playbackHeadPosition.toLong() and 0xffffffffL
+            val got = runCatching { track.getTimestamp(timestamp) }.getOrDefault(false)
+            if (got && timestamp.framePosition > 0L) {
+                val ageNs = System.nanoTime() - timestamp.nanoTime
+                if (ageNs in 0L..2_000_000_000L) {
+                    val presented = timestamp.framePosition + (ageNs * track.sampleRate / 1_000_000_000L)
+                    return presented.coerceIn(0L, rawHead)
+                }
+            }
+            return rawHead
+        }
+
+        fun tick(track: AudioTrack?, dtSec: Float, snapToEnd: Boolean) {
+            track ?: return
+            val head = heardFrame(track)
+            envelope?.let { Hud.speakingLevel(it.levelAt(head)) }
+            val piece = pieces.lastOrNull { it.startFrame <= head } ?: return
+            val fraction = if (snapToEnd) 1.0 else ((head - piece.startFrame).toDouble() / piece.frames.coerceAtLeast(1L)).coerceIn(0.0, 1.0)
+            val localPos = piece.timeline.charPositionAt(fraction)
+            val spanLen = (piece.charEnd - piece.charStart).coerceAtLeast(0)
+            val targetChars = if (piece.timeline.text.isEmpty()) {
+                piece.charEnd.toDouble()
+            } else {
+                piece.charStart + (localPos / piece.timeline.text.length) * spanLen
+            }
+            Hud.spoken(cursor.step(targetChars, dtSec, snapToEnd))
+        }
+    }
+
     private fun speak(app: Context, item: Item, job: Job): Boolean {
         val startedAt = SystemClock.elapsedRealtime()
         ensureLoaded(app)
-        if (keyPool.isEmpty()) return onDevice(app, item.text, item.lead, job, "키가 없음", item.deferOnFocusBusy)
+        if (keyPool.isEmpty()) return onDevice(app, item.text, item.lead, job, "키가 없음", item.deferOnFocusBusy, item.transient)
         val preset = preset(app)
         val model = model(app)
         val dsp = dspMode(app)
         val parts = GeminiTts.pieces(item.text)
         if (parts.isEmpty()) return false
+        val spans = CaptionSync.alignPieces(item.text, parts)
+        val timelines = parts.map { CaptionTimeline(it) }
+        val sync = PlaybackSync(item.text.length)
         var track: AudioTrack? = null
         var focusReq: android.media.AudioFocusRequest? = null
         val buffers = ArrayList<PcmStreamBuffer>(parts.size)
@@ -585,10 +680,7 @@ object GeminiVoice {
                 main.post { Speaker.earcon(app, item.lead) }
                 Thread.sleep(Earcons.durationMs(item.lead) + 80L)
             }
-            // 조각마다 (시작 프레임, 프레임 수, 시작 글자, 글자 수): 스트리밍 중에는 추정 길이로 따라가다 수신 완료 시 확정한다.
-            val map = ArrayList<LongArray>()
             var frames = 0L
-            var chars = 0
             var firstSound = -1L
             var firstPieceTotalMs = -1L
             var audioMs = 0L
@@ -609,9 +701,10 @@ object GeminiVoice {
                 }
                 focusReq = focus.request
                 val t = newTrack(GeminiTts.DEFAULT_RATE).also { track = it; job.track = it }
+                sync.ensureEnvelope(GeminiTts.DEFAULT_RATE)
                 val warm = GeminiTts.warmUpPcm(GeminiTts.DEFAULT_RATE, LEAD_IN_IDLE_MS)
                 if (warm.isNotEmpty()) {
-                    write(t, warm, job, map)
+                    write(t, warm, job)
                     frames += warm.size / 2
                 }
                 prewarmed = true
@@ -624,18 +717,19 @@ object GeminiVoice {
                     // 아직 실제 음성 출력 전(선행 워밍업만 나간 상태)이면 워밍업 종료를 기다리지 않고 곧바로 폴백한다.
                     val drainFrames = if (firstSound < 0) 0L else frames
                     return fallbackToOnDevice(
-                        app, parts, i, tasks, buffers, job, track, drainFrames, map, e,
+                        app, parts, i, tasks, buffers, job, track, drainFrames, sync, e,
                         deferOnFocusBusy = item.deferOnFocusBusy && firstSound < 0,
+                        transient = item.transient,
                     )
                 }
                 if (job.cancelled) return false
                 if (track != null && track!!.sampleRate != header.sampleRate) {
                     // 조각마다 높이가 다르면(그럴 일은 없어야 한다) 앞의 것을 다 내보내고 새 재생기로.
-                    if (firstSound >= 0) drain(track, frames, job, map)
+                    if (firstSound >= 0) drain(track, frames, job, sync, snapToEnd = false)
                     track!!.release()
                     track = null
                     frames = 0
-                    map.clear()
+                    sync.resetForNewTrack(header.sampleRate)
                     prewarmed = false
                 }
                 val isNewTrack = track == null
@@ -657,6 +751,7 @@ object GeminiVoice {
                     }
                 }
                 val t = track ?: newTrack(header.sampleRate).also { track = it; job.track = it }
+                sync.ensureEnvelope(header.sampleRate)
                 if (isNewTrack || (i == 0 && prewarmed)) {
                     val leadMs = when {
                         !isNewTrack && prewarmed -> LEAD_IN_PREWARM_TAIL_MS
@@ -665,7 +760,7 @@ object GeminiVoice {
                     }
                     val leadPcm = GeminiTts.warmUpPcm(header.sampleRate, leadMs)
                     if (leadPcm.isNotEmpty()) {
-                        write(t, leadPcm, job, map)
+                        write(t, leadPcm, job)
                         frames += leadPcm.size / 2
                     }
                     if (job.cancelled) return false
@@ -677,7 +772,8 @@ object GeminiVoice {
                     } else {
                         setFallback(null)
                     }
-                    Hud.speaking(item.text)
+                    Hud.speaking(item.text, externalSync = true, transient = item.transient)
+                    sync.startTicker(job)
                     val backendTag = buildString {
                         header.endpoint?.let { append("${it.label}, ") }
                         if (model != GeminiModel.FLASH) append("${model.label}, ")
@@ -690,9 +786,17 @@ object GeminiVoice {
                     Diagnostics.log(app, "· Gemini: 첫 소리 ${firstSound - startedAt} ms (${backendTag}첫 문장 ${parts[0].length}자, " +
                         "$detail, 대기 ${startedAt - item.queuedAt} ms, ${Speaker.describeAudioRoute(app, t)})")
                 }
-                val estimatedFrames = (parts[i].length.coerceAtLeast(1) * EST_MS_PER_CHAR * header.sampleRate / 1_000L).coerceAtLeast(1L)
-                val mapEntry = longArrayOf(frames, estimatedFrames, chars.toLong(), parts[i].length.toLong())
-                map += mapEntry
+                val timeline = timelines[i]
+                val estimatedFrames = speechRateTracker.estimateFrames(timeline, header.sampleRate)
+                val span = spans[i]
+                val pieceSpan = PieceSpan(
+                    startFrame = frames,
+                    frames = estimatedFrames,
+                    charStart = span.first,
+                    charEnd = if (span.isEmpty()) span.first else span.last + 1,
+                    timeline = timeline,
+                )
+                sync.pieces += pieceSpan
                 val dspStream = VoiceDsp.openStream(header.sampleRate, dsp)
                 var pieceFrames = 0L
                 try {
@@ -701,34 +805,40 @@ object GeminiVoice {
                         val pcm = dspStream.process(rawChunk)
                         if (pcm.isEmpty()) continue
                         val chunkFrames = pcm.size / 2L
+                        sync.recordPcm(frames, pcm)
                         pieceFrames += chunkFrames
                         frames += chunkFrames
-                        if (pieceFrames > mapEntry[1]) mapEntry[1] = pieceFrames
+                        if (pieceFrames > pieceSpan.frames) pieceSpan.frames = pieceFrames
                         audioMs += chunkFrames * 1000L / header.sampleRate
-                        write(t, pcm, job, map)
+                        write(t, pcm, job)
                     }
                 } catch (e: Throwable) {
                     if (job.cancelled) return false
                     // 이미 이 조각을 일부 소리 내기 시작했으므로 같은 조각은 중복 낭독하지 않고, 남은 다음 조각만 기기 목소리로 넘긴다.
                     if (i + 1 < parts.size) {
-                        return fallbackToOnDevice(app, parts, i + 1, tasks, buffers, job, track, frames, map, e, midStreamPiece = i + 1)
+                        return fallbackToOnDevice(
+                            app, parts, i + 1, tasks, buffers, job, track, frames, sync, e,
+                            midStreamPiece = i + 1,
+                            transient = item.transient,
+                        )
                     }
                     val why = unwrap(e)
                     val brief = (why as? GeminiError)?.let { "${it.status} ${it.brief}" } ?: "${why.javaClass.simpleName} ${why.message.orEmpty().take(80)}"
                     Diagnostics.log(app, "· Gemini: 조각 ${i + 1}/${parts.size} 스트리밍 중간 끊김: $brief")
-                    drain(track, frames, job, map)
+                    drain(track, frames, job, sync, snapToEnd = true)
                     return false
                 }
                 if (job.cancelled) return false
-                mapEntry[1] = pieceFrames.coerceAtLeast(1L)
+                pieceSpan.frames = pieceFrames.coerceAtLeast(1L)
+                speechRateTracker.record(timeline, pieceFrames, header.sampleRate)
                 if (i == 0 && !header.saved) firstPieceTotalMs = buf.totalMs
-                chars += parts[i].length + 1
             }
-            drain(track, frames, job, map)
+            drain(track, frames, job, sync, snapToEnd = true)
             val rxTag = if (firstPieceTotalMs >= 0) ", 첫 조각 수신 ${firstPieceTotalMs} ms" else ""
             Diagnostics.log(app, "· Gemini: 다 말함 — ${parts.size}조각 ${item.text.length}자, 소리 ${audioMs} ms$rxTag, 처음부터 ${SystemClock.elapsedRealtime() - startedAt} ms")
             return !job.cancelled
         } finally {
+            sync.stopTicker()
             buffers.forEach { it.cancel() }
             tasks.forEach { it.cancel(true) }
             track?.let { runCatching { it.stop() }; it.release() }
@@ -752,10 +862,11 @@ object GeminiVoice {
         job: Job,
         track: AudioTrack?,
         frames: Long,
-        map: List<LongArray>,
+        sync: PlaybackSync,
         error: Throwable,
         midStreamPiece: Int? = null,
         deferOnFocusBusy: Boolean = false,
+        transient: Boolean = false,
     ): Boolean {
         val why = unwrap(error)
         val brief = (why as? GeminiError)?.let { "${it.status} ${it.brief}" } ?: "${why.javaClass.simpleName} ${why.message.orEmpty().take(80)}"
@@ -778,7 +889,8 @@ object GeminiVoice {
             tasks[idx].cancel(true)
         }
         job.hangUp()
-        drain(track, frames, job, map)
+        drain(track, frames, job, sync, snapToEnd = false)
+        sync.stopTicker()
         val waitHint = when {
             (why as? GeminiError)?.isDailyQuota == true -> "일일 한도 15분 쉼"
             (why as? GeminiError)?.isKeyFailure == true -> "키 쿨다운"
@@ -786,39 +898,33 @@ object GeminiVoice {
         }
         val label = if (midStreamPiece != null) "조각 $midStreamPiece/${parts.size} 중간 끊김" else "조각 ${fallbackFromIndex + 1}/${parts.size} 실패"
         // 신호음은 이미 울렸다.
-        return onDevice(app, rest, null, job, "$label: $brief ($waitHint)", deferOnFocusBusy)
+        return onDevice(app, rest, null, job, "$label: $brief ($waitHint)", deferOnFocusBusy, transient)
     }
 
-    /** 조각을 100ms 씩 쓴다: 끊으라는 말에 곧 멈출 수 있게. 쓰는 사이사이 읽는 위치를 HUD 에 알린다. */
-    private fun write(track: AudioTrack, pcm: ByteArray, job: Job, map: List<LongArray>) {
+    /** 조각을 100ms 씩 쓴다: 끊으라는 말에 곧 멈출 수 있게. */
+    private fun write(track: AudioTrack, pcm: ByteArray, job: Job) {
         val step = (track.sampleRate / 10) * 2
         var at = 0
         while (at < pcm.size && !job.cancelled) {
             val n = track.write(pcm, at, min(step, pcm.size - at))
             if (n <= 0) break
             at += n
-            follow(track, map)
         }
     }
 
     /** 써 둔 것이 다 나올 때까지 기다린다. */
-    private fun drain(track: AudioTrack?, frames: Long, job: Job, map: List<LongArray>) {
+    private fun drain(track: AudioTrack?, frames: Long, job: Job, sync: PlaybackSync, snapToEnd: Boolean) {
         track ?: return
         val until = SystemClock.elapsedRealtime() + frames * 1000L / track.sampleRate + 2_000
         while (!job.cancelled && played(track) < frames && SystemClock.elapsedRealtime() < until) {
-            follow(track, map)
-            Thread.sleep(50)
+            Thread.sleep(33)
+        }
+        if (!job.cancelled && snapToEnd) {
+            sync.tick(track, 0.05f, snapToEnd = true)
         }
     }
 
     private fun played(track: AudioTrack) = track.playbackHeadPosition.toLong() and 0xffffffffL
-
-    private fun follow(track: AudioTrack, map: List<LongArray>) {
-        val head = played(track)
-        val piece = map.lastOrNull { it[0] <= head } ?: return
-        val into = ((head - piece[0]).toDouble() / piece[1].coerceAtLeast(1)).coerceIn(0.0, 1.0)
-        Hud.spoken((piece[2] + into * piece[3]).toInt())
-    }
 
     private fun newTrack(rate: Int): AudioTrack {
         val min = AudioTrack.getMinBufferSize(rate, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT)
@@ -852,6 +958,7 @@ object GeminiVoice {
         job: Job,
         why: String,
         deferOnFocusBusy: Boolean = false,
+        transient: Boolean = false,
     ): Boolean {
         Diagnostics.log(app, "· Gemini: $why — 기기 목소리로")
         if (job.cancelled || text.isBlank()) return false
@@ -868,6 +975,7 @@ object GeminiVoice {
                     job.deferredFocus = delayedReq
                     done.countDown()
                 },
+                transient = transient,
             ) { ok ->
                 completed.set(ok)
                 done.countDown()

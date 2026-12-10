@@ -36,6 +36,12 @@ data class HudState(
     val speaking: String? = null,
     val speakingFrom: Long = 0L,
     val spokenTo: Int = -1,
+    /** 외부(AudioTrack 재생 헤드)가 [spokenTo] 를 직접 갱신하는지. true 이면 첫 프레임 도달 전 시간 추정을 쓰지 않는다. */
+    val externalSync: Boolean = false,
+    /** 기기 TTS 폴백 시 시간 추정에 반영할 말하기 배속. */
+    val speechRate: Float = 1f,
+    /** "네, 보스."·"전달했습니다." 같은 짧은 시스템 확인 멘트인지(직전 실제 답변 [reply] 를 덮어쓰지 않는다). */
+    val speakingTransient: Boolean = false,
     /** 사용자가 한 말(받아쓴 것)과 자비스가 한 마지막 말. 다음에 듣기 시작할 때까지 남는다. */
     val heard: String = "",
     val reply: String = "",
@@ -67,11 +73,13 @@ data class HudState(
         else -> ((sendAt - now).toFloat() / (sendAt - sendFrom).coerceAtLeast(1)).coerceIn(0f, 1f)
     }
 
-    /** 지금까지 읽은 글자 수. 엔진이 위치를 알려 주면 그것을, 아니면 시간으로 어림한다. */
+    /** 지금까지 읽은 글자 수. 엔진이 위치를 알려 주면 그것을, 아니면 시간으로 어림한다(외부 동기화 대기 중에는 0). */
     fun spokenChars(now: Long): Int {
         val text = speaking ?: return 0
         if (spokenTo >= 0) return spokenTo.coerceAtMost(text.length)
-        return ((now - speakingFrom).coerceAtLeast(0) * CHARS_PER_SECOND / 1000f).toInt().coerceAtMost(text.length)
+        if (externalSync) return 0
+        val rate = speechRate.coerceIn(VoicePrefs.RATE_MIN, VoicePrefs.RATE_MAX)
+        return ((now - speakingFrom).coerceAtLeast(0) * CHARS_PER_SECOND * rate / 1000f).toInt().coerceAtMost(text.length)
     }
 
     /** 단계 이름 두 줄: 작은 영문 표지와 한국어 설명. */
@@ -83,16 +91,29 @@ data class HudState(
         }
     }
 
-    /** 소리로 읽기 시작한다. 들은 말을 그대로 읽는 것은 자비스의 말로 치지 않는다. 경고 중에 읽는 말은 그 경고의 설명이라 다 읽을 때까지 경고를 둔다. */
-    fun startSpeaking(text: String, now: Long) = copy(
-        speaking = text, speakingFrom = now, spokenTo = -1,
-        reply = if (text == heard) reply else text,
+    /** 소리로 읽기 시작한다. 들은 말을 그대로 읽는 것과 짧은 시스템 확인 멘트는 자비스의 답([reply])으로 치지 않는다. 경고 중에 읽는 말은 그 경고의 설명이라 다 읽을 때까지 경고를 둔다. */
+    fun startSpeaking(
+        text: String,
+        now: Long,
+        externalSync: Boolean = false,
+        speechRate: Float = 1f,
+        transient: Boolean = false,
+    ) = copy(
+        speaking = text,
+        speakingFrom = now,
+        spokenTo = -1,
+        externalSync = externalSync,
+        speechRate = speechRate,
+        speakingTransient = transient,
+        reply = if (text == heard || transient) reply else text,
         alertUntil = if (alert(now)) now + ALERT_WHILE_SPEAKING_MS else alertUntil,
     )
 
     /** 다 읽었다. 경고 중이었으면 조금 더 둔다. */
     fun stopSpeaking(now: Long) = if (speaking == null) this else copy(
         speaking = null,
+        externalSync = false,
+        speakingTransient = false,
         alertUntil = if (alert(now)) now + ALERT_AFTER_MS else alertUntil,
     )
 
@@ -172,6 +193,10 @@ object Hud {
     @Volatile var db = -90f
         private set
 
+    /** 자비스가 말하는 동안 실제 재생 PCM 의 실시간 음량(0~1). 기기 TTS·데모 등 PCM 이 없으면 음수(-1f). */
+    @Volatile var speakingLevel = -1f
+        private set
+
     /** 지금 단계에 들어온 시각. 기다린 시간 같은 것을 여기서 잰다. */
     @Volatile var since = SystemClock.elapsedRealtime()
         private set
@@ -185,9 +210,12 @@ object Hud {
     fun listening(on: Boolean) = update {
         if (on) it.copy(listening = true, heard = "", reply = "", alertUntil = 0L) else it.copy(listening = false)
     }.also {
-        if (!on && !demo) {
-            level = 0f
-            db = -90f
+        if (!demo) {
+            if (on) speakingLevel = -1f
+            if (!on) {
+                level = 0f
+                db = -90f
+            }
         }
     }
 
@@ -197,6 +225,11 @@ object Hud {
         if (demo) return
         db = rmsDb
         level = HudState.levelOf(rmsDb)
+    }
+
+    fun speakingLevel(lvl: Float) {
+        if (demo) return
+        speakingLevel = if (lvl < 0f) -1f else lvl.coerceIn(0f, 1f)
     }
 
     fun userTurn(t: UserTurn) = update { it.copy(user = t, sendFrom = 0L, sendAt = 0L) }
@@ -210,11 +243,21 @@ object Hud {
     fun awaiting(n: Int) = update { it.copy(awaiting = n) }
     fun heard(text: String) = update { it.copy(heard = text) }
 
-    /** 소리로 읽기 시작했다. 들은 말을 그대로 읽는 것(연결이 없을 때)은 자비스의 말로 치지 않는다. */
-    fun speaking(text: String) = update { it.startSpeaking(text, SystemClock.elapsedRealtime()) }
+    /** 소리로 읽기 시작했다. 들은 말을 그대로 읽는 것(연결이 없을 때)과 짧은 시스템 확인 멘트는 자비스의 답([reply])으로 치지 않는다. */
+    fun speaking(
+        text: String,
+        externalSync: Boolean = false,
+        speechRate: Float = 1f,
+        transient: Boolean = false,
+    ) = update {
+        it.startSpeaking(text, SystemClock.elapsedRealtime(), externalSync = externalSync, speechRate = speechRate, transient = transient)
+    }
 
-    fun spoken(end: Int) = update { if (it.speaking == null) it else it.copy(spokenTo = end) }
-    fun silent() = update { it.stopSpeaking(SystemClock.elapsedRealtime()) }
+    fun spoken(end: Int) = update { if (it.speaking == null || it.spokenTo == end) it else it.copy(spokenTo = end) }
+    fun silent() {
+        if (!demo) speakingLevel = -1f
+        update { it.stopSpeaking(SystemClock.elapsedRealtime()) }
+    }
 
     /** 소리 없이 한 말(시험용 조용한 모드): 글로만 남긴다. */
     fun said(text: String) = update { if (text == it.heard) it else it.copy(reply = text) }

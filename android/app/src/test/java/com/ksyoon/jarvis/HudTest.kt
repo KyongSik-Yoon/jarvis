@@ -131,4 +131,26 @@ class HudTest {
         assertFalse(HudState(user = UserTurn.SENDING).keepScreenOn())
         assertFalse(HudState(awaiting = 1).keepScreenOn())
     }
+
+    @Test
+    fun externalSyncWaitsForAudioHeadAndTransientDoesNotOverwriteReply() {
+        // 외부 동기화(Gemini AudioTrack) 중 spokenTo 가 아직 -1이면 워밍업 동안 시간 폴백으로 미리 진행하지 않는다.
+        val ext = HudState(reply = "이전 답").startSpeaking("새 답변입니다.", now = 1_000L, externalSync = true)
+        assertEquals(0, ext.spokenChars(5_000L))
+        assertEquals(4, ext.copy(spokenTo = 4).spokenChars(5_000L))
+        assertEquals("새 답변입니다.", ext.reply)
+
+        // 기기 TTS 배속(1.5x)이 시간 추정 진행 속도에 반영된다.
+        val fast = HudState().startSpeaking("가나다라마바사아자차카타파하", now = 1_000L, speechRate = 1.5f)
+        val normal = HudState().startSpeaking("가나다라마바사아자차카타파하", now = 1_000L, speechRate = 1.0f)
+        assertTrue(fast.spokenChars(1_800L) > normal.spokenChars(1_800L))
+
+        // 짧은 시스템 확인 멘트(transient=true)는 기존 답변 reply 를 덮어쓰지 않는다.
+        val ack = HudState(reply = "빌드는 끝났습니다.").startSpeaking("네, 보스.", now = 1_000L, transient = true)
+        assertTrue(ack.speakingTransient)
+        assertEquals("빌드는 끝났습니다.", ack.reply)
+        val stopped = ack.stopSpeaking(2_000L)
+        assertFalse(stopped.speakingTransient)
+        assertEquals("빌드는 끝났습니다.", stopped.reply)
+    }
 }
