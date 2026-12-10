@@ -680,7 +680,7 @@ object Conversation {
             val askFollowUp = !silent &&
                 !parsed.closing &&
                 Watch.followUpOnQuestion(app) &&
-                (TurnPolicy.looksLikeQuestion(text) || TurnPolicy.extractTrailingQuestion(reply) != null)
+                TurnPolicy.extractTrailingQuestion(reply) != null
             deliver(
                 app,
                 text,

@@ -524,5 +524,25 @@ class TurnPolicyTest {
                 rawDetail = "전체 빌드와 테스트가 모두 통과했습니다.",
             ),
         )
+        // 원문이 다음 단계 예고(비질문)면 요약문이 잘못 질문형으로 나와도 원문 기준으로 비질문 판정한다.
+        val nextStepPreview = "!1273 확인·머지 후 말씀해 주시면 MR 5(후속 정리)로 이어서 진행하겠습니다."
+        assertEquals(null, TurnPolicy.extractTrailingQuestion(nextStepPreview))
+        assertFalse(
+            TurnPolicy.isQuestionAnnouncement(
+                kind = Notice.Kind.DONE,
+                spokenText = "clara-server, 작업을 마쳤습니다. 1273 확인·머지 후 MR 5로 이어서 진행할까요?",
+                rawDetail = nextStepPreview,
+            ),
+        )
+        assertFalse(
+            TurnPolicy.shouldFollowUpAnnouncement(
+                optionEnabled = true,
+                silent = false,
+                kind = Notice.Kind.DONE,
+                spokenText = "clara-server, 작업을 마쳤습니다. 1273 확인·머지 후 MR 5로 이어서 진행할까요?",
+                hasMoreQueued = false,
+                rawDetail = nextStepPreview,
+            ),
+        )
     }
 }

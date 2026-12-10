@@ -188,16 +188,52 @@ class NoticeSummaryTest {
     }
 
     @Test
-    fun 요청_프롬프트는_원문_끝_질문을_감지해_평서문_변환_금지_지침을_포함한다() {
+    fun 요청_프롬프트는_원문_끝_질문_유무에_따라_질문_보존과_평서문_유지_지침을_분리한다() {
         val questionRaw = "## 조사 완료\n- 항목 3건 확인\n\n1단계 검증 착수를 진행할까요?"
         val questionBody = NoticeSummary.requestBody(questionRaw)
         assertTrue(questionBody.contains("절대 평서문으로 바꾸지 말고"))
         assertTrue(questionBody.contains("1단계 검증 착수를 진행할까요?"))
         assertTrue(questionBody.contains("이 응답은 사용자에게 묻는 질문"))
+        assertTrue(!questionBody.contains("이 응답은 질문이 아닌 완료·안내 보고입니다"))
 
-        val statementRaw = "왜 실패했을까요? 원인은 캐시 키 누락이었고 수정해서 테스트를 통과했습니다."
+        val statementRaw = "## MR 4 생성 완료\n- 테스트와 빌드를 통과했습니다.\n\n!1273 확인·머지 후 말씀해 주시면 MR 5(후속 정리)로 이어서 진행하겠습니다."
         val statementBody = NoticeSummary.requestBody(statementRaw)
-        assertTrue(statementBody.contains("절대 평서문으로 바꾸지 말고"))
+        assertTrue(statementBody.contains("이 응답은 질문이 아닌 완료·안내 보고입니다"))
+        assertTrue(statementBody.contains("조건부 안내나 다음 단계 예고는 질문이 아니므로 평서문 그대로 요약하세요"))
+        assertTrue(!statementBody.contains("절대 평서문으로 바꾸지 말고"))
         assertTrue(!statementBody.contains("이 응답은 사용자에게 묻는 질문"))
+    }
+
+    @Test
+    fun 다음_단계_예고처럼_질문이_아닌_원문을_Gemini가_질문형으로_바꾸면_평서문_폴백으로_대체한다() {
+        val rawReply = "## MR 4 (!1273) 작업 완료\n" +
+            "- 핵심 로직 수정과 단위 테스트 검증을 마치고 MR을 올렸습니다.\n\n" +
+            "!1273 확인·머지 후 말씀해 주시면 MR 5(후속 정리)로 이어서 진행하겠습니다."
+        val res = NoticeSummary.summarize(
+            rawReply = rawReply,
+            credentials = listOf(GeminiEndpoint.AI_STUDIO to "k1"),
+        ) { _, _, _, _ ->
+            "1273 확인과 머지 후 MR 5로 이어서 진행할까요?"
+        }
+        assertEquals(NoticeSummary.Source.FALLBACK, res.source)
+        assertEquals("비질문 원문에 질문형 요약 대체", res.note)
+        assertTrue(!res.text.isNullOrBlank())
+        assertTrue(!TurnPolicy.looksLikeQuestion(res.text!!))
+    }
+
+    @Test
+    fun 앞부분에_수사적_질문이_있고_평서문으로_끝나는_원문을_모델이_질문으로_오변환해도_평서문_결론으로_복구한다() {
+        val rawReply = "왜 이 구간에서 캐시 미스가 반복해서 발생했을까요? " +
+            "조사 결과를 정리해 두었습니다. ".repeat(10) +
+            "!1273 확인·머지 후 말씀해 주시면 MR 5로 이어서 진행하겠습니다."
+        val res = NoticeSummary.summarize(
+            rawReply = rawReply,
+            credentials = listOf(GeminiEndpoint.AI_STUDIO to "k1"),
+        ) { _, _, _, _ ->
+            "1273 확인 후 MR 5로 진행할까요?"
+        }
+        assertEquals(NoticeSummary.Source.FALLBACK, res.source)
+        assertTrue(!res.text.isNullOrBlank())
+        assertTrue(!TurnPolicy.looksLikeQuestion(res.text!!))
     }
 }

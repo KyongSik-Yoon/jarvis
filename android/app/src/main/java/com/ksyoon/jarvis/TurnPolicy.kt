@@ -205,11 +205,10 @@ object TurnPolicy {
     }
 
     /**
-     * 원문 응답(마크다운·코드 블록 포함 가능)의 마지막 문장이 질문이나 확인 요청으로 끝나는지 검사해,
-     * 질문이면 음성으로 읽을 수 있게 다듬은 마지막 질문 문장을 돌려준다(아니면 null).
-     * 앞부분을 자르지 않고 끝부분 문단부터 검사하므로 긴 응답 끝의 질문도 놓치지 않는다.
+     * 원문 응답(마크다운·코드 블록 포함 가능)의 마지막 문장을 앞부분 잘림 없이 추출해 음성용으로 다듬는다.
+     * 의미 있는 문장이 없으면 null.
      */
-    fun extractTrailingQuestion(rawText: String): String? {
+    fun extractTrailingSentence(rawText: String): String? {
         if (rawText.isBlank()) return null
         val sanitized = rawText
             .replace(CLOSING_MARKER_REGEX, "")
@@ -254,12 +253,18 @@ object TurnPolicy {
         val block = collected.asReversed().joinToString("\n")
         val cleaned = Speakable.clean(block, maxChars = Int.MAX_VALUE)
         if (cleaned.isBlank()) return null
-        val lastSentence = cleaned.split(SENTENCE_SPLIT)
+        return cleaned.split(SENTENCE_SPLIT)
             .map { it.trim() }
             .lastOrNull { it.isNotEmpty() }
-            ?: return null
-        return lastSentence.takeIf { looksLikeQuestion(it) }
     }
+
+    /**
+     * 원문 응답(마크다운·코드 블록 포함 가능)의 마지막 문장이 질문이나 확인 요청으로 끝나는지 검사해,
+     * 질문이면 음성으로 읽을 수 있게 다듬은 마지막 질문 문장을 돌려준다(아니면 null).
+     * 앞부분을 자르지 않고 끝부분 문단부터 검사하므로 긴 응답 끝의 질문도 놓치지 않는다.
+     */
+    fun extractTrailingQuestion(rawText: String): String? =
+        extractTrailingSentence(rawText)?.takeIf { looksLikeQuestion(it) }
 
     private fun isIgnorableTrailingLine(line: String): Boolean =
         line.isBlank() || HORIZONTAL_RULE_REGEX.matches(line) || TABLE_SEP_REGEX.matches(line)
@@ -272,16 +277,20 @@ object TurnPolicy {
 
     /**
      * 단일 보고 알림이 사용자의 답이나 확인을 기다리는 성격인지 판단한다.
-     * 확인 대기([Notice.Kind.BLOCKED]), 실제 읽는 문구([spokenText]), 그리고 요약 전 원문([rawDetail]) 중
-     * 어느 하나라도 질문·확인으로 끝나면 true.
+     * - 확인 대기([Notice.Kind.BLOCKED])는 항상 true.
+     * - 완료 보고([Notice.Kind.DONE])에 원문([rawDetail])이 있으면 원문 끝 문장을 단일 기준으로 판정해,
+     *   요약 모델이 비질문 원문을 질문형으로 오변환해도 이어 듣기가 잘못 열리지 않게 한다.
+     * - 원문이 없을 때만 실제 읽는 문구([spokenText])로 폴백 판정한다.
      */
     fun isQuestionAnnouncement(
         kind: Notice.Kind,
         spokenText: String,
         rawDetail: String? = null,
-    ): Boolean = kind == Notice.Kind.BLOCKED ||
-        looksLikeQuestion(spokenText) ||
-        (!rawDetail.isNullOrBlank() && extractTrailingQuestion(rawDetail) != null)
+    ): Boolean = when {
+        kind == Notice.Kind.BLOCKED -> true
+        !rawDetail.isNullOrBlank() -> extractTrailingQuestion(rawDetail) != null
+        else -> looksLikeQuestion(spokenText)
+    }
 
     /**
      * 보고 알림을 읽은 뒤 이어 듣기를 열 후보인지 판단한다.

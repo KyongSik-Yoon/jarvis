@@ -125,6 +125,20 @@ object NoticeSummary {
         return if (space in 1 until tail.length - 10) tail.substring(space + 1).trimStart() else tail.trimStart()
     }
 
+    /**
+     * 원문이 질문으로 끝나지 않는데도 요약 모델이 의문문으로 바꿔 버렸을 때 쓰는 평서문 폴백.
+     * 온디바이스 발췌가 평서문이면 그대로 쓰고, 앞부분 수사적 질문에서 잘렸으면 원문 마지막 평서문 문장을 사용한다.
+     */
+    internal fun nonQuestionFallback(rawReply: String): String? {
+        val excerpt = fallbackExcerpt(rawReply)
+        if (excerpt != null && !TurnPolicy.looksLikeQuestion(excerpt)) return excerpt
+        val tail = TurnPolicy.extractTrailingSentence(rawReply) ?: return null
+        if (TurnPolicy.looksLikeQuestion(tail)) return null
+        val meaningful = tail.replace("코드 생략.", "").replace("링크", "").trim()
+        if (meaningful.length < 4) return null
+        return Speakable.clean(tail, maxChars = SUMMARY_MAX_CHARS).ifBlank { null }
+    }
+
     /** 긴 응답은 앞부분(요약/개요)과 끝부분(결론)을 균형 있게 담아 토큰과 지연을 줄인다. */
     internal fun trimInput(rawReply: String): String {
         val trimmed = rawReply.trim()
@@ -143,11 +157,14 @@ object NoticeSummary {
             append("- 마크다운, 코드, 파일 경로, URL, 목록 기호 없이 자연스러운 한국어 구어체(정중한 합쇼체/해요체)로만 답하세요.\n")
             append("- '작업을 마쳤습니다' 같은 도입 문구나 세션 이름은 이미 앞에서 말하므로 반복하지 마세요.\n")
             append("- 원문에 없는 향후 진행 약속('정리해 드릴게요' 등)을 임의로 지어내지 마세요.\n")
-            append("- 원문이 사용자에게 질문하거나 승인·확인·선택을 요청하며 끝나면 절대 평서문으로 바꾸지 말고, 핵심 맥락 뒤에 그 질문을 반드시 그대로 살려 물음표(?)로 끝내세요.\n")
             if (trailingQuestion != null) {
+                append("- 원문이 사용자에게 질문하거나 승인·확인·선택을 요청하며 끝나면 절대 평서문으로 바꾸지 말고, 핵심 맥락 뒤에 그 질문을 반드시 그대로 살려 물음표(?)로 끝내세요.\n")
                 append("- 중요: 이 응답은 사용자에게 묻는 질문(\"")
                 append(trimQuestionToMax(trailingQuestion, 100))
                 append("\")으로 끝납니다. 요약의 마지막 문장도 반드시 이 질문의 뜻을 보존한 의문문(?로 끝남)으로 마무리하세요.\n")
+            } else {
+                append("- 중요: 이 응답은 질문이 아닌 완료·안내 보고입니다. '~할까요?', '~하시겠어요?' 같은 의문문이나 물음표(?)로 절대 바꾸지 말고 반드시 평서문으로 끝내세요.\n")
+                append("- '~확인 후 말씀해 주시면 ~진행하겠습니다' 같은 조건부 안내나 다음 단계 예고는 질문이 아니므로 평서문 그대로 요약하세요.\n")
             }
             append("\n[응답]\n")
             append(trimInput(rawReply))
@@ -234,6 +251,15 @@ object NoticeSummary {
                 try {
                     val out = invoke(key, ep, model, rawReply)
                     if (!out.isNullOrBlank()) {
+                        val rawQuestion = TurnPolicy.extractTrailingQuestion(rawReply)
+                        if (rawQuestion == null && TurnPolicy.looksLikeQuestion(out)) {
+                            return Result(
+                                nonQuestionFallback(rawReply),
+                                Source.FALLBACK,
+                                model = model,
+                                note = "비질문 원문에 질문형 요약 대체",
+                            )
+                        }
                         val secured = ensureTrailingQuestion(out, rawReply)
                         val note = if (secured != out.trim()) "원문 질문 보강" else null
                         return Result(secured, Source.GEMINI, model = model, note = note)
