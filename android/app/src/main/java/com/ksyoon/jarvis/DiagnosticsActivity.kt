@@ -30,6 +30,7 @@ class DiagnosticsActivity : Activity() {
     private lateinit var scroll: ScrollView
     private val dp by lazy { resources.displayMetrics.density }
     private val refresh: () -> Unit = { render() }
+    private val hudChanged: () -> Unit = { syncKeepScreenOn() }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -119,13 +120,21 @@ class DiagnosticsActivity : Activity() {
         super.onResume()
         Diagnostics.appVisible = true
         Diagnostics.watch(refresh)
+        Hud.watch(hudChanged)
+        syncKeepScreenOn()
         render()
     }
 
     override fun onPause() {
         Diagnostics.appVisible = false
         Diagnostics.unwatch(refresh)
+        Hud.unwatch(hudChanged)
+        HudTheme.setKeepScreenOn(window, false)
         super.onPause()
+    }
+
+    private fun syncKeepScreenOn() {
+        HudTheme.setKeepScreenOn(window, Hud.state.keepScreenOn())
     }
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {

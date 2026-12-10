@@ -98,7 +98,12 @@ class JarvisSession(context: Context) : VoiceInteractionSession(context) {
     private val changed: () -> Unit = {
         captions?.render(SystemClock.elapsedRealtime())
         core?.invalidate()
+        syncKeepScreenOn()
         scheduleDismiss()
+    }
+
+    private fun syncKeepScreenOn(on: Boolean = shown && !closing && Hud.state.keepScreenOn()) {
+        HudTheme.setKeepScreenOn(window.window, on)
     }
 
     /** 200ms 폴링 대신 상태 변화 시점에만 정확한 시각으로 자동 닫기를 1회 예약한다. */
@@ -136,6 +141,7 @@ class JarvisSession(context: Context) : VoiceInteractionSession(context) {
 
     override fun onCreateContentView(): View {
         configureWindow()
+        syncKeepScreenOn()
         val cap = HudCaptions(context, compact = true)
         val cView = HudView(context, corners = false).apply {
             isClickable = true
@@ -239,6 +245,7 @@ class JarvisSession(context: Context) : VoiceInteractionSession(context) {
             slideIn(c)
         }
         shown = true
+        syncKeepScreenOn()
         scheduleDismiss()
     }
 
@@ -247,6 +254,7 @@ class JarvisSession(context: Context) : VoiceInteractionSession(context) {
         Hud.unwatch(changed)
         Conversation.setOverlayVisible(context, false)
         shown = false
+        syncKeepScreenOn(false)
         card?.let {
             it.animate().cancel()
             it.translationY = 0f
@@ -264,6 +272,7 @@ class JarvisSession(context: Context) : VoiceInteractionSession(context) {
         main.removeCallbacks(autoDismiss)
         Hud.unwatch(changed)
         Conversation.setOverlayVisible(context, false)
+        syncKeepScreenOn(false)
         super.onDestroy()
     }
 
@@ -295,6 +304,7 @@ class JarvisSession(context: Context) : VoiceInteractionSession(context) {
         Hud.unwatch(changed)
         Conversation.setOverlayVisible(context, false)
         shown = false
+        syncKeepScreenOn(false)
         card?.animate()?.cancel()
         runCatching { finish() }
     }

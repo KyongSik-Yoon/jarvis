@@ -39,6 +39,16 @@ object TurnPolicy {
         speakerBusy: Boolean,
     ): Boolean = listening || ackPending || userTurn != UserTurn.NONE || awaiting > 0 || followUpPending || speakerBusy
 
+    /**
+     * 화면 자동 꺼짐을 막아야 하는지 판단한다.
+     * 마이크가 열려 받아쓰는 중([listening])이거나 답 뒤 이어 듣기 시작을 기다리는 중([followUpPending])일 때만 true.
+     * 답 대기·말하기·전송·유휴 상태에서는 false 로 돌려 듣기가 끝나면 원래대로 화면이 꺼질 수 있게 한다.
+     */
+    fun shouldKeepScreenOn(
+        listening: Boolean,
+        followUpPending: Boolean,
+    ): Boolean = listening || followUpPending
+
     /** 전송 실패 시 사용자에게 읽어 줄 짧은 사유를 구분한다(타임아웃·네트워크·일반 오류). */
     fun sendFailureMessage(timeout: Boolean, ioFailure: Boolean): String = when {
         timeout -> "PC 응답이 늦어 전송을 확인하지 못했습니다."

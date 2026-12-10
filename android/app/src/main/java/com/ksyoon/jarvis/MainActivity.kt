@@ -42,6 +42,7 @@ class MainActivity : Activity() {
     private val changed: () -> Unit = {
         captions.render(SystemClock.elapsedRealtime())
         updateFooterHint()
+        syncKeepScreenOn()
     }
     private val dp by lazy { resources.displayMetrics.density }
 
@@ -98,6 +99,7 @@ class MainActivity : Activity() {
         tickClock()
         captions.render(SystemClock.elapsedRealtime())
         updateFooterHint()
+        syncKeepScreenOn()
         if (demo == null) Readiness.askOnce(this)
         showReadiness()
     }
@@ -144,10 +146,15 @@ class MainActivity : Activity() {
         Diagnostics.appVisible = false
         Conversation.setHudVisible(this, false)
         Hud.unwatch(changed)
+        HudTheme.setKeepScreenOn(window, false)
         demo?.stop()
         polls++
         main.removeCallbacksAndMessages(null)
         super.onPause()
+    }
+
+    private fun syncKeepScreenOn() {
+        HudTheme.setKeepScreenOn(window, demo == null && Hud.state.keepScreenOn())
     }
 
     /** 코어를 누름: 대기 중이면 듣기를 시작하고, 듣기·전송 대기·말하기 중이면 한 번 더 눌러 즉시 취소한다. */

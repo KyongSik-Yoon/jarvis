@@ -114,4 +114,19 @@ class HudTest {
         )))
         assertEquals(listOf("work", "new", "mid", "old", "unknown"), HudSession.list(snap).map { it.id })
     }
+
+    @Test
+    fun 화면_유지는_듣기와_이어듣기_대기에만_켜지고_단계_표시는_바꾸지_않는다() {
+        assertTrue(HudState(listening = true).keepScreenOn())
+        assertTrue(HudState(followUpPending = true).keepScreenOn())
+        assertTrue(HudState(listening = true, followUpPending = true).keepScreenOn())
+        // 이어 듣기 대기 상태는 기존 IDLE·호출어 복귀·오버레이 닫기 판정(phase)을 바꾸지 않는다.
+        assertEquals(Phase.IDLE, HudState(followUpPending = true).phase())
+
+        assertFalse(HudState().keepScreenOn())
+        assertFalse(HudState(user = UserTurn.CONFIRMING).keepScreenOn())
+        assertFalse(HudState(user = UserTurn.SENDING).keepScreenOn())
+        assertFalse(HudState(speaking = "답변").keepScreenOn())
+        assertFalse(HudState(awaiting = 1).keepScreenOn())
+    }
 }

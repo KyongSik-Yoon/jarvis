@@ -24,6 +24,8 @@ enum class Phase(val code: String, val ko: String) {
  */
 data class HudState(
     val listening: Boolean = false,
+    /** 답이 끝난 뒤 이어 듣기 마이크를 열기까지 짧은 대기 중인지(화면 꺼짐 방지 동기화용; phase 는 바꾸지 않는다). */
+    val followUpPending: Boolean = false,
     val user: UserTurn = UserTurn.NONE,
     /** 전송을 기다리기 시작한 시각과 보낼 시각. 시계를 걸기 전에는 0. */
     val sendFrom: Long = 0L,
@@ -50,6 +52,9 @@ data class HudState(
     }
 
     fun alert(now: Long): Boolean = alertUntil > now
+
+    /** 화면이 보이는 창에서 듣기·이어 듣기 대기 중 화면 자동 꺼짐을 막아야 하는지. */
+    fun keepScreenOn(): Boolean = TurnPolicy.shouldKeepScreenOn(listening = listening, followUpPending = followUpPending)
 
     /** 전송까지 남은 몫(1 → 0). 시계를 걸기 전이면 1, 전송 대기가 아니면 0. */
     fun countdown(now: Long): Float = when {
@@ -181,6 +186,8 @@ object Hud {
             db = -90f
         }
     }
+
+    fun followUpPending(on: Boolean) = update { if (it.followUpPending == on) it else it.copy(followUpPending = on) }
 
     fun level(rmsDb: Float) {
         if (demo) return

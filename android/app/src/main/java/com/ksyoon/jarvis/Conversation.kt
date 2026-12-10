@@ -132,6 +132,11 @@ object Conversation {
     /** 답 종료 뒤 [FOLLOW_UP_DELAY_MS] 대기 중인지(화면이 꺼진 핸즈프리 턴에서도 CPU 가 잠들지 않게 유지). */
     private var followUpPending = false
 
+    private fun setFollowUpPending(on: Boolean, syncHud: Boolean = true) {
+        if (followUpPending != on) followUpPending = on
+        if (syncHud) Hud.followUpPending(on)
+    }
+
     /** 예약된 이어 듣기가 핸즈프리 턴인지(화면 이탈 시 화면 기반 예약만 취소하기 위해 구분한다). */
     private var followUpPendingHandsFree = false
 
@@ -163,7 +168,7 @@ object Conversation {
     fun trigger(ctx: Context, trigger: String, quiet: Boolean = false) {
         val app = ctx.applicationContext
         followUpGen++
-        followUpPending = false
+        setFollowUpPending(false)
         followUpPendingHandsFree = false
         if (Listener.listening) return Listener.toggle(app, trigger, quiet)
         // 이미 세션으로 가는 중이라 되돌릴 수 없다. 닿았는지 알게 된 뒤에 다시 부르게 한다.
@@ -239,7 +244,7 @@ object Conversation {
         val app = ctx.applicationContext
         val wasUserAction = Listener.listening || ackPending || mine == Mine.CONFIRMING
         followUpGen++
-        followUpPending = false
+        setFollowUpPending(false)
         followUpPendingHandsFree = false
         ackGen++
         ackPending = false
@@ -285,7 +290,7 @@ object Conversation {
     private fun cancelScreenAutoListen(ctx: Context) {
         if (followUpPending && !followUpPendingHandsFree) {
             followUpGen++
-            followUpPending = false
+            setFollowUpPending(false)
             followUpPendingHandsFree = false
         }
         if (autoListening && !handsFreeTurn && Listener.listening && !Listener.spoke) {
@@ -515,7 +520,7 @@ object Conversation {
         // 알림의 "끄기"를 누르는 것은 차례가 아니다: 표시를 걸면 내릴 자리가 없다.
         if (text == PRESS_WATCH_OFF) return Watch.pressOff(app)
         followUpGen++
-        followUpPending = false
+        setFollowUpPending(false)
         followUpPendingHandsFree = false
         autoListening = false
         handsFreeTurn = false
@@ -799,28 +804,36 @@ object Conversation {
             return
         }
         val gen = ++followUpGen
-        followUpPending = true
+        setFollowUpPending(true)
         followUpPendingHandsFree = handsFree
         keepAwake(app)
         main.postDelayed({
-            followUpPending = false
             followUpPendingHandsFree = false
             if (gen != followUpGen) {
+                setFollowUpPending(false)
                 Diagnostics.log(app, "· 이어 듣기 건너뜀 (대기 중 취소됨)")
                 drainAnnouncements(app)
                 keepAwake(app)
                 return@postDelayed
             }
             followUpBlockReason(app, completed = true, handsFree = handsFree, closing = closing)?.let { reason ->
+                setFollowUpPending(false)
                 Diagnostics.log(app, "· 이어 듣기 건너뜀 ($reason)")
                 drainAnnouncements(app)
                 keepAwake(app)
                 return@postDelayed
             }
+            // Listener.toggle 이 동기적으로 Hud.listening(true) 을 켠 뒤에 Hud 의 followUpPending 을 내려
+            // 전환 순간에 FLAG_KEEP_SCREEN_ON 이 잠깐 풀리지 않게 한다(내부 상태는 먼저 내려 보고 보류 판정을 정확히 유지).
+            setFollowUpPending(false, syncHud = false)
             autoListening = true
             handsFreeTurn = handsFree
             Diagnostics.log(app, if (handsFree) "· 답 끝 — 핸즈프리 이어서 듣기" else "· 답 끝 — 이어서 듣기")
-            Listener.toggle(app, "follow-up")
+            try {
+                Listener.toggle(app, "follow-up")
+            } finally {
+                Hud.followUpPending(false)
+            }
             keepAwake(app)
         }, FOLLOW_UP_DELAY_MS)
     }
