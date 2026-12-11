@@ -309,7 +309,7 @@ class SettingsActivity : Activity() {
             Diagnostics.log(this, "· 이어 듣기: ${if (on) "켬" else "끔"}")
         }.also(listenCard::addView)
         listenCard.addView(note().apply {
-            text = "카드·HUD 화면이 떠 있거나 블루투스 오디오·이어폰으로 부른 대화에서 답이 끝난 뒤 5초 동안 자동으로 이어서 듣습니다(직접 호출은 8초 대기). 아무 말도 없으면 조용히 대기로 돌아갑니다."
+            text = "카드·HUD 화면이 떠 있거나 블루투스 오디오·이어폰으로 부른 대화에서 답이 끝난 뒤 5초 동안 자동으로 이어서 듣습니다(직접 호출은 8초 대기). 호출어 대기가 꺼져 있으면 질문·확인 응답 뒤에만 이어 듣고, 아무 말도 없으면 조용히 대기로 돌아갑니다."
         })
         listenCard.addView(HudTheme.divider(this))
         voiceAck = switch("불렀을 때 말로 응답 (네, 보스.)") { on ->

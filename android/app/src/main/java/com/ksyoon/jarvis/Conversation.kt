@@ -118,7 +118,7 @@ object Conversation {
     /** 보내고 답을 기다리는 턴들. */
     private val open = HashSet<Int>()
 
-    /** 할 말 하나. [silent] 면 소리 내지 않고 적기만 한다. [lead] 는 말 앞의 신호음, [followUp] 은 끝난 뒤 이어 들을지, [handsFree] 는 화면 없이 이어 들을지(이어폰·블루투스 턴), [closing] 은 상주 세션이 대화를 닫는 표시를 붙였는지, [fromAnnouncement] 는 보고 알림에서 시작된 말하기인지. */
+    /** 할 말 하나. [silent] 면 소리 내지 않고 적기만 한다. [lead] 는 말 앞의 신호음, [followUp] 은 끝난 뒤 이어 들을지, [handsFree] 는 화면 없이 이어 들을지(이어폰·블루투스 턴), [closing] 은 상주 세션이 대화를 닫는 표시를 붙였는지, [fromAnnouncement] 는 보고 알림에서 시작된 말하기인지, [isQuestion] 은 원문이 질문·확인 요청인지. */
     private data class Line(
         val text: String,
         val silent: Boolean = false,
@@ -127,6 +127,7 @@ object Conversation {
         val handsFree: Boolean = false,
         val closing: Boolean = false,
         val fromAnnouncement: Boolean = false,
+        val isQuestion: Boolean = false,
     )
     private var lastSaid = ""
     private var lastSaidAt = 0L
@@ -668,10 +669,14 @@ object Conversation {
                 line.handsFree,
                 line.closing,
                 line.fromAnnouncement,
+                line.isQuestion,
                 deferOnFocusBusy = !line.silent && line.lead != Earcon.ERROR,
                 onFocusDeferred = { delayedReq ->
                     held += line
-                    val tag = if (delayedReq != null) "오디오 포커스 지연" else "오디오 포커스 거절"
+                    val tag = when {
+                        delayedReq != null -> "오디오 포커스 지연"
+                        else -> ExternalAudio.busyReason(app)?.let { "외부 오디오: $it" } ?: "오디오 포커스 거절"
+                    }
                     Diagnostics.log(app, "· 답 보류 ($tag, 대기 ${held.size}건)")
                     ExternalAudio.watchUntilClear(app, delayedReq) { flushExternalDeferred(app) }
                     keepAwake(app)
@@ -861,6 +866,7 @@ object Conversation {
                             followUp = !failed,
                             handsFree = handsFree,
                             closing = result.closing,
+                            isQuestion = result.isQuestion,
                         )
                     } else if (result.closing) {
                         Diagnostics.log(app, "· 이어 듣기 건너뜀 (closing marker)")
@@ -886,7 +892,7 @@ object Conversation {
     private fun many(target: String, n: Int) = "${sessionLabel(target)}라는 이름의 세션이 ${n}개라 어느 쪽인지 알 수 없어"
 
     /** 로그에 남길 말과 소리로 할 말. 할 말이 없는 끝도 있다(뒤에 보낸 말에 합쳐진 턴). */
-    private class Result(val log: String, val say: String?, val closing: Boolean = false)
+    private class Result(val log: String, val say: String?, val closing: Boolean = false, val isQuestion: Boolean = false)
 
     private fun await(app: Context, link: Link, paneId: String, target: String, base: Baseline, startedAt: Long): Result {
         val deadline = startedAt + WAIT_LIMIT_MS
@@ -919,10 +925,12 @@ object Conversation {
             is Outcome.Reply -> {
                 val parsed = Speakable.parse(o.text)
                 val closingTag = if (parsed.closing) ", closing" else ""
+                val isQuestion = TurnPolicy.extractTrailingQuestion(o.text) != null
                 Result(
                     log = "OK reply ${parsed.text.length} chars ($stats$closingTag): ${parsed.text.take(80)}",
                     say = parsed.text.ifBlank { null },
                     closing = parsed.closing,
+                    isQuestion = isQuestion,
                 )
             }
             is Outcome.NeedsInput -> Result(
@@ -958,8 +966,9 @@ object Conversation {
         handsFree: Boolean = false,
         closing: Boolean = false,
         fromAnnouncement: Boolean = false,
+        isQuestion: Boolean = false,
     ) {
-        val line = Line(text, silent, lead, followUp, handsFree, closing, fromAnnouncement)
+        val line = Line(text, silent, lead, followUp, handsFree, closing, fromAnnouncement, isQuestion)
         if (Listener.listening || mine != Mine.NONE || ackPending || followUpPending) {
             held += line
             Diagnostics.log(app, "· 사용자 차례라 답을 붙잡아 둠 (${if (Listener.listening) "듣는 중" else if (ackPending) "호출 응답" else if (followUpPending) "이어 듣기 대기" else mine.name})")
@@ -982,6 +991,7 @@ object Conversation {
             handsFree,
             closing,
             fromAnnouncement,
+            isQuestion,
             deferOnFocusBusy = !silent && lead != Earcon.ERROR,
             onFocusDeferred = { delayedReq ->
                 held += line
@@ -1005,6 +1015,7 @@ object Conversation {
         handsFree: Boolean = false,
         closing: Boolean = false,
         fromAnnouncement: Boolean = false,
+        isQuestion: Boolean = false,
         deferOnFocusBusy: Boolean = false,
         onFocusDeferred: ((android.media.AudioFocusRequest?) -> Unit)? = null,
     ) {
@@ -1063,7 +1074,7 @@ object Conversation {
                     drainAnnouncements(app)
                     return@say
                 }
-                scheduleFollowUp(app, completed, handsFree, closing, fromAnnouncement)
+                scheduleFollowUp(app, completed, handsFree, closing, fromAnnouncement, isQuestion)
             }
         }
     }
@@ -1075,8 +1086,9 @@ object Conversation {
         handsFree: Boolean,
         closing: Boolean = false,
         fromAnnouncement: Boolean = false,
+        isQuestion: Boolean = false,
     ) {
-        followUpBlockReason(app, completed, handsFree, closing)?.let { reason ->
+        followUpBlockReason(app, completed, handsFree, closing, fromAnnouncement, isQuestion)?.let { reason ->
             Diagnostics.log(app, "· 이어 듣기 건너뜀 ($reason)")
             drainAnnouncements(app)
             return
@@ -1103,7 +1115,7 @@ object Conversation {
                 keepAwake(app)
                 return@postDelayed
             }
-            followUpBlockReason(app, completed = true, handsFree = handsFree, closing = closing)?.let { reason ->
+            followUpBlockReason(app, completed = true, handsFree = handsFree, closing = closing, fromAnnouncement = fromAnnouncement, isQuestion = isQuestion)?.let { reason ->
                 setFollowUpPending(false)
                 Diagnostics.log(app, "· 이어 듣기 건너뜀 ($reason)")
                 drainAnnouncements(app)
@@ -1126,7 +1138,14 @@ object Conversation {
         }, FOLLOW_UP_DELAY_MS)
     }
 
-    private fun followUpBlockReason(app: Context, completed: Boolean, handsFree: Boolean, closing: Boolean = false): String? = TurnPolicy.followUpBlockReason(
+    private fun followUpBlockReason(
+        app: Context,
+        completed: Boolean,
+        handsFree: Boolean,
+        closing: Boolean = false,
+        fromAnnouncement: Boolean = false,
+        isQuestion: Boolean = false,
+    ): String? = TurnPolicy.followUpBlockReason(
         enabled = followUp(app),
         uiVisible = uiVisible,
         isReply = true,
@@ -1138,6 +1157,8 @@ object Conversation {
         speakerBusy = Speaker.busy,
         handsFree = handsFree,
         closing = closing,
+        requireQuestion = !fromAnnouncement && !WakeWord.isEnabled(app),
+        isQuestion = isQuestion,
     )
 
     // 화면이 꺼지면 CPU 가 잠들어 전송 대기 뒤의 전송도, 답을 기다리는 스트림도 멎는다. 할 일이 남은 동안만 깨워 둔다.

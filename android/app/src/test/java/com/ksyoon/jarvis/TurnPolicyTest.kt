@@ -295,6 +295,101 @@ class TurnPolicyTest {
     }
 
     @Test
+    fun 호출어_대기가_꺼져_있으면_질문형_응답에서만_이어_듣고_켜져_있으면_평문도_이어_듣는다() {
+        // 호출어 대기 켜짐(requireQuestion = false): 평문 응답도 기존처럼 이어 듣기를 연다.
+        assertTrue(
+            TurnPolicy.shouldFollowUp(
+                enabled = true,
+                uiVisible = true,
+                isReply = true,
+                silent = false,
+                completed = true,
+                listening = false,
+                userTurn = UserTurn.NONE,
+                awaiting = 0,
+                speakerBusy = false,
+                handsFree = true,
+                closing = false,
+                requireQuestion = false,
+                isQuestion = false,
+            ),
+        )
+        // 호출어 대기 꺼짐(requireQuestion = true) + 평문 응답(isQuestion = false): 이어 듣기를 건너뛴다.
+        assertFalse(
+            TurnPolicy.shouldFollowUp(
+                enabled = true,
+                uiVisible = true,
+                isReply = true,
+                silent = false,
+                completed = true,
+                listening = false,
+                userTurn = UserTurn.NONE,
+                awaiting = 0,
+                speakerBusy = false,
+                handsFree = true,
+                closing = false,
+                requireQuestion = true,
+                isQuestion = false,
+            ),
+        )
+        assertEquals(
+            "wakeWordOff, notQuestion",
+            TurnPolicy.followUpBlockReason(
+                enabled = true,
+                uiVisible = true,
+                isReply = true,
+                silent = false,
+                completed = true,
+                listening = false,
+                userTurn = UserTurn.NONE,
+                awaiting = 0,
+                speakerBusy = false,
+                handsFree = true,
+                closing = false,
+                requireQuestion = true,
+                isQuestion = false,
+            ),
+        )
+        // 호출어 대기 꺼짐(requireQuestion = true) + 질문형 응답(isQuestion = true): 이어 듣기를 연다.
+        assertTrue(
+            TurnPolicy.shouldFollowUp(
+                enabled = true,
+                uiVisible = true,
+                isReply = true,
+                silent = false,
+                completed = true,
+                listening = false,
+                userTurn = UserTurn.NONE,
+                awaiting = 0,
+                speakerBusy = false,
+                handsFree = true,
+                closing = false,
+                requireQuestion = true,
+                isQuestion = true,
+            ),
+        )
+        // closing 마커가 있으면 중복 사유 없이 closing marker 만 기록한다.
+        assertEquals(
+            "closing marker",
+            TurnPolicy.followUpBlockReason(
+                enabled = true,
+                uiVisible = true,
+                isReply = true,
+                silent = false,
+                completed = true,
+                listening = false,
+                userTurn = UserTurn.NONE,
+                awaiting = 0,
+                speakerBusy = false,
+                handsFree = true,
+                closing = true,
+                requireQuestion = true,
+                isQuestion = false,
+            ),
+        )
+    }
+
+    @Test
     fun 듣는_중과_낭독_중과_이어_듣기_대기_중에만_화면_꺼짐을_막는다() {
         assertTrue(TurnPolicy.shouldKeepScreenOn(listening = true, followUpPending = false, speaking = false))
         assertTrue(TurnPolicy.shouldKeepScreenOn(listening = false, followUpPending = true, speaking = false))
@@ -315,6 +410,8 @@ class TurnPolicyTest {
             "jarvis, 작업을 마쳤습니다. 진행 여부를 확인해주세요.",
             "jarvis, 작업을 마쳤습니다. 배포 여부를 선택해 주세요.",
             "jarvis, 작업을 마쳤습니다. 승인 여부 확인 부탁드립니다.",
+            "네, 말씀하십시오.",
+            "무엇을 도와드릴지 말씀해 주십시오.",
             "Build passed. Push now?",
         )
         for (q in questions) {
