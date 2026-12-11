@@ -70,7 +70,15 @@ class SpeakableTest {
             "빌드가 끝났습니다, 보스.",
             Speakable.clean("빌드가 끝났습니다, 보스.\n[conversation_id=abc123-def456]"),
         )
-        val withClosing = Speakable.parse("알겠습니다, 보스. <!-- end -->\n[conversation_id=9f8e7d6c]")
+        assertEquals(
+            "빌드가 끝났습니다, 보스.",
+            Speakable.clean("빌드가 끝났습니다, 보스.\n[conversation_id=c_5f1118a0b187b811 | model=4 Neon 모델 사용됨 | device=sam-p14s | tools=read_file,run_command]"),
+        )
+        assertEquals(
+            "테스트가 모두 통과했습니다.",
+            Speakable.clean("테스트가 모두 통과했습니다.\n`[conversation_id=c_5f1118a0b187b811 | model=4 Neon 모델 사용됨 | device=sam-p14s]`"),
+        )
+        val withClosing = Speakable.parse("알겠습니다, 보스. <!-- end -->\n[conversation_id=9f8e7d6c | device=sam-p14s]")
         assertTrue(withClosing.closing)
         assertEquals("알겠습니다, 보스.", withClosing.text)
 
