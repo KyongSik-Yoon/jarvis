@@ -48,6 +48,7 @@ object GeminiVoice {
     private const val PREF_KEYS = "keys"
     private const val PREF_LEGACY_KEY = "key"
     private const val PREF_CUSTOM_PRESETS = "custom_presets"
+    private const val PREF_TEMPERATURE = "temperature"
     private const val PARALLEL = 3
     private const val COOL_MS = 60_000L
     private const val CONNECT_MS = 5_000
@@ -414,6 +415,18 @@ object GeminiVoice {
         notifyStatus()
     }
 
+    /** Gemini TTS 샘플링 온도(기본 1.0, 0.0~2.0). 낮을수록 높낮이·억양 편차가 줄어든다. */
+    fun temperature(ctx: Context): Float =
+        GeminiTts.clampTemperature(prefs(ctx).getFloat(PREF_TEMPERATURE, GeminiTts.TEMPERATURE_DEFAULT))
+
+    fun setTemperature(ctx: Context, value: Float): Float {
+        val clamped = GeminiTts.clampTemperature(value)
+        prefs(ctx).edit().putFloat(PREF_TEMPERATURE, clamped).apply()
+        networkCoolUntil = 0L
+        notifyStatus()
+        return clamped
+    }
+
     /** 지금 Gemini 로 말할지: 켜져 있고, 네트워크 쿨다운이 아니며, 쓸 수 있는 키가 하나 이상 남아 있다. */
     fun ready(ctx: Context): Boolean {
         ensureLoaded(ctx)
@@ -642,6 +655,7 @@ object GeminiVoice {
         val preset = preset(app)
         val model = model(app)
         val dsp = dspMode(app)
+        val temperature = temperature(app)
         val parts = GeminiTts.pieces(item.text)
         if (parts.isEmpty()) return false
         val spans = CaptionSync.alignPieces(item.text, parts)
@@ -660,14 +674,14 @@ object GeminiVoice {
             job.streams += buf
             tasks += synthPool.submit {
                 try {
-                    val hit = cached(app, p, preset, model)
+                    val hit = cached(app, p, preset, model, temperature)
                     if (hit != null) {
                         buf.push(hit.pcm, hit.rate, firstMs = 0L, endpoint = null, saved = true, fallback = false)
                         buf.finish(0L)
                     } else {
-                        synthWithFailoverToStream(app, p, preset, model, job, buf)
+                        synthWithFailoverToStream(app, p, preset, model, temperature, job, buf)
                         buf.collectedPcm()?.let { pcm ->
-                            remember(app, p, preset, model, Clip(pcm, buf.sampleRate, 0L, buf.totalMs))
+                            remember(app, p, preset, model, temperature, Clip(pcm, buf.sampleRate, 0L, buf.totalMs))
                         }
                     }
                 } catch (e: Throwable) {
@@ -998,6 +1012,7 @@ object GeminiVoice {
         text: String,
         preset: GeminiPreset,
         model: GeminiModel,
+        temperature: Float,
         job: Job,
         out: PcmStreamBuffer,
     ) {
@@ -1027,7 +1042,7 @@ object GeminiVoice {
                 break
             }
             try {
-                synthToStream(plain, meta.endpoint, model, text, preset, job, out, fallback = false)
+                synthToStream(plain, meta.endpoint, model, text, preset, temperature, job, out, fallback = false)
                 if (preset.isCustomVoice && fallbackCandidates.isNotEmpty()) {
                     // 다른 키를 거쳐 커스텀 보이스를 지원하는 키를 찾았으면 다음 발화·재시작부터 바로 이 키를 먼저 쓴다.
                     synchronized(keyLock) {
@@ -1072,7 +1087,7 @@ object GeminiVoice {
                 if (job.cancelled) throw InterruptedException()
                 Diagnostics.log(app, "· Gemini: 키 …${meta.tail} [${meta.endpoint.label}] 커스텀 보이스(${preset.voice}) 미지원 → 대체 보이스($fallback)로 재생 (캐시 미저장)")
                 try {
-                    synthToStream(plain, meta.endpoint, model, text, fallbackPreset, job, out, fallback = true)
+                    synthToStream(plain, meta.endpoint, model, text, fallbackPreset, temperature, job, out, fallback = true)
                     return
                 } catch (e: StreamCommittedException) {
                     throw e
@@ -1100,6 +1115,7 @@ object GeminiVoice {
         model: GeminiModel,
         text: String,
         preset: GeminiPreset,
+        temperature: Float,
         job: Job,
         out: PcmStreamBuffer,
         fallback: Boolean,
@@ -1116,7 +1132,7 @@ object GeminiVoice {
             conn.setRequestProperty("x-goog-api-key", key)
             conn.setRequestProperty("content-type", "application/json")
             conn.doOutput = true
-            conn.outputStream.use { it.write(GeminiTts.body(text, preset).toByteArray()) }
+            conn.outputStream.use { it.write(GeminiTts.body(text, preset, temperature).toByteArray()) }
             val status = conn.responseCode
             if (status != 200) {
                 throw GeminiError(status, GeminiTts.describe(status, conn.errorStream?.bufferedReader()?.use { it.readText() }))
@@ -1142,9 +1158,16 @@ object GeminiVoice {
     }
 
     /** 소리 없는 측정([measure])용으로 한 조각 전체를 받아 [Clip] 으로 모은다. */
-    private fun synthWithFailover(app: Context, text: String, preset: GeminiPreset, model: GeminiModel, job: Job): Clip {
+    private fun synthWithFailover(
+        app: Context,
+        text: String,
+        preset: GeminiPreset,
+        model: GeminiModel,
+        temperature: Float,
+        job: Job,
+    ): Clip {
         val buf = PcmStreamBuffer(prebufferMs = 0, collectForCache = true)
-        synthWithFailoverToStream(app, text, preset, model, job, buf)
+        synthWithFailoverToStream(app, text, preset, model, temperature, job, buf)
         val header = buf.awaitStart(100L)
         val pcm = buf.collectedPcm() ?: ByteArrayOutputStream().apply {
             while (true) write(buf.nextChunk(100L) ?: break)
@@ -1160,25 +1183,25 @@ object GeminiVoice {
         )
     }
 
-    private fun cacheFile(app: Context, text: String, preset: GeminiPreset, model: GeminiModel): File {
+    private fun cacheFile(app: Context, text: String, preset: GeminiPreset, model: GeminiModel, temperature: Float): File {
         val digest = MessageDigest.getInstance("SHA-256")
-            .digest(GeminiTts.cacheKeySeed(text, preset, model).toByteArray())
+            .digest(GeminiTts.cacheKeySeed(text, preset, model, temperature).toByteArray())
             .joinToString("") { "%02x".format(it) }.take(40)
         return File(File(app.cacheDir, "gemini-voice"), "$digest.pcm")
     }
 
-    private fun cached(app: Context, text: String, preset: GeminiPreset, model: GeminiModel): Clip? {
+    private fun cached(app: Context, text: String, preset: GeminiPreset, model: GeminiModel, temperature: Float): Clip? {
         if (text.length > CACHE_CHARS) return null
-        val bytes = runCatching { cacheFile(app, text, preset, model).takeIf { it.isFile }?.readBytes() }.getOrNull() ?: return null
+        val bytes = runCatching { cacheFile(app, text, preset, model, temperature).takeIf { it.isFile }?.readBytes() }.getOrNull() ?: return null
         if (bytes.size <= 4) return null
         return Clip(bytes.copyOfRange(4, bytes.size), ByteBuffer.wrap(bytes, 0, 4).int, 0, 0, saved = true)
     }
 
-    private fun remember(app: Context, text: String, preset: GeminiPreset, model: GeminiModel, clip: Clip) {
+    private fun remember(app: Context, text: String, preset: GeminiPreset, model: GeminiModel, temperature: Float, clip: Clip) {
         // 대체 보이스로 폴백된 소리는 원래 커스텀 보이스 캐시에 절대 저장하지 않는다.
         if (clip.fallback || text.length > CACHE_CHARS) return
         runCatching {
-            val file = cacheFile(app, text, preset, model)
+            val file = cacheFile(app, text, preset, model, temperature)
             val dir = file.parentFile!!.apply { mkdirs() }
             file.writeBytes(ByteBuffer.allocate(4).putInt(clip.rate).array() + clip.pcm)
             // 매 문장마다 디렉터리 전체 stat 을 돌지 않고 16번에 한 번씩 정리한다.
@@ -1202,9 +1225,10 @@ object GeminiVoice {
             val parts = GeminiTts.pieces(text)
             val preset = preset(app)
             val model = model(app)
+            val temperature = temperature(app)
             val job = Job()
             val started = SystemClock.elapsedRealtime()
-            val clips = parts.map { p -> synthPool.submit(Callable { synthWithFailover(app, p, preset, model, job) }) }
+            val clips = parts.map { p -> synthPool.submit(Callable { synthWithFailover(app, p, preset, model, temperature, job) }) }
             try {
                 val got = clips.mapIndexed { i, f ->
                     runCatching { f.get(PIECE_LIMIT_MS, TimeUnit.MILLISECONDS) }.getOrElse { e ->

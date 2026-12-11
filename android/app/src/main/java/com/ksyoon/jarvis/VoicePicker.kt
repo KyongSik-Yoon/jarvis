@@ -236,14 +236,16 @@ class VoicePicker(private val activity: Activity, private val closed: () -> Unit
             val endpoint = GeminiVoice.activeKeyEndpoint(activity)
             val model = GeminiVoice.model(activity)
             val dsp = GeminiVoice.dspMode(activity)
+            val temp = GeminiVoice.temperature(activity)
             val modelTag = if (model == GeminiModel.FLASH) "" else " · ${model.label}"
             val endpointTag = endpoint?.let { " · ${it.label}" }.orEmpty()
             val dspTag = if (dsp == VoiceDspMode.RAW) "" else " · ${dsp.label}"
+            val tempTag = if (temp == GeminiTts.TEMPERATURE_DEFAULT) "" else " · 온도 ${GeminiTts.formatTemperature(temp)}"
             status.setTextColor(if (fallback != null && GeminiVoice.isOn(activity)) HudColors.AMBER else HudColors.DIM)
             status.text = when {
                 !hasKey -> "API 키가 없습니다. 키를 1개 이상 넣으면 고른 Gemini 목소리로 말합니다."
                 GeminiVoice.isOn(activity) && fallback != null -> "▲ $fallback (${p.label})"
-                GeminiVoice.isOn(activity) -> "켜짐 — ${p.label}$modelTag$dspTag$endpointTag · 키 ${count}개 (…${tail ?: "????"} 사용 중). " +
+                GeminiVoice.isOn(activity) -> "켜짐 — ${p.label}$modelTag$dspTag$tempTag$endpointTag · 키 ${count}개 (…${tail ?: "????"} 사용 중). " +
                     "한도가 차면 다음 키로 자동 전환되며, 모두 소진되면 기기 목소리로 말합니다."
                 else -> "꺼짐 — 아래 기기 목소리로 말합니다."
             }
@@ -388,6 +390,92 @@ class VoicePicker(private val activity: Activity, private val closed: () -> Unit
         }
         renderDspTabs()
         column.addView(dspRow)
+        // 샘플링 온도(Temperature) 슬라이더 — 기본값(1.0) 유지, 낮출수록 높낮이·억양 편차가 줄어든다.
+        val tempSteps = ((GeminiTts.TEMPERATURE_MAX - GeminiTts.TEMPERATURE_MIN) / GeminiTts.TEMPERATURE_STEP).roundToInt()
+        fun tempAt(progress: Int) = GeminiTts.clampTemperature(GeminiTts.TEMPERATURE_MIN + progress * GeminiTts.TEMPERATURE_STEP)
+        fun tempLabelText(v: Float): String {
+            val curStr = GeminiTts.formatTemperature(v)
+            val defStr = GeminiTts.formatTemperature(GeminiTts.TEMPERATURE_DEFAULT)
+            return if (v == GeminiTts.TEMPERATURE_DEFAULT) "온도 $curStr (기본값)" else "온도 $curStr (기본값 $defStr)"
+        }
+        val tempLabel = TextView(activity).apply {
+            textSize = 12f
+            typeface = Typeface.MONOSPACE
+            setTextColor(HudColors.ICE)
+            alpha = if (hasKey) 1f else 0.45f
+        }
+        val tempReset = TextView(activity).apply {
+            text = "기본값 ${GeminiTts.formatTemperature(GeminiTts.TEMPERATURE_DEFAULT)}"
+            textSize = 11f
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            setPadding(px(8), px(3), px(8), px(3))
+        }
+        lateinit var tempBar: SeekBar
+        fun renderTemperature(v: Float) {
+            tempLabel.text = tempLabelText(v)
+            val isDefault = v == GeminiTts.TEMPERATURE_DEFAULT
+            tempReset.isClickable = hasKey && !isDefault
+            tempReset.alpha = if (!hasKey) 0.35f else if (isDefault) 0.45f else 1f
+            tempReset.setTextColor(if (isDefault) HudColors.DIM else HudColors.CYAN)
+            tempReset.background = HudTheme.rippleRounded(
+                dp,
+                fill = if (isDefault) HudTheme.TERMINAL_BG else HudColors.alpha(HudColors.CYAN, 0.12f),
+                stroke = HudColors.alpha(if (isDefault) HudColors.DIM else HudColors.CYAN, if (isDefault) 0.25f else 0.55f),
+                radiusDp = 7f,
+            )
+        }
+        fun applyTemperature(value: Float) {
+            val saved = GeminiVoice.setTemperature(activity, value)
+            renderTemperature(saved)
+            Diagnostics.log(
+                activity,
+                "· Gemini 온도 변경: ${GeminiTts.formatTemperature(saved)} (기본값 ${GeminiTts.formatTemperature(GeminiTts.TEMPERATURE_DEFAULT)})",
+            )
+            render()
+            if (GeminiVoice.isOn(activity)) {
+                GeminiVoice.retryNow()
+                Speaker.stop()
+                Speaker.say(activity, SAMPLE)
+            }
+        }
+        val initialTemp = GeminiVoice.temperature(activity)
+        tempBar = SeekBar(activity).apply {
+            max = tempSteps
+            progress = ((initialTemp - GeminiTts.TEMPERATURE_MIN) / GeminiTts.TEMPERATURE_STEP).roundToInt().coerceIn(0, tempSteps)
+            HudTheme.styleSeekBar(this)
+            isEnabled = hasKey
+            alpha = if (hasKey) 1f else 0.45f
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(s: SeekBar, p: Int, fromUser: Boolean) {
+                    renderTemperature(tempAt(p))
+                }
+                override fun onStartTrackingTouch(s: SeekBar) {}
+                override fun onStopTrackingTouch(s: SeekBar) {
+                    if (!hasKey) return
+                    applyTemperature(tempAt(s.progress))
+                }
+            })
+        }
+        tempReset.setOnClickListener {
+            if (!hasKey) return@setOnClickListener
+            val def = GeminiTts.TEMPERATURE_DEFAULT
+            tempBar.progress = ((def - GeminiTts.TEMPERATURE_MIN) / GeminiTts.TEMPERATURE_STEP).roundToInt().coerceIn(0, tempSteps)
+            applyTemperature(def)
+        }
+        renderTemperature(initialTemp)
+        column.addView(TextView(activity).apply {
+            text = "표현력 (Temperature) — 기본값 ${GeminiTts.formatTemperature(GeminiTts.TEMPERATURE_DEFAULT)} · 낮출수록 높낮이·억양이 안정됩니다"
+            textSize = 11.5f
+            setTextColor(HudColors.DIM)
+            setPadding(0, px(10), 0, px(4))
+        })
+        column.addView(LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            addView(tempLabel, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+            addView(tempReset, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
+        })
+        column.addView(tempBar)
         column.addView(keyListBox)
         column.addView(HudTheme.buttonRow(
             activity,

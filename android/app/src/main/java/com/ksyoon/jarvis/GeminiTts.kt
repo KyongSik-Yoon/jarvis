@@ -218,9 +218,31 @@ object GeminiTts {
         return arr.toString()
     }
 
-    /** 캐시 파일명용 안정 키 문자열(v2: 폴백 오저장 방지 이후 구 캐시 무효화, 모델별 분리). */
-    fun cacheKeySeed(text: String, preset: GeminiPreset, model: GeminiModel = GeminiModel.FLASH): String =
-        "v2|${model.id}|${preset.languageCode.orEmpty()}|${preset.voice}|${preset.style}|$text"
+    /** Gemini TTS 샘플링 온도(기본 1.0, 0.0~2.0 범위, 0.1 단위). 낮을수록 음정·억양이 안정되고 높을수록 표현력이 커진다. */
+    const val TEMPERATURE_DEFAULT = 1.0f
+    const val TEMPERATURE_MIN = 0.0f
+    const val TEMPERATURE_MAX = 2.0f
+    const val TEMPERATURE_STEP = 0.1f
+
+    fun clampTemperature(value: Float): Float {
+        if (value.isNaN() || value.isInfinite()) return TEMPERATURE_DEFAULT
+        val clamped = value.coerceIn(TEMPERATURE_MIN, TEMPERATURE_MAX)
+        return kotlin.math.round(clamped * 10f) / 10f
+    }
+
+    fun formatTemperature(value: Float): String = "%.1f".format(java.util.Locale.US, clampTemperature(value))
+
+    /** 캐시 파일명용 안정 키 문자열(v2: 폴백 오저장 방지 이후 구 캐시 무효화, 모델·온도별 분리). */
+    fun cacheKeySeed(
+        text: String,
+        preset: GeminiPreset,
+        model: GeminiModel = GeminiModel.FLASH,
+        temperature: Float = TEMPERATURE_DEFAULT,
+    ): String {
+        val temp = clampTemperature(temperature)
+        val tempTag = if (temp == TEMPERATURE_DEFAULT) "" else "|t=${formatTemperature(temp)}"
+        return "v2|${model.id}|${preset.languageCode.orEmpty()}|${preset.voice}|${preset.style}$tempTag|$text"
+    }
 
     /** 키는 주소가 아니라 머리글(`x-goog-api-key`)로 보낸다: 주소는 로그나 오류에 찍히기 쉽다. */
     const val ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/models/$MODEL:streamGenerateContent?alt=sse"
@@ -244,7 +266,11 @@ object GeminiTts {
     /** 아무리 긴 답도 이보다 많이 나누지 않는다(나머지는 마지막 조각에 붙인다): 일일 요청 한도(RPD)를 아낀다. */
     private const val MAX_PIECES = 3
 
-    fun body(text: String, preset: GeminiPreset = DEFAULT_PRESET): String {
+    fun body(
+        text: String,
+        preset: GeminiPreset = DEFAULT_PRESET,
+        temperature: Float = TEMPERATURE_DEFAULT,
+    ): String {
         val voiceConfig = if (preset.isCustomVoice) {
             JSONObject().put("voice", preset.voice)
         } else {
@@ -252,6 +278,7 @@ object GeminiTts {
         }
         val speechConfig = JSONObject().put("voiceConfig", voiceConfig)
         preset.languageCode?.let { speechConfig.put("languageCode", it) }
+        val temp = kotlin.math.round(clampTemperature(temperature).toDouble() * 10.0) / 10.0
         return JSONObject()
             .put("contents", JSONArray().put(JSONObject()
                 .put("role", "user")
@@ -260,7 +287,7 @@ object GeminiTts {
                     .put("speechMetadata", JSONObject().put("style", preset.style))))))
             .put("generationConfig", JSONObject()
                 .put("responseModalities", JSONArray().put("AUDIO"))
-                .put("temperature", 1)
+                .put("temperature", temp)
                 .put("speechConfig", speechConfig))
             .toString()
     }

@@ -452,11 +452,13 @@ class SettingsActivity : Activity() {
                 val endpoint = GeminiVoice.activeKeyEndpoint(this)
                 val model = GeminiVoice.model(this)
                 val dsp = GeminiVoice.dspMode(this)
+                val temp = GeminiVoice.temperature(this)
                 val modelTag = if (model == GeminiModel.FLASH) "" else " · ${model.label}"
                 val dspTag = if (dsp == VoiceDspMode.RAW) "" else " · ${dsp.label}"
+                val tempTag = if (temp == GeminiTts.TEMPERATURE_DEFAULT) "" else " · 온도 ${GeminiTts.formatTemperature(temp)}"
                 val endpointTag = endpoint?.let { " · ${it.label}" }.orEmpty()
                 val keyInfo = if (tail != null) " · 키 ${count}개, …$tail" else ""
-                "Gemini (${GeminiVoice.preset(this).label}$modelTag$dspTag$endpointTag$keyInfo) — 한도·오프라인 시 기기 목소리"
+                "Gemini (${GeminiVoice.preset(this).label}$modelTag$dspTag$tempTag$endpointTag$keyInfo) — 한도·오프라인 시 기기 목소리"
             }
             GeminiVoice.hasKey(this) -> "기기 목소리 (Gemini 꺼짐 · 키 ${GeminiVoice.keyCount(this)}개)"
             else -> "기기 목소리 (Gemini 키 없음)"

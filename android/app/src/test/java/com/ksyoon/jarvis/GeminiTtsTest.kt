@@ -142,6 +142,33 @@ class GeminiTtsTest {
     }
 
     @Test
+    fun 온도_설정은_기본값_1_0을_유지하고_요청_본문과_캐시_키에_정확히_반영된다() {
+        assertEquals(1.0f, GeminiTts.TEMPERATURE_DEFAULT)
+        assertEquals(0.0f, GeminiTts.clampTemperature(-0.5f))
+        assertEquals(2.0f, GeminiTts.clampTemperature(3.5f))
+        assertEquals(0.3f, GeminiTts.clampTemperature(0.34f))
+        assertEquals(1.0f, GeminiTts.clampTemperature(Float.NaN))
+        assertEquals("0.3", GeminiTts.formatTemperature(0.3f))
+        assertEquals("1.0", GeminiTts.formatTemperature(1.0f))
+
+        val defaultBody = JSONObject(GeminiTts.body("테스트입니다."))
+        assertEquals(1.0, defaultBody.getJSONObject("generationConfig").getDouble("temperature"), 0.0001)
+
+        val lowBody = JSONObject(GeminiTts.body("테스트입니다.", GeminiTts.DEFAULT_PRESET, 0.3f))
+        assertEquals(0.3, lowBody.getJSONObject("generationConfig").getDouble("temperature"), 0.0001)
+
+        // 기본 온도(1.0)는 기존 v2 캐시 키를 유지하고, 비기본 온도는 별도 캐시 키로 분리된다.
+        val defaultSeed = GeminiTts.cacheKeySeed("네, 보스.", GeminiTts.DEFAULT_PRESET, GeminiModel.FLASH, 1.0f)
+        val lowSeed = GeminiTts.cacheKeySeed("네, 보스.", GeminiTts.DEFAULT_PRESET, GeminiModel.FLASH, 0.3f)
+        val highSeed = GeminiTts.cacheKeySeed("네, 보스.", GeminiTts.DEFAULT_PRESET, GeminiModel.FLASH, 1.4f)
+        assertFalse(defaultSeed.contains("|t="))
+        assertTrue(lowSeed.contains("|t=0.3|"))
+        assertTrue(highSeed.contains("|t=1.4|"))
+        assertFalse(defaultSeed == lowSeed)
+        assertFalse(lowSeed == highSeed)
+    }
+
+    @Test
     fun 이백육십자_이하_일반_답변은_한_조각으로_묶어_할당량을_아낀다() {
         assertEquals(
             listOf("빌드는 끝났습니다, 보스. 테스트 이백열두 개가 모두 통과했습니다."),
