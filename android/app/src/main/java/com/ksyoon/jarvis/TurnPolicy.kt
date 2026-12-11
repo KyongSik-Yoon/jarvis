@@ -195,6 +195,10 @@ object TurnPolicy {
     private val BLOCKQUOTE_PREFIX_REGEX = Regex("""^\s*(?:> ?)+""")
     private val SENTENCE_SPLIT = Regex("(?<=[.?!…。])\\s+")
     private val SENTENCE_END_PUNCT = Regex("""[.?!…。:]\s*$""")
+    private val TRAILING_PAREN_NOTE_REGEX = Regex("""\s*\([^()]{1,180}\)\s*$""")
+    private val RHETORICAL_LEAD_REGEX = Regex("""(?:^|\s)(?:왜|어째서)\s""")
+    private val RHETORICAL_END_REGEX = Regex("""(?:일까요|(?:인|는)\s*걸까요)$""")
+    private const val MAX_TRAILING_NOTE_CHARS = 90
 
     /** 문장이 질문이나 사용자 확인 요청으로 끝나는지 판단한다. */
     fun looksLikeQuestion(text: String): Boolean {
@@ -207,14 +211,16 @@ object TurnPolicy {
     }
 
     /**
-     * 원문 응답(마크다운·코드 블록 포함 가능)의 마지막 문장을 앞부분 잘림 없이 추출해 음성용으로 다듬는다.
+     * 원문 응답(마크다운·코드 블록 포함 가능)의 마지막 문단을 음성용으로 다듬어 추출한다.
      * 의미 있는 문장이 없으면 null.
      */
-    fun extractTrailingSentence(rawText: String): String? {
+    private fun extractTrailingParagraph(rawText: String): String? {
         if (rawText.isBlank()) return null
         val sanitized = rawText
             .replace(CLOSING_MARKER_REGEX, "")
             .replace(FENCED_CODE_REGEX, "\n코드 생략.\n")
+            .replace(Speakable.CONVERSATION_META_LINE_REGEX, "")
+            .replace(Speakable.CONVERSATION_ID_REGEX, "")
         val lines = sanitized.lines()
         var end = lines.lastIndex
         while (end >= 0 && isIgnorableTrailingLine(lines[end])) end--
@@ -253,20 +259,62 @@ object TurnPolicy {
         }
 
         val block = collected.asReversed().joinToString("\n")
-        val cleaned = Speakable.clean(block, maxChars = Int.MAX_VALUE)
-        if (cleaned.isBlank()) return null
+        return Speakable.clean(block, maxChars = Int.MAX_VALUE).ifBlank { null }
+    }
+
+    /**
+     * 원문 응답(마크다운·코드 블록 포함 가능)의 마지막 문장을 앞부분 잘림 없이 추출해 음성용으로 다듬는다.
+     * 의미 있는 문장이 없으면 null.
+     */
+    fun extractTrailingSentence(rawText: String): String? {
+        val cleaned = extractTrailingParagraph(rawText) ?: return null
         return cleaned.split(SENTENCE_SPLIT)
             .map { it.trim() }
             .lastOrNull { it.isNotEmpty() }
     }
 
     /**
-     * 원문 응답(마크다운·코드 블록 포함 가능)의 마지막 문장이 질문이나 확인 요청으로 끝나는지 검사해,
+     * 원문 응답(마크다운·코드 블록 포함 가능)의 마지막 문단이 질문이나 확인 요청으로 끝나는지 검사해,
      * 질문이면 음성으로 읽을 수 있게 다듬은 마지막 질문 문장을 돌려준다(아니면 null).
-     * 앞부분을 자르지 않고 끝부분 문단부터 검사하므로 긴 응답 끝의 질문도 놓치지 않는다.
+     * - 끝의 `/twin` 메타데이터 줄(`conversation_id=...`)은 사전 제거한다.
+     * - 질문 바로 뒤에 괄호 참고문(`(참고: …)`)이나 짧은 부연 평서문 1문장이 붙은 경우에도 원문 질문을 유지한다.
+     * - 앞부분의 수사적 질문("왜 실패했을까요? 원인은 …")은 오탐하지 않는다.
      */
-    fun extractTrailingQuestion(rawText: String): String? =
-        extractTrailingSentence(rawText)?.takeIf { looksLikeQuestion(it) }
+    fun extractTrailingQuestion(rawText: String): String? {
+        val paragraph = extractTrailingParagraph(rawText) ?: return null
+        val sentences = paragraph.split(SENTENCE_SPLIT).map { it.trim() }.filter { it.isNotEmpty() }
+        val last = sentences.lastOrNull() ?: return null
+        if (looksLikeQuestion(last)) return last
+
+        // 1) 질문 바로 뒤에 괄호 참고문("…푸시할까요? (참고: …)")이 붙은 경우 괄호 꼬리를 떼고 직전 질문을 확인한다.
+        val withoutParen = paragraph.replace(TRAILING_PAREN_NOTE_REGEX, "").trim()
+        if (withoutParen.isNotEmpty() && withoutParen != paragraph) {
+            val beforeParen = withoutParen.split(SENTENCE_SPLIT).map { it.trim() }.lastOrNull { it.isNotEmpty() }
+            if (beforeParen != null && looksLikeQuestion(beforeParen)) return beforeParen
+        }
+
+        // 2) 행동·결정 질문 바로 뒤에 짧은 부연 설명 평서문 1문장("…시작할까요? 내용은 …입니다.")이 붙은 경우.
+        if (sentences.size >= 2 && last.length <= MAX_TRAILING_NOTE_CHARS) {
+            val prev = sentences[sentences.lastIndex - 1]
+            if (isActionableQuestion(prev)) return prev
+        }
+        return null
+    }
+
+    /** 스스로 묻고 답하는 수사적 질문이 아니라 사용자에게 결정·진행 여부를 묻는 질문인지 판별한다. */
+    private fun isActionableQuestion(sentence: String): Boolean {
+        if (!looksLikeQuestion(sentence)) return false
+        val core = sentence.trim().replace(TRAILING_CLOSERS, "").replace(TRAILING_PUNCT, "").trimEnd('?', '？')
+        if (RHETORICAL_LEAD_REGEX.containsMatchIn(core)) return false
+        if (RHETORICAL_END_REGEX.containsMatchIn(core)) return false
+        // 과거·원인 추측형("~했을까요", "~달라졌을까요", "~고쳤을까요"): "을까요" 앞 글자의 종성이 'ㅆ'(20)이면 자문자답으로 제외한다.
+        val idx = core.lastIndexOf("을까요")
+        if (idx > 0) {
+            val prev = core[idx - 1]
+            if (prev in '\uAC00'..'\uD7A3' && (prev.code - 0xAC00) % 28 == 20) return false
+        }
+        return true
+    }
 
     private fun isIgnorableTrailingLine(line: String): Boolean =
         line.isBlank() || HORIZONTAL_RULE_REGEX.matches(line) || TABLE_SEP_REGEX.matches(line)

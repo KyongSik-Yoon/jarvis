@@ -83,6 +83,9 @@ object Conversation {
     /** 보고가 알린 뒤 이 안에 보내는 말에는 무엇을 알렸는지 한 줄을 붙인다. */
     private const val ANNOUNCED_CONTEXT_MS = 2 * 60_000L
 
+    /** 속삭(별도 프로세스) 종료 직후 잔여 `MODE_IN_COMMUNICATION`/SCO 정리를 기다리는 짧은 재확인 유예. */
+    private const val POST_LISTEN_AUDIO_GRACE_MS = 350L
+
     private val main = Handler(Looper.getMainLooper())
     // 바뀔 때마다 HUD 에 알린다.
     private var mine = Mine.NONE
@@ -107,6 +110,7 @@ object Conversation {
     /** 보고 알림 단건의 비동기 요약 진행 상태 및 세대(보고 모드 종료 시 무효화). */
     private var summarizingAnnouncement = false
     private var announceGen = 0
+    private var postListenDrainScheduled = false
 
     /** 연속 재생 중인 보고 알림 묶음 안에 질문·확인이 있었는지(대기열의 마지막 보고 뒤 이어 듣기용). */
     private var pendingAnnouncementFollowUp = false
@@ -276,8 +280,12 @@ object Conversation {
             changed = true
         }
         Diagnostics.log(app, "· 취소 ($reason)")
-        if (changed && mine == Mine.NONE) release(app) else keepAwake(app)
-        if (wasUserAction) drainAnnouncements(app)
+        if (changed && mine == Mine.NONE) {
+            release(app)
+        } else {
+            keepAwake(app)
+            if (wasUserAction) drainAnnouncements(app)
+        }
     }
 
     /** 오버레이 카드가 보이거나 내려갔다. 내려갈 때 화면 기반 자동 이어 듣기가 있으면 조용히 접는다. */
@@ -428,8 +436,7 @@ object Conversation {
                 say(app, error, lead = Earcon.ERROR)
             }
         }
-        if (mine == Mine.NONE) release(app)
-        drainAnnouncements(app)
+        if (mine == Mine.NONE) release(app) else drainAnnouncements(app)
     }
 
     /**
@@ -493,6 +500,19 @@ object Conversation {
         val silent = Watch.silent(app)
         if (!silent) {
             ExternalAudio.busyReason(app)?.let { reason ->
+                val sinceListenEnd = if (Listener.lastEndedAt > 0L) SystemClock.elapsedRealtime() - Listener.lastEndedAt else -1L
+                if (ExternalAudioPolicy.isWithinPostListenGrace(sinceListenEnd, POST_LISTEN_AUDIO_GRACE_MS)) {
+                    if (!postListenDrainScheduled) {
+                        postListenDrainScheduled = true
+                        val delay = (POST_LISTEN_AUDIO_GRACE_MS - sinceListenEnd).coerceAtLeast(50L)
+                        main.postDelayed({
+                            postListenDrainScheduled = false
+                            drainAnnouncements(app)
+                        }, delay)
+                    }
+                    keepAwake(app)
+                    return
+                }
                 Diagnostics.log(app, "· 보고 알림 보류 (외부 오디오: $reason, 큐 ${pendingAnnouncements.size}건)")
                 ExternalAudio.watchUntilClear(app) { flushExternalDeferred(app) }
                 keepAwake(app)
@@ -603,7 +623,10 @@ object Conversation {
                     announcedAt = prevAnnouncedAt
                     pendingAnnouncementFollowUp = hadPriorQuestion
                     pendingAnnouncements.enqueue(next)
-                    val tag = if (delayedReq != null) "오디오 포커스 지연" else "오디오 포커스 거절"
+                    val tag = when {
+                        delayedReq != null -> "오디오 포커스 지연"
+                        else -> ExternalAudio.busyReason(app)?.let { "외부 오디오: $it" } ?: "오디오 포커스 거절"
+                    }
                     Diagnostics.log(app, "· 보고 알림 보류 ($tag, 큐 ${pendingAnnouncements.size}건)")
                     ExternalAudio.watchUntilClear(app, delayedReq) { flushExternalDeferred(app) }
                     keepAwake(app)
@@ -962,7 +985,10 @@ object Conversation {
             deferOnFocusBusy = !silent && lead != Earcon.ERROR,
             onFocusDeferred = { delayedReq ->
                 held += line
-                val tag = if (delayedReq != null) "오디오 포커스 지연" else "오디오 포커스 거절"
+                val tag = when {
+                    delayedReq != null -> "오디오 포커스 지연"
+                    else -> ExternalAudio.busyReason(app)?.let { "외부 오디오: $it" } ?: "오디오 포커스 거절"
+                }
                 Diagnostics.log(app, "· 답 보류 ($tag, 대기 ${held.size}건)")
                 ExternalAudio.watchUntilClear(app, delayedReq) { flushExternalDeferred(app) }
                 keepAwake(app)

@@ -471,6 +471,18 @@ class TurnPolicyTest {
             null,
             TurnPolicy.extractTrailingQuestion("왜 실패했을까요? 원인은 캐시 키 누락이었고 수정해서 테스트를 통과했습니다."),
         )
+        assertEquals(
+            null,
+            TurnPolicy.extractTrailingQuestion("무엇이 달라졌을까요? 응답 시간이 30% 줄어들었습니다."),
+        )
+        assertEquals(
+            null,
+            TurnPolicy.extractTrailingQuestion("어떻게 고쳤을까요? 캐시 키를 분리했습니다."),
+        )
+        assertEquals(
+            null,
+            TurnPolicy.extractTrailingQuestion("테스트를 통과했습니다. (상세 로그는 생략합니다.)"),
+        )
         // 코드 블록 안의 물음표나 URL 쿼리 물음표는 질문이 아니다.
         assertEquals(
             null,
@@ -479,6 +491,59 @@ class TurnPolicyTest {
         assertEquals(
             null,
             TurnPolicy.extractTrailingQuestion("릴리즈를 올렸습니다. https://example.com/build?id=22"),
+        )
+    }
+
+    @Test
+    fun twin_메타데이터_꼬리줄과_질문_뒤_부연_문장이_붙어도_원문_질문을_놓치지_않는다() {
+        // /twin 대괄호+백틱 메타데이터 꼬리 줄
+        assertEquals(
+            "이 두 가지(특히 1번 KV 최적화나 2번 Step 3 통합)까지 이번 !1285에 이어서 반영할까요?",
+            TurnPolicy.extractTrailingQuestion(
+                "### 개선 여지\n1. KV 캐시 적용\n\n이 두 가지(특히 1번 KV 최적화나 2번 Step 3 통합)까지 이번 `!1285`에 이어서 반영할까요?\n\n`[conversation_id=c_f57f1b46f4e5cf38 | model=4 Neon | device=sam-p14s]`",
+            ),
+        )
+        // /twin 대괄호 없는 백틱+구분선 메타데이터 꼬리 줄
+        assertEquals(
+            "바로 1단계부터 진행할까요?",
+            TurnPolicy.extractTrailingQuestion(
+                "확인 완료했습니다.\n\n바로 1단계부터 진행할까요?\n\n---\n`conversation_id=c_a28e2dabe547d87a` | `model=4 Neon` | `device=sam-p14s`",
+            ),
+        )
+        // /twin 중점(·) 구분 메타데이터 꼬리 줄
+        assertEquals(
+            "변경 사항을 릴리즈 빌드해 로컬 바이너리에 바로 반영할까요?",
+            TurnPolicy.extractTrailingQuestion(
+                "테스트 224건 통과했습니다.\n\n변경 사항을 릴리즈 빌드해 로컬 바이너리에 바로 반영할까요?\n\n`conversation_id=c_d06ea6618d26e6ca` · `model=4 Neon` · `device=sam-p14s`",
+            ),
+        )
+        // 질문 바로 뒤 짧은 부연 평서문 1문장
+        assertEquals(
+            "이 바뀐 계획으로 워커 수정을 새 브랜치에서 시작할까요?",
+            TurnPolicy.extractTrailingQuestion(
+                "조사를 마쳤습니다.\n\n이 바뀐 계획으로 워커 수정을 새 브랜치에서 시작할까요? 내용은 워커 수정, 가짜 에이전트 수정, 그 뒤 1284 닫기입니다.",
+            ),
+        )
+        assertEquals(
+            "MR !72 브랜치에 푸시할까요?",
+            TurnPolicy.extractTrailingQuestion(
+                "확인 완료.\n\nMR !72 브랜치에 푸시할까요? 푸시하면 스테이징에 자동으로 올라가고, 13466이 404로 나오는지 제가 브라우저로 확인할게요.",
+            ),
+        )
+        // 질문 바로 뒤 괄호 참고문
+        assertEquals(
+            "이 변경을 커밋하고 origin/main에 푸시할까요?",
+            TurnPolicy.extractTrailingQuestion(
+                "검증을 마쳤습니다.\n\n이 변경을 커밋하고 `origin/main`에 푸시할까요? *(참고: `resident/**`만 바뀌므로 앱 릴리즈 빌드는 새로 돌지 않습니다.)*",
+            ),
+        )
+        // 원문 기준 질문형 보고 판정에서도 동일하게 true 로 감지된다.
+        assertTrue(
+            TurnPolicy.isQuestionAnnouncement(
+                kind = Notice.Kind.DONE,
+                spokenText = "성능전수조사, 작업을 마쳤습니다. 워커와 가짜 에이전트 수정 후 1284를 닫는 계획입니다.",
+                rawDetail = "이 바뀐 계획으로 워커 수정을 새 브랜치에서 시작할까요? 내용은 워커 수정, 가짜 에이전트 수정, 그 뒤 1284 닫기입니다.",
+            ),
         )
     }
 

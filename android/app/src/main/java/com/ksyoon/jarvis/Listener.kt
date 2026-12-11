@@ -26,6 +26,9 @@ object Listener {
     private var heardSpeech = false
     private var stopping = false
     private var usedBtSco = false
+    /** 마지막으로 속삭 듣기(정상 종료·타임아웃·취소 포함)가 끝난 시각(elapsedRealtime). */
+    @Volatile var lastEndedAt = 0L
+        private set
     private val idleWatchers = mutableSetOf<() -> Unit>()
     private val handler = Handler(Looper.getMainLooper())
     private var watchdog: Runnable? = null
@@ -77,6 +80,7 @@ object Listener {
         heardSpeech = false
         stopping = false
         usedBtSco = false
+        lastEndedAt = SystemClock.elapsedRealtime()
         if (hadSco) Speaker.noteBluetoothScoReleased("listen-sco")
         Hud.listening(false)
         Diagnostics.log(app, "■ ${c?.describe() ?: "listen"} → CANCELLED (조용히 접음)")
@@ -263,6 +267,7 @@ object Listener {
         recognizer = null
         cell = null
         usedBtSco = false
+        lastEndedAt = SystemClock.elapsedRealtime()
         if (hadSco) Speaker.noteBluetoothScoReleased("listen-sco")
         Hud.listening(false)
         Diagnostics.log(app, "■ ${c.describe()} → $outcome")

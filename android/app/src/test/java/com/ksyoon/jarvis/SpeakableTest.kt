@@ -82,8 +82,19 @@ class SpeakableTest {
         assertTrue(withClosing.closing)
         assertEquals("알겠습니다, 보스.", withClosing.text)
 
-        // 일반 대괄호 문장은 손대지 않는다.
+        // 대괄호 없이 단독 줄로 붙는 /twin 메타데이터도 제거한다.
+        assertEquals(
+            "작업을 마쳤습니다.",
+            Speakable.clean("작업을 마쳤습니다.\n`conversation_id=c_a28e2dabe547d87a` | `model=4 Neon` | `device=sam-p14s`"),
+        )
+        assertEquals(
+            "릴리즈를 올렸습니다.",
+            Speakable.clean("릴리즈를 올렸습니다.\n`conversation_id=c_d06ea6618d26e6ca` · `model=4 Neon` · `device=sam-p14s`"),
+        )
+
+        // 일반 대괄호 문장과 본문 속 conversation_id 언급은 손대지 않는다.
         assertEquals("[참고] 테스트 [1/3] 통과했습니다.", Speakable.clean("[참고] 테스트 [1/3] 통과했습니다."))
         assertEquals("[완료] 배포 준비가 끝났습니다.", Speakable.clean("[완료] 배포 준비가 끝났습니다."))
+        assertEquals("conversation id=123 값을 확인했습니다.", Speakable.clean("conversation_id=123 값을 확인했습니다."))
     }
 }

@@ -35,6 +35,14 @@ object ExternalAudioPolicy {
     /** `requestAudioFocus` 결과가 지연(DELAYED) 또는 거절(FAILED)이면 재생을 강행하지 않고 보류해야 한다. */
     fun shouldDeferForFocusResult(result: Int): Boolean =
         result == AudioManager.AUDIOFOCUS_REQUEST_DELAYED || result == AudioManager.AUDIOFOCUS_REQUEST_FAILED
+
+    /**
+     * 방금 자비스가 연 속삭(SpeechRecognizer)이 닫힌 직후 [graceWindowMs] 안에는
+     * 속삭 프로세스가 아직 `MODE_IN_COMMUNICATION`·SCO 를 내려놓는 중일 수 있어,
+     * 곧바로 타 앱 점유(2.5초 대기)로 확정하지 않고 짧은 유예 뒤 재확인한다.
+     */
+    fun isWithinPostListenGrace(elapsedSinceListenEndMs: Long, graceWindowMs: Long): Boolean =
+        elapsedSinceListenEndMs in 0L until graceWindowMs
 }
 
 /**

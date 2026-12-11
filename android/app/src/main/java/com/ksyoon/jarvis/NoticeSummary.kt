@@ -21,7 +21,7 @@ object NoticeSummary {
 
     private const val INPUT_MAX_CHARS = 2_400
     private const val CONNECT_MS = 2_500
-    private const val READ_MS = 3_500
+    internal const val READ_MS = 5_000
 
     private val SENTENCE_SPLIT = Regex("(?<=[.?!…。])\\s+")
 

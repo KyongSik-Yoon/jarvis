@@ -6,7 +6,11 @@ object Speakable {
     /** 상주 세션이 대화를 닫는 맺음말 답 끝에 붙이는 비발화 표시. */
     const val CLOSING_MARKER = "<!-- end -->"
     private val CLOSING_MARKER_REGEX = Regex("""<!--\s*end\s*-->""", RegexOption.IGNORE_CASE)
-    private val CONVERSATION_ID_REGEX = Regex("""\[\s*conversation_id\s*=[^\]]*]""", RegexOption.IGNORE_CASE)
+    internal val CONVERSATION_ID_REGEX = Regex("""\[\s*conversation_id\s*=[^\]]*]""", RegexOption.IGNORE_CASE)
+    /** `/twin` 응답 끝에 단독 줄로 붙는 `conversation_id=...` 메타데이터 줄(대괄호 유무·백틱·`|`/`·` 구분자 허용). */
+    internal val CONVERSATION_META_LINE_REGEX = Regex(
+        """(?mi)^\s*[`*_~\[\s]*conversation_id\s*=\s*[\w-]+[`*_~\]\s]*(?:[|·•,]\s*[`*_~\s]*[a-z_]+\s*=[^|\n·•]*[`*_~\]\s]*)*\s*$""",
+    )
     private const val CUT = " 이하 생략."
 
     /** 소리로 읽을 글([text])과 대화를 닫는 맺음말 표시 여부([closing]). */
@@ -23,8 +27,9 @@ object Speakable {
 
     fun clean(text: String, maxChars: Int = MAX_CHARS): String {
         var s = text.replace(CLOSING_MARKER_REGEX, " ")
-        s = s.replace(CONVERSATION_ID_REGEX, " ")
         s = s.replace(Regex("```.*?(```|\\z)", RegexOption.DOT_MATCHES_ALL), " 코드 생략. ")
+        s = s.replace(CONVERSATION_META_LINE_REGEX, " ")
+        s = s.replace(CONVERSATION_ID_REGEX, " ")
         s = s.replace(Regex("!?\\[([^\\]]*)]\\([^)]*\\)"), "$1")
         s = s.replace(Regex("https?://\\S+"), "링크")
         s = s.replace(Regex("(?m)^\\s{0,3}(#{1,6}|>|[-*+]|\\d+\\.)\\s+"), "")

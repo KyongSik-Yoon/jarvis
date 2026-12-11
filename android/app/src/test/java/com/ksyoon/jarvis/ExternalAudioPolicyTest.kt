@@ -51,4 +51,14 @@ class ExternalAudioPolicyTest {
         assertTrue(ExternalAudioPolicy.shouldDeferForFocusResult(AudioManager.AUDIOFOCUS_REQUEST_DELAYED))
         assertTrue(ExternalAudioPolicy.shouldDeferForFocusResult(AudioManager.AUDIOFOCUS_REQUEST_FAILED))
     }
+
+    @Test
+    fun 속삭_종료_직후_유예_시간_안에만_재확인_대상을_판정한다() {
+        assertFalse(ExternalAudioPolicy.isWithinPostListenGrace(elapsedSinceListenEndMs = -1L, graceWindowMs = 350L))
+        assertTrue(ExternalAudioPolicy.isWithinPostListenGrace(elapsedSinceListenEndMs = 0L, graceWindowMs = 350L))
+        assertTrue(ExternalAudioPolicy.isWithinPostListenGrace(elapsedSinceListenEndMs = 150L, graceWindowMs = 350L))
+        assertTrue(ExternalAudioPolicy.isWithinPostListenGrace(elapsedSinceListenEndMs = 349L, graceWindowMs = 350L))
+        assertFalse(ExternalAudioPolicy.isWithinPostListenGrace(elapsedSinceListenEndMs = 350L, graceWindowMs = 350L))
+        assertFalse(ExternalAudioPolicy.isWithinPostListenGrace(elapsedSinceListenEndMs = 2_000L, graceWindowMs = 350L))
+    }
 }

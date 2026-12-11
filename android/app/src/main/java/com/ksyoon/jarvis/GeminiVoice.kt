@@ -703,6 +703,11 @@ object GeminiVoice {
             if (item.lead == null && !buffers[0].isFinished && !job.cancelled) {
                 Speaker.awaitBluetoothA2dpReady(app) { job.cancelled }
                 if (job.cancelled) return false
+                if (item.deferOnFocusBusy && ExternalAudio.busyReason(app) != null) {
+                    job.deferred = true
+                    job.deferredFocus = null
+                    return false
+                }
                 val focus = Speaker.acquireFocusResult(
                     app,
                     deferOnBusy = item.deferOnFocusBusy,
@@ -737,6 +742,12 @@ object GeminiVoice {
                     )
                 }
                 if (job.cancelled) return false
+                // 합성 첫 조각을 기다리는 사이 다른 앱이 통화·음성 통신(수화기)·마이크를 점유했으면 재생 대신 보류한다.
+                if (firstSound < 0 && item.deferOnFocusBusy && ExternalAudio.busyReason(app) != null) {
+                    job.deferred = true
+                    job.deferredFocus = null
+                    return false
+                }
                 if (track != null && track!!.sampleRate != header.sampleRate) {
                     // 조각마다 높이가 다르면(그럴 일은 없어야 한다) 앞의 것을 다 내보내고 새 재생기로.
                     if (firstSound >= 0) drain(track, frames, job, sync, snapToEnd = false)

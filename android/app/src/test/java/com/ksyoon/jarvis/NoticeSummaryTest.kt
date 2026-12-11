@@ -236,4 +236,39 @@ class NoticeSummaryTest {
         assertTrue(!res.text.isNullOrBlank())
         assertTrue(!TurnPolicy.looksLikeQuestion(res.text!!))
     }
+
+    @Test
+    fun twin_메타데이터나_부연_문장이_뒤에_붙은_질문_원문도_질문_보존_경로로_요약한다() {
+        val twinRaw = "## 성능 분석 완료\n" +
+            "- Namespace·Cluster 조회 시 NATS KV 순차 왕복이 늘어날 수 있습니다.\n" +
+            "- ProfileStore Step 3 중복 스캔도 제거할 수 있습니다.\n\n" +
+            "이 두 가지까지 이번 `!1285`에 이어서 반영할까요?\n\n" +
+            "`[conversation_id=c_f57f1b46f4e5cf38 | model=4 Neon | device=sam-p14s]`"
+        assertTrue(NoticeSummary.requestBody(twinRaw).contains("절대 평서문으로 바꾸지 말고"))
+        val twinRes = NoticeSummary.summarize(
+            rawReply = twinRaw,
+            credentials = listOf(GeminiEndpoint.VERTEX_AI to "k1"),
+        ) { _, _, _, _ ->
+            "NATS KV 호출 최적화와 ProfileStore 중복 스캔 제거가 가능합니다."
+        }
+        assertEquals(NoticeSummary.Source.GEMINI, twinRes.source)
+        assertEquals("원문 질문 보강", twinRes.note)
+        assertTrue(TurnPolicy.looksLikeQuestion(twinRes.text!!))
+
+        val trailingNoteRaw = "## 조사 결과\n" +
+            "- aries 에이전트가 직접 에러 레코드를 보내며 가짜 에이전트만 누락돼 있었습니다.\n\n" +
+            "이 바뀐 계획으로 워커 수정을 새 브랜치에서 시작할까요? 내용은 워커 수정, 가짜 에이전트 수정, 그 뒤 1284 닫기입니다."
+        assertTrue(NoticeSummary.requestBody(trailingNoteRaw).contains("절대 평서문으로 바꾸지 말고"))
+        val noteRes = NoticeSummary.summarize(
+            rawReply = trailingNoteRaw,
+            credentials = listOf(GeminiEndpoint.VERTEX_AI to "k1"),
+        ) { _, _, _, _ ->
+            "워커 수정과 가짜 에이전트 수정 뒤 1284를 닫는 계획입니다."
+        }
+        assertEquals(NoticeSummary.Source.GEMINI, noteRes.source)
+        assertEquals("원문 질문 보강", noteRes.note)
+        assertTrue(TurnPolicy.looksLikeQuestion(noteRes.text!!))
+
+        assertEquals(5_000, NoticeSummary.READ_MS)
+    }
 }
