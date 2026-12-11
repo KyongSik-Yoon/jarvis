@@ -112,9 +112,6 @@ object Conversation {
     private var announceGen = 0
     private var postListenDrainScheduled = false
 
-    /** 연속 재생 중인 보고 알림 묶음 안에 질문·확인이 있었는지(대기열의 마지막 보고 뒤 이어 듣기용). */
-    private var pendingAnnouncementFollowUp = false
-
     /** 보내고 답을 기다리는 턴들. */
     private val open = HashSet<Int>()
 
@@ -183,7 +180,6 @@ object Conversation {
         followUpGen++
         setFollowUpPending(false)
         followUpPendingHandsFree = false
-        pendingAnnouncementFollowUp = false
         if (Listener.listening) return Listener.toggle(app, trigger, quiet)
         // 이미 세션으로 가는 중이라 되돌릴 수 없다. 닿았는지 알게 된 뒤에 다시 부르게 한다.
         if (mine == Mine.SENDING) return Diagnostics.log(app, "· 보내는 중 — 기다리세요 (trigger=$trigger)")
@@ -260,7 +256,6 @@ object Conversation {
         followUpGen++
         setFollowUpPending(false)
         followUpPendingHandsFree = false
-        pendingAnnouncementFollowUp = false
         ackGen++
         ackPending = false
         cancelling = false
@@ -463,7 +458,6 @@ object Conversation {
         val app = ctx.applicationContext
         announceGen++
         summarizingAnnouncement = false
-        pendingAnnouncementFollowUp = false
         pendingAnnouncements.clear()
         if (held.isEmpty()) ExternalAudio.stopWatching(app)
         keepAwake(app)
@@ -587,28 +581,21 @@ object Conversation {
         val now = SystemClock.elapsedRealtime()
         val prevAnnounced = announced
         val prevAnnouncedAt = announcedAt
-        val withinWindow = prevAnnouncedAt > 0 && now - prevAnnouncedAt < ANNOUNCED_CONTEXT_MS
-        announced = TurnPolicy.appendAnnouncedContext(prevAnnounced, text, withinWindow)
+        announced = text
         announcedAt = now
         Diagnostics.log(app, "· announce ${next.id.ifBlank { "-" }} (${text.length} chars, 남은 큐 ${pendingAnnouncements.size}건)")
         if (silent) {
-            pendingAnnouncementFollowUp = false
             Hud.said(text)
             Diagnostics.log(app, "· (소리 없이) ${text.length} chars")
             drainAnnouncements(app)
         } else {
-            val hadPriorQuestion = pendingAnnouncementFollowUp
-            // 읽는 도중 새 보고가 도착할 수 있으므로 대기열이 비었는지 최종 판정은 완료 시점(onDone)에 확인한다.
             val candidateFollowUp = TurnPolicy.shouldFollowUpAnnouncement(
                 optionEnabled = Watch.followUpOnQuestion(app),
                 silent = false,
                 kind = next.kind,
                 spokenText = text,
-                hasMoreQueued = false,
-                priorQuestionInBatch = hadPriorQuestion,
                 rawDetail = next.detail,
             )
-            if (!candidateFollowUp) pendingAnnouncementFollowUp = false
             say(
                 app,
                 text,
@@ -619,10 +606,9 @@ object Conversation {
                 fromAnnouncement = true,
                 deferOnFocusBusy = true,
                 onFocusDeferred = { delayedReq ->
-                    // 아직 읽지 않고 큐에 되돌리므로 맥락과 연속 보고 질문 상태를 직전 값으로 복원한다.
+                    // 아직 읽지 않고 큐에 되돌리므로 직전 보고 맥락을 복원한다.
                     announced = prevAnnounced
                     announcedAt = prevAnnouncedAt
-                    pendingAnnouncementFollowUp = hadPriorQuestion
                     pendingAnnouncements.enqueue(next)
                     val tag = when {
                         delayedReq != null -> "오디오 포커스 지연"
@@ -729,7 +715,6 @@ object Conversation {
         followUpGen++
         setFollowUpPending(false)
         followUpPendingHandsFree = false
-        pendingAnnouncementFollowUp = false
         autoListening = false
         handsFreeTurn = false
         Diagnostics.quiet = quiet
@@ -1022,7 +1007,6 @@ object Conversation {
         val now = SystemClock.elapsedRealtime()
         val isError = lead == Earcon.ERROR
         if (!closing && TurnPolicy.shouldSuppressDuplicate(text, lastSaid, now - lastSaidAt, SAME_REPLY_MS, isError)) {
-            if (fromAnnouncement && pendingAnnouncements.isEmpty) pendingAnnouncementFollowUp = false
             drainAnnouncements(app)
             return
         }
@@ -1051,23 +1035,15 @@ object Conversation {
                 },
             ) { completed ->
                 if (!followUp) {
-                    if (fromAnnouncement && !completed) pendingAnnouncementFollowUp = false
                     if (completed) drainAnnouncements(app)
                     return@say
                 }
                 if (fromAnnouncement) {
-                    if (!completed) {
-                        pendingAnnouncementFollowUp = false
-                        return@say
-                    }
-                    if (!pendingAnnouncements.isEmpty) {
-                        // 대기열에 보고가 남아 있으면 중간에는 열지 않고 마지막 보고 뒤로 미룬다.
-                        pendingAnnouncementFollowUp = Watch.followUpOnQuestion(app)
+                    if (!completed) return@say
+                    if (!Watch.followUpOnQuestion(app)) {
                         drainAnnouncements(app)
                         return@say
                     }
-                    pendingAnnouncementFollowUp = false
-                    if (!Watch.followUpOnQuestion(app)) return@say
                 }
                 if (gen != followUpGen) {
                     Diagnostics.log(app, "· 이어 듣기 건너뜀 (다른 호출로 취소됨)")
@@ -1102,15 +1078,6 @@ object Conversation {
             if (gen != followUpGen) {
                 setFollowUpPending(false)
                 Diagnostics.log(app, "· 이어 듣기 건너뜀 (대기 중 취소됨)")
-                drainAnnouncements(app)
-                keepAwake(app)
-                return@postDelayed
-            }
-            if (fromAnnouncement && !pendingAnnouncements.isEmpty) {
-                // 350ms 틈에 새 보고가 들어왔으면 대기열을 마저 읽고 마지막 보고 뒤에 이어 듣기를 연다.
-                setFollowUpPending(false)
-                pendingAnnouncementFollowUp = Watch.followUpOnQuestion(app)
-                Diagnostics.log(app, "· 이어 듣기 미룸 (새 보고 알림 ${pendingAnnouncements.size}건 도착)")
                 drainAnnouncements(app)
                 keepAwake(app)
                 return@postDelayed

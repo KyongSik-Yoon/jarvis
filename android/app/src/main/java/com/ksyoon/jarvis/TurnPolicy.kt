@@ -353,9 +353,8 @@ object TurnPolicy {
     /**
      * 보고 알림을 읽은 뒤 이어 듣기를 열 후보인지 판단한다.
      * - 옵션([optionEnabled])이 켜져 있고 소리 있는 보고([silent] == false)여야 한다.
-     * - 대기열에 아직 읽을 보고가 남아 있으면([hasMoreQueued] == true) 중간 보고에서는 열지 않는다.
-     * - 이번 보고가 확인 대기([Notice.Kind.BLOCKED])이거나 읽는 문구·원문([rawDetail])이 질문·확인으로 끝나거나,
-     *   연속 재생 중인 직전 보고에 미응답 질문·확인이 있었으면([priorQuestionInBatch]) true.
+     * - 이번 보고가 확인 대기([Notice.Kind.BLOCKED])이거나 읽는 문구·원문([rawDetail])이 질문·확인으로 끝나면
+     *   대기 중인 다른 보고가 있더라도 먼저 이어 듣기를 연다(남은 보고는 이어 듣기·대화가 끝난 뒤 재생).
      * 실제 마이크 열기 여부는 기존 이어 듣기 게이트([followUpBlockReason])를 그대로 따른다.
      */
     fun shouldFollowUpAnnouncement(
@@ -363,30 +362,9 @@ object TurnPolicy {
         silent: Boolean,
         kind: Notice.Kind,
         spokenText: String,
-        hasMoreQueued: Boolean,
-        priorQuestionInBatch: Boolean = false,
         rawDetail: String? = null,
     ): Boolean {
-        if (!optionEnabled || silent || hasMoreQueued) return false
-        return priorQuestionInBatch || isQuestionAnnouncement(kind, spokenText, rawDetail)
-    }
-
-    /**
-     * 직전 보고 문구([previous])에 새 보고 문구([latest])를 합쳐 맥락 문자열을 만든다.
-     * 유효 기간 내 연속 보고는 " / "로 최대 [maxItems]건까지 유지하고, 단일 보고는 기존처럼 문구 하나만 남긴다.
-     */
-    fun appendAnnouncedContext(
-        previous: String,
-        latest: String,
-        withinWindow: Boolean,
-        maxItems: Int = 3,
-    ): String {
-        val cleanLatest = latest.trim()
-        if (cleanLatest.isEmpty()) return previous
-        if (!withinWindow || previous.isBlank()) return cleanLatest
-        val parts = previous.split(" / ").map { it.trim() }.filter { it.isNotEmpty() }.toMutableList()
-        if (parts.lastOrNull() == cleanLatest) return parts.joinToString(" / ")
-        parts += cleanLatest
-        return parts.takeLast(maxItems).joinToString(" / ")
+        if (!optionEnabled || silent) return false
+        return isQuestionAnnouncement(kind, spokenText, rawDetail)
     }
 }
