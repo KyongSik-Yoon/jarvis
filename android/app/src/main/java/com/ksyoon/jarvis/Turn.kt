@@ -102,6 +102,7 @@ object Turn {
         val title: String,
         val status: String,
         val count: Int = 1,
+        val twin: Boolean = false,
     )
 
     sealed interface Pick {
@@ -145,6 +146,7 @@ object Turn {
                 title = rep.optString("title").trim(),
                 status = rep.optString("status").trim(),
                 count = list.size,
+                twin = rep.optBoolean("twin", false),
             ) to (rep.optDouble("logUpdatedAt", 0.0).takeUnless(Double::isNaN) ?: 0.0)
         }.sortedWith(
             compareBy<Pair<TargetCandidate, Double>>(
@@ -152,6 +154,19 @@ object Turn {
                 { if (it.first.name.startsWith(NAME, ignoreCase = true)) 0 else 1 },
             ).thenByDescending { it.second }.thenBy { it.first.name },
         ).map { it.first }
+    }
+
+    /**
+     * Twin 모드(`twin == true`) 세션에 보낼 프롬프트를 `/twin` 형식으로 감싼다.
+     * 이미 `/`나 `!`로 시작하는 명령·슬래시 프롬프트는 그대로 돌려준다.
+     */
+    fun formatTwinPrompt(prompt: String, effort: String?): String {
+        val trimmed = prompt.trimStart()
+        if (trimmed.isEmpty() || trimmed.startsWith("/") || trimmed.startsWith("!")) return prompt
+        return when (val level = effort?.trim()?.lowercase()) {
+            "low", "medium", "high" -> "/twin -t $level $prompt"
+            else -> "/twin $prompt"
+        }
     }
 
     fun judge(base: Baseline, now: SessionView?): Outcome {
@@ -182,9 +197,33 @@ object Turn {
     /**
      * 세션의 마지막 지시가 보낸 말인지. Agent World 가 스스로 견주는 방식과 같게 본다: 공백을 다 빼고 앞 40자 —
      * 세션 로그에는 줄바꿈이 사라지거나 뒤가 잘려 "…" 가 붙은 꼴로 적히기도 한다.
+     * 기존 비교가 일치하지 않을 때만 `/twin` 접두사와 인라인 옵션을 떼고 다시 비교한다.
      */
-    internal fun samePrompt(last: String?, sent: String): Boolean =
-        last != null && head(last.removeSuffix("…")) == head(sent)
+    internal fun samePrompt(last: String?, sent: String): Boolean {
+        if (last == null) return false
+        val cleanLast = last.removeSuffix("…")
+        if (head(cleanLast) == head(sent)) return true
+        val strippedLast = stripTwinPrefix(cleanLast)
+        val strippedSent = stripTwinPrefix(sent)
+        return (strippedLast != cleanLast || strippedSent != sent) &&
+            strippedSent.isNotEmpty() &&
+            head(strippedLast) == head(strippedSent)
+    }
+
+    private val TWIN_PREFIX_REGEX = Regex("""^/twin(?:\s+|$)""", RegexOption.IGNORE_CASE)
+    private val TWIN_VALUE_OPTION_REGEX = Regex("""^(?:-t|--thinking|-m|--model|-c|--conv|-d|--device)(?:=\S+|\s+\S+)(?:\s+|$)""")
+    private val TWIN_FLAG_OPTION_REGEX = Regex("""^(?:--wait|--temp|--no-agent)(?:\s+|$)""")
+
+    private fun stripTwinPrefix(s: String): String {
+        val trimmed = s.trimStart()
+        val match = TWIN_PREFIX_REGEX.find(trimmed) ?: return s
+        var rest = trimmed.substring(match.range.last + 1).trimStart()
+        while (rest.isNotEmpty()) {
+            val opt = TWIN_VALUE_OPTION_REGEX.find(rest) ?: TWIN_FLAG_OPTION_REGEX.find(rest) ?: break
+            rest = rest.substring(opt.range.last + 1).trimStart()
+        }
+        return rest
+    }
 
     private fun head(s: String) = s.replace(Regex("\\s+"), "").take(40)
 }

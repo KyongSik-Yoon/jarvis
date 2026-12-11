@@ -38,6 +38,8 @@ class AgentWorldError(val status: Int, val code: String?, val say: String) : IOE
 object AgentWorld {
     private const val PREFS = "agent-world"
     private const val PREF_TARGET_SESSION = "targetSession"
+    private const val PREF_TWIN_EFFORT = "twinEffort"
+    const val TWIN_EFFORT_DEFAULT = "low"
     private val EMPTY = JSONObject()
     private const val KEY_ALIAS = "agent-world-link"
 
@@ -76,6 +78,24 @@ object AgentWorld {
         val normalized = Turn.normalizeName(name)
         val editor = ctx.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
         if (normalized == Turn.NAME) editor.remove(PREF_TARGET_SESSION) else editor.putString(PREF_TARGET_SESSION, normalized)
+        editor.apply()
+        return normalized
+    }
+
+    fun normalizeTwinEffort(raw: String?): String = when (val v = raw?.trim()?.lowercase()) {
+        "low", "medium", "high", "default" -> v
+        else -> TWIN_EFFORT_DEFAULT
+    }
+
+    /** Twin 모드(`twin == true`) 세션에만 적용되는 사고 수준(기본값 `low`, 선택지 `low`/`medium`/`high`/`default`). */
+    fun twinEffort(ctx: Context): String = normalizeTwinEffort(
+        ctx.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(PREF_TWIN_EFFORT, null),
+    )
+
+    fun setTwinEffort(ctx: Context, effort: String?): String {
+        val normalized = normalizeTwinEffort(effort)
+        val editor = ctx.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+        if (normalized == TWIN_EFFORT_DEFAULT) editor.remove(PREF_TWIN_EFFORT) else editor.putString(PREF_TWIN_EFFORT, normalized)
         editor.apply()
         return normalized
     }

@@ -35,6 +35,7 @@ class SettingsActivity : Activity() {
     private lateinit var linkStatus: TextView
     private lateinit var targetSessionStatus: TextView
     private lateinit var targetSessionButton: android.widget.Button
+    private val twinEffortButtons = LinkedHashMap<String, TextView>()
     private lateinit var voiceStatus: TextView
     private val focusModeButtons = LinkedHashMap<ResponseAudioFocusMode, TextView>()
     private lateinit var wakeWord: Switch
@@ -108,6 +109,35 @@ class SettingsActivity : Activity() {
         targetSessionButton = HudTheme.button(this, "대상 세션 고르기", compact = true) { pickTargetSession() }.also {
             linkCard.addView(it, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = px(8) })
         }
+        linkCard.addView(HudTheme.divider(this))
+        linkCard.addView(note(color = HudColors.ICE, size = 12f).apply {
+            text = "Twin 사고 수준 (기본값 low)"
+            setPadding(0, 0, 0, px(6))
+        })
+        val twinEffortRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        TWIN_EFFORT_OPTIONS.forEachIndexed { idx, (value, label) ->
+            val tab = TextView(this).apply {
+                text = label
+                textSize = 12f
+                typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+                gravity = Gravity.CENTER
+                setPadding(px(4), px(8), px(4), px(8))
+                isClickable = true
+                setOnClickListener {
+                    AgentWorld.setTwinEffort(this@SettingsActivity, value)
+                    Diagnostics.log(this@SettingsActivity, "· Twin 사고 수준: $label")
+                    render()
+                }
+            }
+            twinEffortButtons[value] = tab
+            twinEffortRow.addView(tab, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply {
+                if (idx > 0) leftMargin = px(6)
+            })
+        }
+        linkCard.addView(twinEffortRow)
+        linkCard.addView(note().apply {
+            text = "Twin 모드 세션에만 적용되며 일반 세션에는 영향 없음. low·medium·high는 /twin -t 옵션으로 보내고, 기본(미지정)은 /twin만 붙입니다."
+        })
         column.addView(linkCard)
 
         // 목소리
@@ -464,6 +494,17 @@ class SettingsActivity : Activity() {
         }
         targetSessionButton.isEnabled = true
         targetSessionButton.alpha = 1f
+        val curTwinEffort = AgentWorld.twinEffort(this)
+        twinEffortButtons.forEach { (value, tab) ->
+            val selected = value == curTwinEffort
+            tab.setTextColor(if (selected) HudColors.ICE else HudColors.DIM)
+            tab.background = HudTheme.rippleRounded(
+                dp,
+                fill = if (selected) HudColors.alpha(HudColors.CYAN, 0.18f) else HudTheme.TERMINAL_BG,
+                stroke = if (selected) HudColors.alpha(HudColors.CYAN, 0.7f) else HudColors.alpha(HudColors.CYAN, 0.2f),
+                radiusDp = 8f,
+            )
+        }
         voiceStatus.text = when {
             GeminiVoice.isOn(this) -> {
                 val count = GeminiVoice.keyCount(this)
@@ -634,6 +675,7 @@ class SettingsActivity : Activity() {
                         val mark = if (c.name == current) "●" else "○"
                         val meta = listOfNotNull(
                             c.vendor.ifBlank { null },
+                            if (c.twin) "twin" else null,
                             c.where.ifBlank { null },
                             c.status.ifBlank { null },
                             if (c.count > 1) "중복 ${c.count}개" else null,
@@ -716,7 +758,8 @@ class SettingsActivity : Activity() {
                 val found = when (val pick = Turn.pick((0 until agents.length()).map(agents::getJSONObject), target)) {
                     is Turn.Pick.Found -> {
                         val vendor = pick.agent.optString("vendor").ifBlank { null }
-                        val tag = if (vendor != null) "$target · $vendor" else target
+                        val twin = pick.agent.optBoolean("twin", false)
+                        val tag = listOfNotNull(target, vendor, if (twin) "twin" else null).joinToString(" · ")
                         "대상($tag) ${pick.agent.optString("status")}"
                     }
                     is Turn.Pick.Many -> "대상($target)이 ${pick.count}개 — 하나만 두세요"
@@ -786,6 +829,12 @@ class SettingsActivity : Activity() {
 
     companion object {
         const val ASK_LINK = "askLink"
+        private val TWIN_EFFORT_OPTIONS = listOf(
+            "low" to "low",
+            "medium" to "medium",
+            "high" to "high",
+            "default" to "기본(미지정)",
+        )
 
         fun open(ctx: Context, askLink: Boolean = false) =
             ctx.startActivity(Intent(ctx, SettingsActivity::class.java).putExtra(ASK_LINK, askLink))

@@ -222,4 +222,60 @@ class TurnTest {
         )
         assertEquals("코덱스로 전환할까요?", SessionView.from(agyAsk).pending)
     }
+
+    @Test
+    fun samePromptMatchesTwinPrefixAndInlineOptionsWithoutAffectingNormalPrompts() {
+        val body = "빌드 상태 확인해서 짧게 알려줘"
+        // 보낸 말에 /twin + 옵션이 있고 로그에는 본문만 남은 경우
+        assertTrue(Turn.samePrompt(body, "/twin -t low $body"))
+        assertTrue(Turn.samePrompt(body, "/twin --thinking high $body"))
+        assertTrue(Turn.samePrompt(body, "/twin --thinking=medium -m gemini-2.5-pro --wait --temp --no-agent -c conv-123 -d mac $body"))
+        assertTrue(Turn.samePrompt(body, "/twin --model=pro --conv=c1 --device=d1 $body"))
+        // 로그에 /twin 이 남고 옵션만 빠진 경우
+        assertTrue(Turn.samePrompt("/twin $body", "/twin -t low $body"))
+        // 양쪽 동일하거나 말줄임(…)이 붙은 긴 프롬프트
+        val longBody = "가나다라마바사아자차카타파하".repeat(5)
+        assertTrue(Turn.samePrompt(longBody.take(50) + "…", "/twin -t low $longBody"))
+        // 본문이 다르면 일치하지 않는다.
+        assertTrue(!Turn.samePrompt("다른 질문입니다", "/twin -t low $body"))
+        assertTrue(!Turn.samePrompt(body, "/twin -t low"))
+        // 일반 세션 프롬프트는 그대로 엄격 비교된다.
+        assertTrue(!Turn.samePrompt("다른 말", body))
+    }
+
+    @Test
+    fun formatTwinPromptWrapsPlainPromptsAndLeavesCommandsUntouched() {
+        assertEquals("/twin -t low 지금 날씨 어때", Turn.formatTwinPrompt("지금 날씨 어때", "low"))
+        assertEquals("/twin -t medium 지금 날씨 어때", Turn.formatTwinPrompt("지금 날씨 어때", "medium"))
+        assertEquals("/twin -t high 지금 날씨 어때", Turn.formatTwinPrompt("지금 날씨 어때", "high"))
+        assertEquals("/twin 지금 날씨 어때", Turn.formatTwinPrompt("지금 날씨 어때", "default"))
+        assertEquals("/twin 지금 날씨 어때", Turn.formatTwinPrompt("지금 날씨 어때", ""))
+        assertEquals("/twin 지금 날씨 어때", Turn.formatTwinPrompt("지금 날씨 어때", null))
+        assertEquals("/twin 이미 감싼 말", Turn.formatTwinPrompt("/twin 이미 감싼 말", "low"))
+        assertEquals("/help", Turn.formatTwinPrompt("/help", "medium"))
+        assertEquals("!git status", Turn.formatTwinPrompt("!git status", "high"))
+    }
+
+    @Test
+    fun targetCandidatesPreserveTwinFlag() {
+        val twinAgy = JSONObject()
+            .put("id", "wT1:p1")
+            .put("name", "jarvis-twin")
+            .put("vendor", "agy")
+            .put("workspaceLabel", "jarvis")
+            .put("status", "idle")
+            .put("twin", true)
+            .put("logUpdatedAt", 200.0)
+        val normalAgy = JSONObject()
+            .put("id", "wN1:p1")
+            .put("name", "jarvis-agy")
+            .put("vendor", "agy")
+            .put("workspaceLabel", "jarvis")
+            .put("status", "idle")
+            .put("logUpdatedAt", 100.0)
+
+        val cands = Turn.candidates(listOf(normalAgy, twinAgy), currentTarget = "jarvis-twin")
+        assertEquals(true, cands.first { it.name == "jarvis-twin" }.twin)
+        assertEquals(false, cands.first { it.name == "jarvis-agy" }.twin)
+    }
 }

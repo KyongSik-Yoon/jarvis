@@ -781,7 +781,12 @@ object Conversation {
                     is Turn.Pick.Many -> Result("FAIL ${pick.count} sessions named $target", "${many(target, pick.count)} 보내지 않았습니다.")
                     is Turn.Pick.Found -> {
                         val session = SessionView.from(pick.agent)
-                        AgentWorld.prompt(link, session.id, wire)
+                        val outbound = if (pick.agent.optBoolean("twin", false)) {
+                            Turn.formatTwinPrompt(wire, AgentWorld.twinEffort(app))
+                        } else {
+                            wire
+                        }
+                        AgentWorld.prompt(link, session.id, outbound)
                         sent = true
                         sendFinished.set(true)
                         val sentMs = SystemClock.elapsedRealtime() - startedAt
@@ -799,7 +804,7 @@ object Conversation {
                             release(app)
                             main.postDelayed({ thinking(app, turn, quiet) }, THINKING_CUE_MS)
                         }
-                        await(app, link, session.id, target, Baseline(wire, session.logUpdatedAt), startedAt)
+                        await(app, link, session.id, target, Baseline(outbound, session.logUpdatedAt), startedAt)
                     }
                 }
             } catch (e: AgentWorldError) {

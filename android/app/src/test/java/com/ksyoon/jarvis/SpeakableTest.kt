@@ -63,4 +63,19 @@ class SpeakableTest {
         assertTrue(onlyMarker.closing)
         assertEquals("", onlyMarker.text)
     }
+
+    @Test
+    fun stripsConversationIdTagWhilePreservingNormalBrackets() {
+        assertEquals(
+            "빌드가 끝났습니다, 보스.",
+            Speakable.clean("빌드가 끝났습니다, 보스.\n[conversation_id=abc123-def456]"),
+        )
+        val withClosing = Speakable.parse("알겠습니다, 보스. <!-- end -->\n[conversation_id=9f8e7d6c]")
+        assertTrue(withClosing.closing)
+        assertEquals("알겠습니다, 보스.", withClosing.text)
+
+        // 일반 대괄호 문장은 손대지 않는다.
+        assertEquals("[참고] 테스트 [1/3] 통과했습니다.", Speakable.clean("[참고] 테스트 [1/3] 통과했습니다."))
+        assertEquals("[완료] 배포 준비가 끝났습니다.", Speakable.clean("[완료] 배포 준비가 끝났습니다."))
+    }
 }

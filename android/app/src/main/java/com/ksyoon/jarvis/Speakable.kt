@@ -6,6 +6,7 @@ object Speakable {
     /** 상주 세션이 대화를 닫는 맺음말 답 끝에 붙이는 비발화 표시. */
     const val CLOSING_MARKER = "<!-- end -->"
     private val CLOSING_MARKER_REGEX = Regex("""<!--\s*end\s*-->""", RegexOption.IGNORE_CASE)
+    private val CONVERSATION_ID_REGEX = Regex("""\[\s*conversation_id\s*=\s*[^\s\]]+\s*]""", RegexOption.IGNORE_CASE)
     private const val CUT = " 이하 생략."
 
     /** 소리로 읽을 글([text])과 대화를 닫는 맺음말 표시 여부([closing]). */
@@ -22,6 +23,7 @@ object Speakable {
 
     fun clean(text: String, maxChars: Int = MAX_CHARS): String {
         var s = text.replace(CLOSING_MARKER_REGEX, " ")
+        s = s.replace(CONVERSATION_ID_REGEX, " ")
         s = s.replace(Regex("```.*?(```|\\z)", RegexOption.DOT_MATCHES_ALL), " 코드 생략. ")
         s = s.replace(Regex("!?\\[([^\\]]*)]\\([^)]*\\)"), "$1")
         s = s.replace(Regex("https?://\\S+"), "링크")
