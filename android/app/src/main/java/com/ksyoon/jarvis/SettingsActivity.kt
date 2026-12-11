@@ -33,6 +33,8 @@ class SettingsActivity : Activity() {
     private lateinit var readiness: LinearLayout
     private lateinit var linkDot: TextView
     private lateinit var linkStatus: TextView
+    private lateinit var targetSessionStatus: TextView
+    private lateinit var targetSessionButton: android.widget.Button
     private lateinit var voiceStatus: TextView
     private val focusModeButtons = LinkedHashMap<ResponseAudioFocusMode, TextView>()
     private lateinit var wakeWord: Switch
@@ -97,6 +99,15 @@ class SettingsActivity : Activity() {
             HudTheme.button(this, "연결 시험") { testLink() },
             topMarginDp = 12,
         ))
+        linkCard.addView(HudTheme.divider(this))
+        targetSessionStatus = note(color = HudColors.ICE, size = 13f).also(linkCard::addView)
+        linkCard.addView(note().apply {
+            text = "Claude Code·Antigravity(agy)·Codex 중 PC에 띄워 둔 아무 세션이나 이름으로 고를 수 있습니다. " +
+                "선택한 세션 작업 폴더에 resident/AGENTS.md(CLAUDE.md·GEMINI.md 포함)를 두면 동일한 자비스 규칙이 적용됩니다."
+        })
+        targetSessionButton = HudTheme.button(this, "대상 세션 고르기", compact = true) { pickTargetSession() }.also {
+            linkCard.addView(it, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = px(8) })
+        }
         column.addView(linkCard)
 
         // 목소리
@@ -445,6 +456,14 @@ class SettingsActivity : Activity() {
             linkStatus.text = "연결 안 됨 — 들은 말을 보내지 못합니다"
             linkStatus.setTextColor(HudColors.DIM)
         }
+        val target = AgentWorld.targetSession(this)
+        targetSessionStatus.text = if (target == Turn.NAME) {
+            "상주 대상 세션: $target (기본값)"
+        } else {
+            "상주 대상 세션: $target (기본값 ${Turn.NAME})"
+        }
+        targetSessionButton.isEnabled = true
+        targetSessionButton.alpha = 1f
         voiceStatus.text = when {
             GeminiVoice.isOn(this) -> {
                 val count = GeminiVoice.keyCount(this)
@@ -588,7 +607,98 @@ class SettingsActivity : Activity() {
         HudTheme.styleDialog(this, dialog)
     }
 
-    /** 스냅샷을 한 번 받아 본다: 테일넷 주소로 닿는지, 자비스 세션이 있는지. 결과는 화면과 로그에. */
+    /** PC 에서 열려 있는 세션 목록을 받아 상주 대상 세션을 고르거나 직접 이름을 입력한다. */
+    private fun pickTargetSession() {
+        val link = AgentWorld.load(this)
+        if (link == null) {
+            askTargetSessionName()
+            return
+        }
+        val current = AgentWorld.targetSession(this)
+        targetSessionStatus.text = "열린 세션 불러오는 중…"
+        val app = applicationContext
+        thread(name = "jarvis-target-list") {
+            val result = runCatching {
+                val agents = AgentWorld.snapshot(link).getJSONArray("agents")
+                Turn.candidates((0 until agents.length()).map(agents::getJSONObject), current)
+            }
+            runOnUiThread {
+                if (isFinishing) return@runOnUiThread
+                render()
+                result.onSuccess { list ->
+                    if (list.isEmpty()) {
+                        askTargetSessionName("PC에서 이름 붙은 열린 세션을 찾지 못했습니다. 대상 세션 이름을 직접 입력하세요.")
+                        return@onSuccess
+                    }
+                    val labels = list.map { c ->
+                        val mark = if (c.name == current) "●" else "○"
+                        val meta = listOfNotNull(
+                            c.vendor.ifBlank { null },
+                            c.where.ifBlank { null },
+                            c.status.ifBlank { null },
+                            if (c.count > 1) "중복 ${c.count}개" else null,
+                        ).joinToString(" · ")
+                        val titleTag = if (c.title.isNotBlank() && !c.title.equals(c.name, ignoreCase = true) && !c.title.equals(c.where, ignoreCase = true)) {
+                            " — ${c.title.take(28)}"
+                        } else ""
+                        "$mark ${c.name}$titleTag\n   [$meta]"
+                    }.toMutableList()
+                    labels += "직접 이름 입력…"
+                    val builder = AlertDialog.Builder(this)
+                        .setTitle("상주 대상 세션 선택 (현재: $current)")
+                        .setItems(labels.toTypedArray()) { _, which ->
+                            if (which == list.size) {
+                                askTargetSessionName()
+                            } else {
+                                applyTargetSession(list[which].name)
+                            }
+                        }
+                        .setNegativeButton("취소", null)
+                    if (current != Turn.NAME) {
+                        builder.setNeutralButton("기본값 (${Turn.NAME})") { _, _ -> applyTargetSession(Turn.NAME) }
+                    }
+                    val dialog = builder.show()
+                    HudTheme.styleDialog(this, dialog)
+                }.onFailure { e ->
+                    Diagnostics.log(app, "· 대상 세션 목록 조회 실패: ${e.javaClass.simpleName}")
+                    askTargetSessionName("PC 스냅샷을 불러오지 못해 직접 입력합니다 (${e.javaClass.simpleName}).")
+                }
+            }
+        }
+    }
+
+    private fun askTargetSessionName(message: String? = null) {
+        val current = AgentWorld.targetSession(this)
+        val input = EditText(this).apply {
+            hint = Turn.NAME
+            setText(current)
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
+            setSelection(text.length)
+        }
+        HudTheme.styleInput(this, input)
+        val wrap = FrameLayout(this).apply {
+            setPadding(px(20), px(8), px(20), px(4))
+            addView(input, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        }
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("상주 대상 세션 이름")
+            .setMessage(message ?: "herdr에서 띄운 대상 세션 이름을 입력하세요(비우면 기본값 ${Turn.NAME}). Claude·AGY·Codex 어느 에이전트든 사용할 수 있습니다.")
+            .setView(wrap)
+            .setPositiveButton("저장") { _, _ -> applyTargetSession(input.text.toString()) }
+            .setNeutralButton("기본값 (${Turn.NAME})") { _, _ -> applyTargetSession(Turn.NAME) }
+            .setNegativeButton("취소", null)
+            .show()
+        HudTheme.styleDialog(this, dialog)
+    }
+
+    private fun applyTargetSession(name: String) {
+        val saved = AgentWorld.setTargetSession(this, name)
+        Diagnostics.log(this, "· 상주 대상 세션 변경: $saved")
+        render()
+        if (AgentWorld.load(this) != null) testLink()
+    }
+
+    /** 스냅샷을 한 번 받아 본다: 테일넷 주소로 닿는지, 선택한 상주 대상 세션이 있는지. 결과는 화면과 로그에. */
     private fun testLink() {
         val link = AgentWorld.load(this) ?: run {
             linkDot.setTextColor(HudColors.AMBER)
@@ -598,16 +708,21 @@ class SettingsActivity : Activity() {
         linkDot.setTextColor(HudColors.DIM)
         linkStatus.text = "시험 중…"
         val app = applicationContext
+        val target = AgentWorld.targetSession(app)
         thread(name = "jarvis-link-test") {
             val startedAt = SystemClock.elapsedRealtime()
             val (ok, result) = try {
                 val agents = AgentWorld.snapshot(link).getJSONArray("agents")
-                val jarvis = when (val pick = Turn.pick((0 until agents.length()).map(agents::getJSONObject))) {
-                    is Turn.Pick.Found -> "자비스 세션 ${pick.agent.optString("status")}"
-                    is Turn.Pick.Many -> "자비스 세션이 ${pick.count}개 — 하나만 두세요"
-                    Turn.Pick.None -> "자비스 세션 없음 — PC 에서 jarvis 세션을 띄우세요"
+                val found = when (val pick = Turn.pick((0 until agents.length()).map(agents::getJSONObject), target)) {
+                    is Turn.Pick.Found -> {
+                        val vendor = pick.agent.optString("vendor").ifBlank { null }
+                        val tag = if (vendor != null) "$target · $vendor" else target
+                        "대상($tag) ${pick.agent.optString("status")}"
+                    }
+                    is Turn.Pick.Many -> "대상($target)이 ${pick.count}개 — 하나만 두세요"
+                    Turn.Pick.None -> "대상($target) 없음 — PC 에서 $target 세션을 띄우세요"
                 }
-                true to "닿음 — 세션 ${agents.length()}개, $jarvis"
+                true to "닿음 — 세션 ${agents.length()}개, $found"
             } catch (e: AgentWorldError) {
                 false to "실패 — ${e.say}"
             } catch (e: Exception) {

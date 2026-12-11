@@ -90,11 +90,33 @@ class TurnTest {
 
     @Test
     fun picksTheSessionByNameAndRefusesToGuess() {
-        fun agent(id: String, name: String?) = JSONObject().put("id", id).apply { if (name != null) put("name", name) }
-        val jarvis = agent("wDF:p1", "jarvis")
-        assertEquals(Turn.Pick.Found(jarvis), Turn.pick(listOf(agent("a", "claude-1"), jarvis, agent("b", null))))
-        assertEquals(Turn.Pick.None, Turn.pick(listOf(agent("a", "claude-1"))))
+        fun agent(id: String, name: String?, vendor: String = "claude", log: Double = 0.0) = JSONObject()
+            .put("id", id)
+            .put("vendor", vendor)
+            .put("workspaceLabel", "ws")
+            .put("status", "idle")
+            .put("logUpdatedAt", log)
+            .apply { if (name != null) put("name", name) }
+        val jarvis = agent("wDF:p1", "jarvis", vendor = "claude", log = 100.0)
+        val agy = agent("wE1:p1", "jarvis-agy", vendor = "agy", log = 200.0)
+        val codex = agent("wE2:p1", "jarvis-codex", vendor = "codex", log = 150.0)
+        val worker = agent("a", "claude-1", vendor = "claude", log = 300.0)
+
+        assertEquals(Turn.Pick.Found(jarvis), Turn.pick(listOf(worker, jarvis, agent("b", null))))
+        assertEquals(Turn.Pick.Found(agy), Turn.pick(listOf(worker, jarvis, agy, codex), "jarvis-agy"))
+        assertEquals(Turn.Pick.Found(codex), Turn.pick(listOf(worker, jarvis, agy, codex), "  jarvis-codex  "))
+        assertEquals(Turn.Pick.Found(jarvis), Turn.pick(listOf(worker, jarvis), "   "))
+        assertEquals(Turn.Pick.None, Turn.pick(listOf(worker)))
         assertEquals(Turn.Pick.Many(2), Turn.pick(listOf(jarvis, agent("c", "jarvis"))))
+
+        // 후보 목록은 현재 선택 세션 → jarvis 접두사(최근 갱신순) → 기타 세션 순으로 정렬하고 중복 개수를 집계한다.
+        val cands = Turn.candidates(
+            listOf(worker, jarvis, agy, codex, agent("d", "jarvis-agy", vendor = "agy", log = 50.0), agent("b", null)),
+            currentTarget = "jarvis-codex",
+        )
+        assertEquals(listOf("jarvis-codex", "jarvis-agy", "jarvis", "claude-1"), cands.map { it.name })
+        assertEquals(2, cands.first { it.name == "jarvis-agy" }.count)
+        assertEquals("codex", cands.first().vendor)
     }
 
     private fun agentJson(id: String, status: String, prompt: String, reply: String?, log: Double, recent: List<Act>) = JSONObject()
@@ -193,5 +215,11 @@ class TurnTest {
         assertEquals(listOf(Act("user", "배포해줘"), Act("tool", "")), v.recent)
         assertEquals("어느 서버에 할까요?", v.pending)
         assertEquals("Bash: rm -rf x", SessionView.from(JSONObject("""{"id":"p","status":"blocked","pending":{"tool":"Bash","detail":"Bash: rm -rf x"}}""")).pending)
+        // Antigravity(agy) 는 pending 대신 ask 카드에 질문을 싣는다.
+        val agyAsk = JSONObject(
+            """{"id":"wE1:p1","name":"jarvis-agy","vendor":"agy","status":"blocked",
+               "ask":{"card":1,"questions":[{"question":"코덱스로 전환할까요?","options":[]}]}}""",
+        )
+        assertEquals("코덱스로 전환할까요?", SessionView.from(agyAsk).pending)
     }
 }

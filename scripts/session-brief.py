@@ -192,14 +192,16 @@ def filter_and_sort_agents(
     agent_id: str | None = None,
     status: str | None = None,
     include_self: bool = False,
+    self_name: str = "jarvis",
 ) -> list[dict[str, Any]]:
     tokens = [t.strip().lower() for q in queries for t in q.split() if t.strip()]
     id_query = (agent_id or "").strip().lower()
     status_query = (status or "").strip().lower()
+    exclude_name = (self_name or "jarvis").strip().lower()
 
     filtered: list[dict[str, Any]] = []
     for agent in agents:
-        if not include_self and str(agent.get("name") or "").strip().lower() == "jarvis":
+        if not include_self and str(agent.get("name") or "").strip().lower() == exclude_name:
             continue
         if status_query and str(agent.get("status") or "").strip().lower() != status_query:
             continue
@@ -314,7 +316,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--status", choices=["blocked", "working", "done", "idle"], help="상태 필터")
     parser.add_argument("--detail", action="store_true", help="마지막 지시·응답과 최근 활동을 길게 출력")
     parser.add_argument("--brief", action="store_true", help="검색 결과가 적어도 요약 형식으로 출력")
-    parser.add_argument("--include-self", action="store_true", help="jarvis 자기 세션도 포함")
+    parser.add_argument("--include-self", action="store_true", help="상주 자비스 자기 세션도 포함")
+    parser.add_argument(
+        "--self-name",
+        default=os.environ.get("JARVIS_SESSION_NAME", "jarvis"),
+        help="제외할 상주 자비스 세션 이름 (기본: JARVIS_SESSION_NAME 또는 jarvis)",
+    )
     parser.add_argument("--prompt-chars", type=int, default=None, help="마지막 지시 최대 글자 수")
     parser.add_argument("--reply-chars", type=int, default=None, help="마지막 응답 최대 글자 수")
     parser.add_argument("--recent", type=int, default=6, help="상세 모드에서 표시할 최근 활동 수")
@@ -334,13 +341,14 @@ def main(argv: list[str] | None = None) -> int:
 
     raw_agents = snapshot.get("agents")
     agents_list = [a for a in raw_agents if isinstance(a, dict)] if isinstance(raw_agents, list) else []
-    all_others = filter_and_sort_agents(agents_list, include_self=args.include_self)
+    all_others = filter_and_sort_agents(agents_list, include_self=args.include_self, self_name=args.self_name)
     matched = filter_and_sort_agents(
         agents_list,
         queries=args.query,
         agent_id=args.agent_id,
         status=args.status,
         include_self=args.include_self,
+        self_name=args.self_name,
     )
 
     if args.as_json:

@@ -61,7 +61,7 @@ class NoticeQueue {
  *
  * 상태는 연결이 끊겼다 붙어도 들고 있는다: 다시 붙어 받은 전체 스냅샷과 견주면 그사이 끝난 것이 나온다.
  */
-class Announcer {
+class Announcer(private val targetName: () -> String = { Turn.NAME }) {
     private val statuses = HashMap<String, String>()
     private var primed = false
 
@@ -93,9 +93,9 @@ class Announcer {
     }
 
     private fun notice(a: JSONObject, kind: Notice.Kind): Notice {
-        val jarvis = a.optString("name") == Turn.NAME
+        val jarvis = a.optString("name") == Turn.normalizeName(targetName())
         val detail = when {
-            kind == Notice.Kind.BLOCKED -> waitingFor(a.optJSONObject("pending"))
+            kind == Notice.Kind.BLOCKED -> waitingFor(a.optJSONObject("pending"), a.optJSONObject("ask"))
             else -> a.optString("lastReply").ifBlank { null }
         }
         return Notice(
@@ -109,8 +109,10 @@ class Announcer {
         )
     }
 
-    /** 사람에게 묻는 것이면 그 질문, 도구 실행 허락이면 어떤 도구인지. 명령 줄 자체는 소리로 읽을 글이 아니다. */
-    private fun waitingFor(pending: JSONObject?): String? {
+    /** 사람에게 묻는 것이면 그 질문(Claude `pending` · AGY `ask` 모두 지원), 도구 실행 허락이면 어떤 도구인지. 명령 줄 자체는 소리로 읽을 글이 아니다. */
+    private fun waitingFor(pending: JSONObject?, ask: JSONObject? = null): String? {
+        val askQuestion = ask?.optJSONArray("questions")?.optJSONObject(0)?.optString("question")?.ifBlank { null }
+        if (askQuestion != null) return askQuestion
         pending ?: return null
         val question = pending.optJSONArray("questions")?.optJSONObject(0)?.optString("question")?.ifBlank { null }
         if (question != null) return question

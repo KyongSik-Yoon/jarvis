@@ -716,15 +716,16 @@ object Conversation {
         mine = Mine.SENDING
         keepAwake(app)
         thread(name = "jarvis-stop") {
+            val target = AgentWorld.targetSession(app)
             val result = try {
                 val agents = AgentWorld.snapshot(link).getJSONArray("agents")
-                when (val pick = Turn.pick((0 until agents.length()).map(agents::getJSONObject))) {
+                when (val pick = Turn.pick((0 until agents.length()).map(agents::getJSONObject), target)) {
                     is Turn.Pick.Found -> {
                         AgentWorld.stop(link, pick.agent.getString("id"))
                         Result("OK stopped", "멈췄습니다.")
                     }
-                    is Turn.Pick.None -> Result("FAIL no session named ${Turn.NAME}", NO_SESSION)
-                    is Turn.Pick.Many -> Result("FAIL ${pick.count} sessions named ${Turn.NAME}", "${many(pick.count)} 멈추지 않았습니다.")
+                    is Turn.Pick.None -> Result("FAIL no session named $target", noSession(target))
+                    is Turn.Pick.Many -> Result("FAIL ${pick.count} sessions named $target", "${many(target, pick.count)} 멈추지 않았습니다.")
                 }
             } catch (e: AgentWorldError) {
                 Result("FAIL ${e.status} ${e.code ?: ""}".trim(), e.say)
@@ -772,11 +773,12 @@ object Conversation {
         main.postDelayed(slowCue, SENDING_SLOW_CUE_MS)
         thread(name = "jarvis-turn-$turn") {
             var sent = false
+            val target = AgentWorld.targetSession(app)
             val result = try {
                 val agents = AgentWorld.snapshot(link).getJSONArray("agents")
-                when (val pick = Turn.pick((0 until agents.length()).map(agents::getJSONObject))) {
-                    is Turn.Pick.None -> Result("FAIL no session named ${Turn.NAME}", NO_SESSION)
-                    is Turn.Pick.Many -> Result("FAIL ${pick.count} sessions named ${Turn.NAME}", "${many(pick.count)} 보내지 않았습니다.")
+                when (val pick = Turn.pick((0 until agents.length()).map(agents::getJSONObject), target)) {
+                    is Turn.Pick.None -> Result("FAIL no session named $target", noSession(target))
+                    is Turn.Pick.Many -> Result("FAIL ${pick.count} sessions named $target", "${many(target, pick.count)} 보내지 않았습니다.")
                     is Turn.Pick.Found -> {
                         val session = SessionView.from(pick.agent)
                         AgentWorld.prompt(link, session.id, wire)
@@ -797,7 +799,7 @@ object Conversation {
                             release(app)
                             main.postDelayed({ thinking(app, turn, quiet) }, THINKING_CUE_MS)
                         }
-                        await(app, link, session.id, Baseline(wire, session.logUpdatedAt), startedAt)
+                        await(app, link, session.id, target, Baseline(wire, session.logUpdatedAt), startedAt)
                     }
                 }
             } catch (e: AgentWorldError) {
@@ -850,14 +852,15 @@ object Conversation {
         Speaker.earcon(app, Earcon.THINKING, quiet)
     }
 
-    private const val NO_SESSION = "PC에서 자비스 세션을 찾지 못했습니다."
     private const val UNREACHABLE = "PC에 닿지 못했습니다."
-    private fun many(n: Int) = "자비스라는 이름의 세션이 ${n}개라 어느 쪽인지 알 수 없어"
+    private fun sessionLabel(target: String) = if (target == Turn.NAME) "자비스" else target
+    private fun noSession(target: String) = "PC에서 ${sessionLabel(target)} 세션을 찾지 못했습니다."
+    private fun many(target: String, n: Int) = "${sessionLabel(target)}라는 이름의 세션이 ${n}개라 어느 쪽인지 알 수 없어"
 
     /** 로그에 남길 말과 소리로 할 말. 할 말이 없는 끝도 있다(뒤에 보낸 말에 합쳐진 턴). */
     private class Result(val log: String, val say: String?, val closing: Boolean = false)
 
-    private fun await(app: Context, link: Link, paneId: String, base: Baseline, startedAt: Long): Result {
+    private fun await(app: Context, link: Link, paneId: String, target: String, base: Baseline, startedAt: Long): Result {
         val deadline = startedAt + WAIT_LIMIT_MS
         val follower = Follower(base, paneId, SETTLE_MS)
         var outcome: Outcome? = null
@@ -896,10 +899,10 @@ object Conversation {
             }
             is Outcome.NeedsInput -> Result(
                 "BLOCKED ($stats)",
-                "PC의 자비스 세션이 확인을 기다립니다. ${Speakable.clean(o.what.orEmpty(), 200)} 이건 PC에서 답해 주셔야 합니다.",
+                "PC의 ${sessionLabel(target)} 세션이 확인을 기다립니다. ${Speakable.clean(o.what.orEmpty(), 200)} 이건 PC에서 답해 주셔야 합니다.",
             )
             Outcome.NoText -> Result("OK no text ($stats)", "끝냈습니다. 따로 드릴 말씀은 없습니다.")
-            Outcome.Gone -> Result("FAIL session gone ($stats)", "PC의 자비스 세션이 닫혔습니다.")
+            Outcome.Gone -> Result("FAIL session gone ($stats)", "PC의 ${sessionLabel(target)} 세션이 닫혔습니다.")
             // 답은 뒤에 보낸 말의 턴이 들고 온다.
             Outcome.Superseded -> Result("MERGED into a later prompt ($stats)", null)
             else -> Result("TIMEOUT ($stats)", "${WAIT_LIMIT_MS / 60_000}분이 지났지만 아직 작업 중입니다.")

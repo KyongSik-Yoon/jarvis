@@ -106,7 +106,7 @@ object Watch {
         show(app)
         Diagnostics.log(app, "· watch on${if (silent(app)) " (소리 없이)" else ""}")
         thread(name = "jarvis-watch-$mine") {
-            val announcer = Announcer()
+            val announcer = Announcer { AgentWorld.targetSession(app) }
             var drops = 0
             var frames = 0
             var keepalives = 0

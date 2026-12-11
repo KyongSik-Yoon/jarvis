@@ -77,6 +77,9 @@ class SessionBriefTest(unittest.TestCase):
         result = sb.filter_and_sort_agents(SAMPLE_AGENTS)
         self.assertEqual([a["id"] for a in result], ["w3:p1", "w2:p1"])
 
+        custom_self = sb.filter_and_sort_agents(SAMPLE_AGENTS, self_name="agy-2")
+        self.assertEqual([a["id"] for a in custom_self], ["w3:p1", "w1:p1"])
+
     def test_저장소와_내용_키워드로_직접_지시한_세션을_찾는다(self) -> None:
         by_repo = sb.filter_and_sort_agents(SAMPLE_AGENTS, queries=["kakaotalk"])
         self.assertEqual([a["id"] for a in by_repo], ["w2:p1"])

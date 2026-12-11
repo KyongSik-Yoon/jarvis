@@ -37,6 +37,7 @@ class AgentWorldError(val status: Int, val code: String?, val say: String) : IOE
 /** Agent World 의 HTTP API. 모든 호출은 네트워크를 쓰므로 메인 스레드 밖에서 부른다. */
 object AgentWorld {
     private const val PREFS = "agent-world"
+    private const val PREF_TARGET_SESSION = "targetSession"
     private val EMPTY = JSONObject()
     private const val KEY_ALIAS = "agent-world-link"
 
@@ -62,7 +63,21 @@ object AgentWorld {
     }
 
     fun forget(ctx: Context) {
-        ctx.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().clear().apply()
+        ctx.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .remove("origin").remove("key").apply()
+    }
+
+    /** 폰이 말을 보내고 답을 기다릴 PC 상주 세션 이름(기본값 `jarvis`). Claude·AGY·Codex 어느 하네스든 이름으로 연결된다. */
+    fun targetSession(ctx: Context): String = Turn.normalizeName(
+        ctx.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(PREF_TARGET_SESSION, null),
+    )
+
+    fun setTargetSession(ctx: Context, name: String?): String {
+        val normalized = Turn.normalizeName(name)
+        val editor = ctx.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+        if (normalized == Turn.NAME) editor.remove(PREF_TARGET_SESSION) else editor.putString(PREF_TARGET_SESSION, normalized)
+        editor.apply()
+        return normalized
     }
 
     fun snapshot(link: Link): JSONObject = JSONObject(request(link, "GET", "/api/snapshot", null, 15_000))

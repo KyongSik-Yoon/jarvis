@@ -19,8 +19,6 @@ data class SessionView(
     companion object {
         fun from(a: JSONObject): SessionView {
             val recent = a.optJSONArray("recent")
-            val pending = a.optJSONObject("pending")
-            val question = pending?.optJSONArray("questions")?.optJSONObject(0)?.optString("question")
             return SessionView(
                 id = a.getString("id"),
                 status = a.optString("status"),
@@ -30,8 +28,24 @@ data class SessionView(
                 recent = (0 until (recent?.length() ?: 0)).map { i ->
                     recent!!.getJSONObject(i).let { Act(it.optString("kind"), it.optString("text")) }
                 },
-                pending = question?.ifBlank { null } ?: pending?.optString("detail")?.ifBlank { null },
+                pending = extractPendingPrompt(a),
             )
+        }
+
+        /** Claude 의 `pending` 과 Antigravity(`agy`) 의 `ask` 카드 질문 중 사용자 확인 문구를 뽑는다. */
+        internal fun extractPendingPrompt(a: JSONObject): String? {
+            val askQuestion = a.optJSONObject("ask")
+                ?.optJSONArray("questions")
+                ?.optJSONObject(0)
+                ?.optString("question")
+                ?.ifBlank { null }
+            if (askQuestion != null) return askQuestion
+            val pending = a.optJSONObject("pending") ?: return null
+            val pendingQuestion = pending.optJSONArray("questions")
+                ?.optJSONObject(0)
+                ?.optString("question")
+                ?.ifBlank { null }
+            return pendingQuestion ?: pending.optString("detail").ifBlank { null }
         }
     }
 }
@@ -80,20 +94,64 @@ sealed interface Outcome {
 object Turn {
     const val NAME = "jarvis"
 
+    /** 설정 화면에서 고를 수 있는 상주 대상 세션 후보(이름 기준 중복 개수 포함). */
+    data class TargetCandidate(
+        val name: String,
+        val vendor: String,
+        val where: String,
+        val title: String,
+        val status: String,
+        val count: Int = 1,
+    )
+
     sealed interface Pick {
         data class Found(val agent: JSONObject) : Pick
         data object None : Pick
         data class Many(val count: Int) : Pick
     }
 
-    /** 스냅샷의 세션들 중 자비스 세션. 이름으로 찾고, 없거나 여럿이면 고르지 않는다. */
-    fun pick(agents: List<JSONObject>): Pick {
-        val named = agents.filter { it.optString("name") == NAME }
+    /** 사용자가 입력·저장한 대상 세션 이름을 정리한다(비어 있으면 기본값 `jarvis`). */
+    fun normalizeName(raw: String?): String = raw?.trim().orEmpty().ifEmpty { NAME }
+
+    /** 스냅샷의 세션들 중 대상 상주 세션([targetName]). 이름으로 찾고, 없거나 여럿이면 고르지 않는다. */
+    fun pick(agents: List<JSONObject>, targetName: String = NAME): Pick {
+        val target = normalizeName(targetName)
+        val named = agents.filter { it.optString("name") == target }
         return when (named.size) {
             0 -> Pick.None
             1 -> Pick.Found(named[0])
             else -> Pick.Many(named.size)
         }
+    }
+
+    /**
+     * 스냅샷에서 이름이 있는 세션들을 상주 대상 후보 목록으로 정리한다.
+     * 현재 선택된 세션 → `jarvis` 접두사 세션 → 최근 갱신 순으로 정렬하며, 같은 이름이 여럿이면 개수([TargetCandidate.count])를 함께 남긴다.
+     */
+    fun candidates(agents: List<JSONObject>, currentTarget: String = NAME): List<TargetCandidate> {
+        val target = normalizeName(currentTarget)
+        val grouped = LinkedHashMap<String, MutableList<JSONObject>>()
+        for (a in agents) {
+            val name = a.optString("name").trim()
+            if (name.isEmpty()) continue
+            grouped.getOrPut(name) { ArrayList() } += a
+        }
+        return grouped.entries.map { (name, list) ->
+            val rep = list.maxByOrNull { it.optDouble("logUpdatedAt", 0.0).takeUnless(Double::isNaN) ?: 0.0 } ?: list[0]
+            TargetCandidate(
+                name = name,
+                vendor = rep.optString("vendor").trim(),
+                where = rep.optString("workspaceLabel").trim(),
+                title = rep.optString("title").trim(),
+                status = rep.optString("status").trim(),
+                count = list.size,
+            ) to (rep.optDouble("logUpdatedAt", 0.0).takeUnless(Double::isNaN) ?: 0.0)
+        }.sortedWith(
+            compareBy<Pair<TargetCandidate, Double>>(
+                { if (it.first.name == target) 0 else 1 },
+                { if (it.first.name.startsWith(NAME, ignoreCase = true)) 0 else 1 },
+            ).thenByDescending { it.second }.thenBy { it.first.name },
+        ).map { it.first }
     }
 
     fun judge(base: Baseline, now: SessionView?): Outcome {

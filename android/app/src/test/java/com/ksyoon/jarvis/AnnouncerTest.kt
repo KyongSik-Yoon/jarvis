@@ -80,6 +80,33 @@ class AnnouncerTest {
     }
 
     @Test
+    fun AGY_ask_카드_질문과_커스텀_상주_대상_세션_이름을_정확히_인식한다() {
+        var target = "jarvis-agy"
+        val a = Announcer { target }
+        a.feed(
+            "snapshot",
+            snapshot(
+                agent("j1", "working", name = "jarvis-agy", where = "jarvis-resident"),
+                agent("w1", "working", name = "agy-2", where = "demo-api"),
+            ),
+        )
+        val agyAsk = agent("w1", "blocked", name = "agy-2", where = "demo-api").put(
+            "ask",
+            JSONObject().put("card", 1).put("questions", JSONArray().put(JSONObject().put("question", "커밋하고 푸시할까요?"))),
+        )
+        val residentDone = agent("j1", "done", name = "jarvis-agy", where = "jarvis-resident").put("lastReply", "확인했습니다.")
+        val notices = a.feed("patch", patch(listOf("j1", "w1"), residentDone, agyAsk))
+        assertEquals(listOf(true, false), notices.map { it.jarvis })
+        assertEquals(listOf("확인했습니다.", "커밋하고 푸시할까요?"), notices.map { it.detail })
+
+        // 실행 중 대상 세션 이름을 바꾸면 재시작 없이 즉시 새 이름을 상주 세션으로 판정한다.
+        target = "jarvis-codex"
+        a.feed("patch", patch(listOf("j1", "w1"), agent("j1", "working", name = "jarvis-agy", where = "jarvis-resident")))
+        val afterSwitch = a.feed("patch", patch(listOf("j1", "w1"), agent("j1", "done", name = "jarvis-agy", where = "jarvis-resident")))
+        assertEquals(listOf(false), afterSwitch.map { it.jarvis })
+    }
+
+    @Test
     fun otherSessionsRepliesAreKeptForSummaryWithoutReadingRawInPhrase() {
         val a = Announcer()
         a.feed("snapshot", snapshot(agent("a", "working")))
