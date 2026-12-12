@@ -18,7 +18,11 @@ import android.graphics.Shader
 import android.graphics.Typeface
 import android.graphics.drawable.Drawable
 import android.os.SystemClock
+import android.view.GestureDetector
+import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
+import android.widget.OverScroller
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
@@ -26,6 +30,7 @@ import kotlin.math.exp
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
 import kotlin.math.sin
 
 /** HUD 의 색. 얼음빛 청록이 기본이고, 확인이 필요한 것은 호박색. */
@@ -570,15 +575,33 @@ class HudView(context: Context, private val corners: Boolean = true) : View(cont
     }
 }
 
-/** PC 의 세션들: 상태 점, 이름, 공간, 상태. 일하는 것과 확인이 필요한 것만 움직인다. */
+/** PC 의 세션들: 상태 점, 이름, 공간, 상태. 헤더 아래 목록은 세로 스크롤로 전체 노출되고, 행을 탭하면 마지막 응답을 읽는다. */
 class SessionsView(context: Context) : View(context) {
     private var headerCount = "--"
+    private var scrollOffset = 0f
+    private val scroller = OverScroller(context)
+    private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
+    private var isDragging = false
+    private var pendingSessions: List<HudSession>? = null
+    private var pressedIndex = -1
+    private var downX = 0f
+    private var downY = 0f
+    private var downStoppedFling = false
+    private var movedBeyondSlop = false
+
+    /** 사용자가 특정 세션 행을 탭했을 때 호출된다(스크롤·플링 중 터치는 무시). */
+    var onSessionTap: ((HudSession) -> Unit)? = null
 
     var sessions: List<HudSession> = emptyList()
         set(v) {
+            if (isDragging) {
+                pendingSessions = v
+                return
+            }
             if (field == v) return
             field = v
             headerCount = if (v.isEmpty()) "--" else "%02d ACTIVE / %02d".format(v.count { it.status == HudSession.Status.WORKING }, v.size)
+            clampScroll()
             invalidate()
         }
 
@@ -612,6 +635,106 @@ class SessionsView(context: Context) : View(context) {
     private val line = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
 
+    private fun listTop(): Float = 28f * dp
+    private fun rowHeight(): Float = 34f * dp
+    private fun maxScroll(): Float = max(0f, sessions.size * rowHeight() - (height - listTop()).coerceAtLeast(0f))
+    private fun clampScroll() { scrollOffset = scrollOffset.coerceIn(0f, maxScroll()) }
+
+    private fun rowIndexAt(y: Float): Int {
+        val top = listTop()
+        if (y < top || sessions.isEmpty()) return -1
+        val idx = ((y - top + scrollOffset) / rowHeight()).toInt()
+        return if (idx in sessions.indices) idx else -1
+    }
+
+    private val gestureDetector = GestureDetector(
+        context,
+        object : GestureDetector.SimpleOnGestureListener() {
+            override fun onDown(e: MotionEvent): Boolean = true
+
+            override fun onScroll(e1: MotionEvent?, e2: MotionEvent, distanceX: Float, distanceY: Float): Boolean {
+                val max = maxScroll()
+                if (max <= 0f) return false
+                isDragging = true
+                pressedIndex = -1
+                scrollOffset = (scrollOffset + distanceY).coerceIn(0f, max)
+                invalidate()
+                return true
+            }
+
+            override fun onFling(e1: MotionEvent?, e2: MotionEvent, velocityX: Float, velocityY: Float): Boolean {
+                val max = maxScroll()
+                if (max <= 0f) return false
+                scroller.fling(0, scrollOffset.roundToInt(), 0, (-velocityY).roundToInt(), 0, 0, 0, max.roundToInt())
+                postInvalidateOnAnimation()
+                return true
+            }
+
+            override fun onSingleTapUp(e: MotionEvent): Boolean {
+                if (downStoppedFling || movedBeyondSlop) return false
+                val idx = rowIndexAt(e.y)
+                if (idx !in sessions.indices) return false
+                performClick()
+                onSessionTap?.invoke(sessions[idx])
+                return true
+            }
+        },
+    )
+
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                downStoppedFling = !scroller.isFinished
+                if (downStoppedFling) scroller.abortAnimation()
+                downX = event.x
+                downY = event.y
+                movedBeyondSlop = false
+                pressedIndex = if (!downStoppedFling) rowIndexAt(event.y) else -1
+                if (pressedIndex >= 0) invalidate()
+            }
+            MotionEvent.ACTION_MOVE -> {
+                if (!movedBeyondSlop && hypot(event.x - downX, event.y - downY) > touchSlop) {
+                    movedBeyondSlop = true
+                    if (pressedIndex != -1) {
+                        pressedIndex = -1
+                        invalidate()
+                    }
+                }
+            }
+        }
+        gestureDetector.onTouchEvent(event)
+        if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) {
+            val hadPressed = pressedIndex != -1
+            pressedIndex = -1
+            if (isDragging) {
+                isDragging = false
+                pendingSessions?.let {
+                    pendingSessions = null
+                    sessions = it
+                }
+            }
+            if (hadPressed) invalidate()
+        }
+        return true
+    }
+
+    override fun performClick(): Boolean {
+        super.performClick()
+        return true
+    }
+
+    override fun computeScroll() {
+        if (scroller.computeScrollOffset()) {
+            scrollOffset = scroller.currY.toFloat().coerceIn(0f, maxScroll())
+            postInvalidateOnAnimation()
+        }
+    }
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        clampScroll()
+    }
+
     override fun onDraw(c: Canvas) {
         val t = SystemClock.elapsedRealtime() / 1000f
         val w = width.toFloat()
@@ -629,9 +752,8 @@ class SessionsView(context: Context) : View(context) {
         line.strokeWidth = 2f * dp
         c.drawLine(0f, headY + 7f * dp, 28f * dp, headY + 7f * dp, line)
 
-        val top = headY + 14f * dp
-        val rowH = 34f * dp
-        val rows = ((height - top) / rowH).toInt().coerceAtLeast(1)
+        val top = listTop()
+        val rowH = rowHeight()
         note?.let {
             if (sessions.isEmpty()) {
                 where.color = HudColors.alpha(HudColors.DIM, 0.9f)
@@ -639,13 +761,26 @@ class SessionsView(context: Context) : View(context) {
                 return
             }
         }
+        clampScroll()
+        val max = maxScroll()
+        val barSpace = if (max > 0f) 7f * dp else 0f
+        val contentRight = w - barSpace
         var animate = false
-        val shown = if (sessions.size > rows) sessions.take(rows - 1) else sessions
-        shown.forEachIndexed { i, s ->
-            val y = top + i * rowH
+
+        c.save()
+        c.clipRect(0f, top, w, height.toFloat())
+        val first = (scrollOffset / rowH).toInt().coerceAtLeast(0)
+        val last = ((scrollOffset + (height - top).coerceAtLeast(0f)) / rowH).toInt().coerceAtMost(sessions.lastIndex)
+        for (i in first..last) {
+            val s = sessions[i]
+            val y = top + i * rowH - scrollOffset
             val mid = y + rowH / 2f
+            if (i == pressedIndex) {
+                fill.color = HudColors.alpha(HudColors.CYAN, 0.14f)
+                c.drawRoundRect(0f, y + 1f * dp, contentRight, y + rowH - 1f * dp, 4f * dp, 4f * dp, fill)
+            }
             animate = drawDot(c, s.status, 7f * dp, mid, t) || animate
-            val right = drawState(c, s.status, w, mid)
+            val right = drawState(c, s.status, contentRight, mid)
             val x = 24f * dp
             val room = right - x - 12f * dp
             name.color = HudColors.alpha(HudColors.ICE, 0.92f)
@@ -658,12 +793,18 @@ class SessionsView(context: Context) : View(context) {
             }
             line.strokeWidth = 1f
             line.color = HudColors.alpha(HudColors.CYAN, 0.07f)
-            c.drawLine(x, y + rowH, w, y + rowH, line)
+            c.drawLine(x, y + rowH, contentRight, y + rowH, line)
         }
-        if (sessions.size > shown.size) {
-            where.color = HudColors.alpha(HudColors.DIM, 0.85f)
-            c.drawText("+${sessions.size - shown.size} 더", 24f * dp, top + shown.size * rowH + rowH * 0.6f, where)
+        if (max > 0f) {
+            val viewH = (height - top).coerceAtLeast(1f)
+            val contentH = sessions.size * rowH
+            val thumbH = (viewH * (viewH / contentH)).coerceIn(18f * dp, viewH)
+            val thumbY = top + (scrollOffset / max) * (viewH - thumbH)
+            val barW = 2.5f * dp
+            fill.color = HudColors.alpha(HudColors.CYAN, if (isDragging || !scroller.isFinished) 0.55f else 0.25f)
+            c.drawRoundRect(w - barW, thumbY, w, thumbY + thumbH, barW / 2f, barW / 2f, fill)
         }
+        c.restore()
         if (animate && isAttachedToWindow && windowVisibility == VISIBLE) postInvalidateDelayed(33)
     }
 

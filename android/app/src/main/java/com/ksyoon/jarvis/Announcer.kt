@@ -109,21 +109,21 @@ class Announcer(private val targetName: () -> String = { Turn.NAME }) {
         )
     }
 
-    /** 사람에게 묻는 것이면 그 질문(Claude `pending` · AGY `ask` 모두 지원), 도구 실행 허락이면 어떤 도구인지. 명령 줄 자체는 소리로 읽을 글이 아니다. */
-    private fun waitingFor(pending: JSONObject?, ask: JSONObject? = null): String? {
-        val askQuestion = ask?.optJSONArray("questions")?.optJSONObject(0)?.optString("question")?.ifBlank { null }
-        if (askQuestion != null) return askQuestion
-        pending ?: return null
-        val question = pending.optJSONArray("questions")?.optJSONObject(0)?.optString("question")?.ifBlank { null }
-        if (question != null) return question
-        if (pending.optBoolean("asksUser")) return pending.optString("detail").ifBlank { null }
-        return pending.optString("tool").ifBlank { null }?.let { "$it 실행을 허락할지 기다립니다" }
-    }
-
     companion object {
         private const val LIST_UP_TO = 3
         private const val QUESTION_CHARS = 80
         private const val TITLE_CHARS = 48
+
+        /** 사람에게 묻는 것이면 그 질문(Claude `pending` · AGY `ask` 모두 지원), 도구 실행 허락이면 어떤 도구인지. 명령 줄 자체는 소리로 읽을 글이 아니다. */
+        internal fun waitingFor(pending: JSONObject?, ask: JSONObject? = null): String? {
+            val askQuestion = ask?.optJSONArray("questions")?.optJSONObject(0)?.optString("question")?.ifBlank { null }
+            if (askQuestion != null) return askQuestion
+            pending ?: return null
+            val question = pending.optJSONArray("questions")?.optJSONObject(0)?.optString("question")?.ifBlank { null }
+            if (question != null) return question
+            if (pending.optBoolean("asksUser")) return pending.optString("detail").ifBlank { null }
+            return pending.optString("tool").ifBlank { null }?.let { "$it 실행을 허락할지 기다립니다" }
+        }
 
         /**
          * 한꺼번에 알릴 것들을 한 번에 말할 글로. 자비스 세션의 것은 여기 넣지 않는다(그 답을 그대로 읽는다).
@@ -160,14 +160,39 @@ class Announcer(private val targetName: () -> String = { Turn.NAME }) {
          * 없거나 기본 세션 이름(`agy-5` 등)과 똑같으면 `"공간의 세션"`으로 구분한다.
          * 이름은 영문·숫자가 섞인 아무 글이라 받침에 따라 갈리는 조사(이/가)를 붙이지 않고 뒤를 쉼표로 끊는다.
          */
-        private fun who(n: Notice): String {
-            val title = n.title.trim().replace(Regex("\\s+"), " ")
-            if (title.isNotBlank() && !title.equals(n.name, ignoreCase = true)) {
-                return title.take(TITLE_CHARS).trimEnd()
+        /** HUD 하단 세션 목록에서 사용자가 특정 세션을 직접 터치했을 때 읽어 줄 문구를 만든다. */
+        fun sessionReadPhrase(session: HudSession, summary: String? = null): String {
+            val label = sessionLabel(session.where, session.name, session.title)
+            val isBlocked = session.status == HudSession.Status.BLOCKED || !session.waitingFor.isNullOrBlank()
+            if (isBlocked) {
+                val detail = session.waitingFor?.let { Speakable.clean(it, QUESTION_CHARS) }?.ifBlank { null }
+                return listOfNotNull("$label, 확인을 기다립니다.", detail).joinToString(" ")
+            }
+            val sum = summary?.let { Speakable.clean(it, NoticeSummary.SUMMARY_MAX_CHARS) }?.ifBlank { null }
+            if (sum != null) {
+                return if (session.status == HudSession.Status.WORKING) {
+                    "$label, 현재 작업 중입니다. 마지막 응답은, $sum"
+                } else {
+                    "$label, $sum"
+                }
+            }
+            return if (session.status == HudSession.Status.WORKING) {
+                "$label, 현재 작업 중입니다. 아직 읽을 응답이 없습니다."
+            } else {
+                "$label, 아직 읽을 응답이 없습니다."
+            }
+        }
+
+        private fun who(n: Notice): String = sessionLabel(n.where, n.name, n.title)
+
+        private fun sessionLabel(where: String, name: String, title: String): String {
+            val cleanTitle = title.trim().replace(Regex("\\s+"), " ")
+            if (cleanTitle.isNotBlank() && !cleanTitle.equals(name, ignoreCase = true)) {
+                return cleanTitle.take(TITLE_CHARS).trimEnd()
             }
             return when {
-                n.where.isNotBlank() && n.name.isNotBlank() -> "${n.where}의 ${n.name}"
-                else -> n.where.ifBlank { n.name }.ifBlank { "이름 없는 세션" }
+                where.isNotBlank() && name.isNotBlank() -> "${where}의 $name"
+                else -> where.ifBlank { name }.ifBlank { "이름 없는 세션" }
             }
         }
     }

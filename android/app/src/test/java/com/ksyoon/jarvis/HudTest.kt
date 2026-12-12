@@ -153,4 +153,45 @@ class HudTest {
         assertFalse(stopped.speakingTransient)
         assertEquals("빌드는 끝났습니다.", stopped.reply)
     }
+
+    @Test
+    fun hudSessionExtractsTitleLastReplyAndWaitingQuestionsForSessionTapRead() {
+        val agyBlocked = JSONObject()
+            .put("id", "w1:p1")
+            .put("status", "blocked")
+            .put("name", "agy-1")
+            .put("workspaceLabel", "jarvis")
+            .put("title", "자비스 - 개발")
+            .put("ask", JSONObject().put("questions", JSONArray().put(JSONObject().put("question", "푸시할까요?"))))
+        val claudeDone = JSONObject()
+            .put("id", "w2:p1")
+            .put("status", "done")
+            .put("name", "claude-2")
+            .put("workspaceLabel", "agent-world")
+            .put("lastReply", "검증을 마쳤습니다. MR을 올릴까요?")
+        val idleEmpty = JSONObject()
+            .put("id", "w3:p1")
+            .put("status", "idle")
+            .put("name", "codex-1")
+            .put("workspaceLabel", "clara")
+        val snap = JSONObject().put("agents", JSONArray(listOf(idleEmpty, claudeDone, agyBlocked)))
+        val list = HudSession.list(snap)
+
+        assertEquals(listOf("w1:p1", "w2:p1", "w3:p1"), list.map { it.id })
+        assertEquals("자비스 - 개발", list[0].title)
+        assertEquals("푸시할까요?", list[0].waitingFor)
+        assertEquals("자비스 - 개발, 확인을 기다립니다. 푸시할까요?", Announcer.sessionReadPhrase(list[0]))
+
+        assertEquals("검증을 마쳤습니다. MR을 올릴까요?", list[1].lastReply)
+        assertEquals(
+            "agent-world의 claude-2, 검증을 마쳤습니다. MR을 올릴까요?",
+            Announcer.sessionReadPhrase(list[1], "검증을 마쳤습니다. MR을 올릴까요?"),
+        )
+
+        assertEquals("clara의 codex-1, 아직 읽을 응답이 없습니다.", Announcer.sessionReadPhrase(list[2]))
+        assertEquals(
+            "clara의 codex-1, 현재 작업 중입니다. 마지막 응답은, 테스트 중입니다.",
+            Announcer.sessionReadPhrase(list[2].copy(status = HudSession.Status.WORKING), "테스트 중입니다."),
+        )
+    }
 }

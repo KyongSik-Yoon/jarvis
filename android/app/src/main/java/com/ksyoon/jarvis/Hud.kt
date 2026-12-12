@@ -134,7 +134,16 @@ data class HudState(
 }
 
 /** HUD 둘레에 보이는 PC 세션 하나. [updatedAt] 은 세션 로그가 마지막으로 바뀐 시각(ms, 모르면 0). */
-data class HudSession(val id: String, val where: String, val name: String, val status: Status, val updatedAt: Double = 0.0) {
+data class HudSession(
+    val id: String,
+    val where: String,
+    val name: String,
+    val status: Status,
+    val updatedAt: Double = 0.0,
+    val title: String = "",
+    val lastReply: String? = null,
+    val waitingFor: String? = null,
+) {
     enum class Status(val code: String, val ko: String) {
         BLOCKED("HOLD", "확인 필요"),
         WORKING("ACTIVE", "작업 중"),
@@ -157,7 +166,16 @@ data class HudSession(val id: String, val where: String, val name: String, val s
                     "done" -> Status.DONE
                     else -> Status.IDLE
                 }
-                HudSession(a.optString("id"), a.optString("workspaceLabel"), a.optString("name"), status, a.optDouble("logUpdatedAt", 0.0).takeUnless { it.isNaN() } ?: 0.0)
+                HudSession(
+                    id = a.optString("id"),
+                    where = a.optString("workspaceLabel"),
+                    name = a.optString("name"),
+                    status = status,
+                    updatedAt = a.optDouble("logUpdatedAt", 0.0).takeUnless { it.isNaN() } ?: 0.0,
+                    title = a.optString("title").trim(),
+                    lastReply = a.optString("lastReply").ifBlank { null },
+                    waitingFor = Announcer.waitingFor(a.optJSONObject("pending"), a.optJSONObject("ask")),
+                )
             }.sortedWith(compareBy<HudSession> { it.status.ordinal }.thenByDescending { it.updatedAt })
         }
     }

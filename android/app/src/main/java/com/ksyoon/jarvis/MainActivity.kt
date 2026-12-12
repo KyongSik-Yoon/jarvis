@@ -62,7 +62,9 @@ class MainActivity : Activity() {
         }
         column.addView(core, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
         column.addView(captions.view, LinearLayout.LayoutParams(MATCH_PARENT, px(192)))
-        sessions = SessionsView(this)
+        sessions = SessionsView(this).apply {
+            onSessionTap = { s -> if (demo == null) Conversation.readSession(this@MainActivity, s) }
+        }
         column.addView(sessions, LinearLayout.LayoutParams(MATCH_PARENT, px(206)).apply { topMargin = px(4) })
         footerHint = mono("코어를 누르거나 측면 버튼을 길게 눌러 말하세요", 11f, HudColors.alpha(HudColors.DIM, 0.8f), 0.02f).apply {
             gravity = Gravity.CENTER

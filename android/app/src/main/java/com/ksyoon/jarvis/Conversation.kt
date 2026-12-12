@@ -110,6 +110,9 @@ object Conversation {
     /** 보고 알림 단건의 비동기 요약 진행 상태 및 세대(보고 모드 종료 시 무효화). */
     private var summarizingAnnouncement = false
     private var announceGen = 0
+    /** HUD 하단 세션 직접 터치 낭독의 비동기 요약 상태 및 세대(재터치·취소 시 무효화). */
+    private var summarizingSessionRead = false
+    private var readSessionGen = 0
     private var postListenDrainScheduled = false
 
     /** 보내고 답을 기다리는 턴들. */
@@ -178,6 +181,8 @@ object Conversation {
     fun trigger(ctx: Context, trigger: String, quiet: Boolean = false) {
         val app = ctx.applicationContext
         followUpGen++
+        readSessionGen++
+        summarizingSessionRead = false
         setFollowUpPending(false)
         followUpPendingHandsFree = false
         if (Listener.listening) return Listener.toggle(app, trigger, quiet)
@@ -254,6 +259,8 @@ object Conversation {
         val app = ctx.applicationContext
         val wasUserAction = Listener.listening || ackPending || mine == Mine.CONFIRMING
         followUpGen++
+        readSessionGen++
+        summarizingSessionRead = false
         setFollowUpPending(false)
         followUpPendingHandsFree = false
         ackGen++
@@ -570,6 +577,111 @@ object Conversation {
             return
         }
         speakAnnouncement(app, next, silent)
+    }
+
+    /**
+     * HUD 하단 세션 목록에서 사용자가 특정 세션을 직접 터치했을 때 마지막 응답(또는 확인 대기 질문)을 읽어 준다.
+     * - 전송 중(`SENDING`)이면 무시한다.
+     * - 말하기·듣기·전송 대기 중이면 기존 동작을 취소하고 새로 터치한 세션으로 즉시 교체한다.
+     * - `BLOCKED`(또는 `waitingFor` 존재)이거나 원문 `lastReply`가 질문형이면 낭독 뒤 이어 듣기를 연다.
+     */
+    fun readSession(ctx: Context, session: HudSession) {
+        val app = ctx.applicationContext
+        if (mine == Mine.SENDING) {
+            Diagnostics.log(app, "· 보내는 중 — 세션 읽기 무시 (${session.id})")
+            return
+        }
+        followUpGen++
+        setFollowUpPending(false)
+        followUpPendingHandsFree = false
+        ackGen++
+        ackPending = false
+        cancelling = false
+        autoListening = false
+        handsFreeTurn = false
+        if (mine == Mine.CONFIRMING) {
+            confirming++
+            mine = Mine.NONE
+        }
+        if (Listener.listening) Listener.cancel(app)
+        if (Speaker.busy) Speaker.stop()
+        val gen = ++readSessionGen
+        summarizingSessionRead = false
+        val isBlocked = session.status == HudSession.Status.BLOCKED || !session.waitingFor.isNullOrBlank()
+        val rawReply = session.lastReply?.trim()?.ifBlank { null }
+        Diagnostics.log(app, "▶ 세션 터치 읽기: ${session.id.ifBlank { session.name }} (${session.status})")
+        if (isBlocked) {
+            val text = Announcer.sessionReadPhrase(session)
+            speakTappedSession(app, text, kind = Notice.Kind.BLOCKED, rawDetail = session.waitingFor)
+            return
+        }
+        if (rawReply == null) {
+            val text = Announcer.sessionReadPhrase(session)
+            say(app, text, silent = false, lead = null, followUp = false, allowDuplicate = true)
+            keepAwake(app)
+            return
+        }
+        val direct = NoticeSummary.shortDirectSummary(rawReply)
+        if (direct != null) {
+            val text = Announcer.sessionReadPhrase(session, direct)
+            speakTappedSession(app, text, kind = Notice.Kind.DONE, rawDetail = rawReply)
+            return
+        }
+        summarizingSessionRead = true
+        keepAwake(app)
+        val startedAt = SystemClock.elapsedRealtime()
+        thread(name = "jarvis-session-read-summary") {
+            val result = runCatching {
+                NoticeSummary.summarize(rawReply, GeminiVoice.availableCredentials(app))
+            }.getOrElse {
+                NoticeSummary.Result(NoticeSummary.fallbackExcerpt(rawReply), NoticeSummary.Source.FALLBACK, note = it.javaClass.simpleName)
+            }
+            val elapsedMs = SystemClock.elapsedRealtime() - startedAt
+            main.post {
+                if (gen != readSessionGen) {
+                    keepAwake(app)
+                    return@post
+                }
+                summarizingSessionRead = false
+                if (mine != Mine.NONE || Listener.listening || ackPending) {
+                    keepAwake(app)
+                    return@post
+                }
+                val len = result.text?.length ?: 0
+                val tag = when (result.source) {
+                    NoticeSummary.Source.GEMINI -> "Gemini ${result.model ?: ""}, ${len}자, ${elapsedMs} ms${result.note?.let { " ($it)" }.orEmpty()}"
+                    NoticeSummary.Source.DIRECT -> "직접 사용, ${len}자"
+                    NoticeSummary.Source.FALLBACK -> "온디바이스 발췌, ${len}자, ${elapsedMs} ms${result.note?.let { " ($it)" }.orEmpty()}"
+                }
+                Diagnostics.log(app, "· 세션 터치 요약 ${session.id.ifBlank { "-" }} ($tag)")
+                val text = Announcer.sessionReadPhrase(session, result.text)
+                speakTappedSession(app, text, kind = Notice.Kind.DONE, rawDetail = rawReply)
+            }
+        }
+    }
+
+    private fun speakTappedSession(app: Context, text: String, kind: Notice.Kind, rawDetail: String?) {
+        if (text.isBlank()) return
+        announced = text
+        announcedAt = SystemClock.elapsedRealtime()
+        val candidateFollowUp = TurnPolicy.shouldFollowUpAnnouncement(
+            optionEnabled = Watch.followUpOnQuestion(app),
+            silent = false,
+            kind = kind,
+            spokenText = text,
+            rawDetail = rawDetail,
+        )
+        say(
+            app,
+            text,
+            silent = false,
+            lead = null,
+            followUp = candidateFollowUp,
+            handsFree = candidateFollowUp && bluetoothAudioConnected(app),
+            fromAnnouncement = true,
+            allowDuplicate = true,
+        )
+        keepAwake(app)
     }
 
     private fun speakAnnouncement(app: Context, next: Notice, silent: Boolean) {
@@ -1003,10 +1115,11 @@ object Conversation {
         isQuestion: Boolean = false,
         deferOnFocusBusy: Boolean = false,
         onFocusDeferred: ((android.media.AudioFocusRequest?) -> Unit)? = null,
+        allowDuplicate: Boolean = false,
     ) {
         val now = SystemClock.elapsedRealtime()
         val isError = lead == Earcon.ERROR
-        if (!closing && TurnPolicy.shouldSuppressDuplicate(text, lastSaid, now - lastSaidAt, SAME_REPLY_MS, isError)) {
+        if (!allowDuplicate && !closing && TurnPolicy.shouldSuppressDuplicate(text, lastSaid, now - lastSaidAt, SAME_REPLY_MS, isError)) {
             drainAnnouncements(app)
             return
         }
@@ -1132,7 +1245,7 @@ object Conversation {
     // 외부 통화·타 앱 마이크 대기 중에는 장시간 WakeLock 을 쥐지 않고 AudioManager 콜백이 왔을 때 다시 깨운다.
     private fun keepAwake(app: Context) {
         val hasPendingNotWaitingExternal = !pendingAnnouncements.isEmpty && !ExternalAudio.watching
-        val busy = Listener.listening || mine != Mine.NONE || awaiting > 0 || followUpPending || ackPending || summarizingAnnouncement || hasPendingNotWaitingExternal
+        val busy = Listener.listening || mine != Mine.NONE || awaiting > 0 || followUpPending || ackPending || summarizingAnnouncement || summarizingSessionRead || hasPendingNotWaitingExternal
         if (busy && wakeLock?.isHeld != true) {
             wakeLock = app.getSystemService(PowerManager::class.java)
                 .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "jarvis:turn").apply { acquire(WAIT_LIMIT_MS + 120_000L) }
