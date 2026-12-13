@@ -229,8 +229,11 @@ class TurnTest {
         // 보낸 말에 /twin + 옵션이 있고 로그에는 본문만 남은 경우
         assertTrue(Turn.samePrompt(body, "/twin -t low $body"))
         assertTrue(Turn.samePrompt(body, "/twin --thinking high $body"))
-        assertTrue(Turn.samePrompt(body, "/twin --thinking=medium -m gemini-2.5-pro --wait --temp --no-agent -c conv-123 -d mac $body"))
-        assertTrue(Turn.samePrompt(body, "/twin --model=pro --conv=c1 --device=d1 $body"))
+        assertTrue(Turn.samePrompt(body, "/twin --thinking=medium -m gemini-2.5-pro --wait 30 --temp --no-agent -c conv-123 -d mac $body"))
+        assertTrue(Turn.samePrompt(body, "/twin --model=pro --conv=c1 --device=d1 --wait=30 $body"))
+        // agent-world 가 /twin 만 먼저 떼고 옵션(-t low, --wait 30 등)이 로그 앞부분에 남아 있는 경우
+        assertTrue(Turn.samePrompt("-t low $body", "/twin -t low $body"))
+        assertTrue(Turn.samePrompt("--wait 30 -t high $body", "/twin --wait 30 -t high $body"))
         // 로그에 /twin 이 남고 옵션만 빠진 경우
         assertTrue(Turn.samePrompt("/twin $body", "/twin -t low $body"))
         // 양쪽 동일하거나 말줄임(…)이 붙은 긴 프롬프트
@@ -239,7 +242,10 @@ class TurnTest {
         // 본문이 다르면 일치하지 않는다.
         assertTrue(!Turn.samePrompt("다른 질문입니다", "/twin -t low $body"))
         assertTrue(!Turn.samePrompt(body, "/twin -t low"))
-        // 일반 세션 프롬프트는 그대로 엄격 비교된다.
+        // 일반 비-twin 프롬프트가 우연히 -t 등으로 시작해도 오매칭되지 않는다.
+        assertTrue(!Turn.samePrompt("-t low $body", body))
+        assertTrue(!Turn.samePrompt(body, "-t low $body"))
+        assertTrue(Turn.samePrompt("-t low $body", "-t low $body"))
         assertTrue(!Turn.samePrompt("다른 말", body))
     }
 

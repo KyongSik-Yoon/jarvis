@@ -198,26 +198,35 @@ object Turn {
      * 세션의 마지막 지시가 보낸 말인지. Agent World 가 스스로 견주는 방식과 같게 본다: 공백을 다 빼고 앞 40자 —
      * 세션 로그에는 줄바꿈이 사라지거나 뒤가 잘려 "…" 가 붙은 꼴로 적히기도 한다.
      * 기존 비교가 일치하지 않을 때만 `/twin` 접두사와 인라인 옵션을 떼고 다시 비교한다.
+     * `agent-world` 가 `/twin` 만 먼저 떼고 옵션(`-t low` 등)을 남긴 경우에도 `sent` 가 `/twin` 으로 시작할 때에 한해
+     * `last` 앞의 Twin 옵션 토큰을 함께 벗겨 비교한다.
      */
     internal fun samePrompt(last: String?, sent: String): Boolean {
         if (last == null) return false
         val cleanLast = last.removeSuffix("…")
         if (head(cleanLast) == head(sent)) return true
-        val strippedLast = stripTwinPrefix(cleanLast)
         val strippedSent = stripTwinPrefix(sent)
-        return (strippedLast != cleanLast || strippedSent != sent) &&
+        val sentWasTwin = strippedSent != sent
+        val strippedLast = stripTwinPrefix(cleanLast).let {
+            if (it == cleanLast && sentWasTwin) stripTwinOptions(cleanLast) else it
+        }
+        return (strippedLast != cleanLast || sentWasTwin) &&
             strippedSent.isNotEmpty() &&
             head(strippedLast) == head(strippedSent)
     }
 
     private val TWIN_PREFIX_REGEX = Regex("""^/twin(?:\s+|$)""", RegexOption.IGNORE_CASE)
-    private val TWIN_VALUE_OPTION_REGEX = Regex("""^(?:-t|--thinking|-m|--model|-c|--conv|-d|--device)(?:=\S+|\s+\S+)(?:\s+|$)""")
-    private val TWIN_FLAG_OPTION_REGEX = Regex("""^(?:--wait|--temp|--no-agent)(?:\s+|$)""")
+    private val TWIN_VALUE_OPTION_REGEX = Regex("""^(?:-t|--thinking|-m|--model|-c|--conv|-d|--device|--wait)(?:=\S+|\s+\S+)(?:\s+|$)""")
+    private val TWIN_FLAG_OPTION_REGEX = Regex("""^(?:--temp|--no-agent)(?:\s+|$)""")
 
     private fun stripTwinPrefix(s: String): String {
         val trimmed = s.trimStart()
         val match = TWIN_PREFIX_REGEX.find(trimmed) ?: return s
-        var rest = trimmed.substring(match.range.last + 1).trimStart()
+        return stripTwinOptions(trimmed.substring(match.range.last + 1))
+    }
+
+    private fun stripTwinOptions(s: String): String {
+        var rest = s.trimStart()
         while (rest.isNotEmpty()) {
             val opt = TWIN_VALUE_OPTION_REGEX.find(rest) ?: TWIN_FLAG_OPTION_REGEX.find(rest) ?: break
             rest = rest.substring(opt.range.last + 1).trimStart()
