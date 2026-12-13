@@ -116,20 +116,22 @@ class HudTest {
     }
 
     @Test
-    fun 화면_유지는_듣기와_낭독과_이어듣기_대기에만_켜지고_단계_표시는_바꾸지_않는다() {
+    fun 화면_유지는_활성_대화_진행_중에만_켜지고_대기로_돌아가면_꺼진다() {
         assertTrue(HudState(listening = true).keepScreenOn())
         assertTrue(HudState(followUpPending = true).keepScreenOn())
         assertTrue(HudState(speaking = "답변").keepScreenOn())
+        assertTrue(HudState(user = UserTurn.CONFIRMING).keepScreenOn())
+        assertTrue(HudState(user = UserTurn.SENDING).keepScreenOn())
+        assertTrue(HudState(awaiting = 1).keepScreenOn())
         assertTrue(HudState(listening = true, followUpPending = true).keepScreenOn())
-        // 낭독이 끝나면 다시 꺼짐 방지가 해제된다.
+        // 낭독이 끝나고 다른 진행 중 상태가 없으면 다시 꺼짐 방지가 해제된다.
         assertFalse(HudState().startSpeaking("답변", 1_000L).stopSpeaking(5_000L).keepScreenOn())
+        // 낭독이 끝나도 답 대기 중이면 화면 유지가 계속 켜져 있어야 한다.
+        assertTrue(HudState(awaiting = 1).startSpeaking("알림", 1_000L).stopSpeaking(5_000L).keepScreenOn())
         // 이어 듣기 대기 상태는 기존 IDLE·호출어 복귀·오버레이 닫기 판정(phase)을 바꾸지 않는다.
         assertEquals(Phase.IDLE, HudState(followUpPending = true).phase())
 
         assertFalse(HudState().keepScreenOn())
-        assertFalse(HudState(user = UserTurn.CONFIRMING).keepScreenOn())
-        assertFalse(HudState(user = UserTurn.SENDING).keepScreenOn())
-        assertFalse(HudState(awaiting = 1).keepScreenOn())
     }
 
     @Test
