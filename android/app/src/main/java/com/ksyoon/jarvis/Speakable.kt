@@ -11,6 +11,10 @@ object Speakable {
     internal val CONVERSATION_META_LINE_REGEX = Regex(
         """(?mi)^\s*[`*_~\[\s]*conversation_id\s*=\s*[\w-]+[`*_~\]\s]*(?:[|·•,]\s*[`*_~\s]*[a-z_]+\s*=[^|\n·•]*[`*_~\]\s]*)*\s*$""",
     )
+    /** 원격 세션 응답 끝에 단독 줄로 붙는 `(remote: c_..., 모델, 호스트)` 메타데이터 줄. */
+    internal val REMOTE_META_LINE_REGEX = Regex(
+        """(?mi)^\s*[`*_~\s]*(?:\(\s*remote\s*:[^)\n]+\)|\[\s*remote\s*:[^\]\n]+\])[`*_~\s]*$""",
+    )
     private const val CUT = " 이하 생략."
 
     /** 소리로 읽을 글([text])과 대화를 닫는 맺음말 표시 여부([closing]). */
@@ -29,6 +33,7 @@ object Speakable {
         var s = text.replace(CLOSING_MARKER_REGEX, " ")
         s = s.replace(Regex("```.*?(```|\\z)", RegexOption.DOT_MATCHES_ALL), " 코드 생략. ")
         s = s.replace(CONVERSATION_META_LINE_REGEX, " ")
+        s = s.replace(REMOTE_META_LINE_REGEX, " ")
         s = s.replace(CONVERSATION_ID_REGEX, " ")
         s = s.replace(Regex("!?\\[([^\\]]*)]\\([^)]*\\)"), "$1")
         s = s.replace(Regex("https?://\\S+"), "링크")

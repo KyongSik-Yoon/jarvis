@@ -709,4 +709,27 @@ class TurnPolicyTest {
             ),
         )
     }
+
+    @Test
+    fun 원격_메타데이터_꼬리표가_붙은_질문_응답도_질문형으로_추출하고_음성에서_제거한다() {
+        val raw = """
+            아직 안 돌고 있습니다. ci.yml은 main 브랜치 푸시 시 Android Release 빌드와 GitHub Release를 실행하도록 돼 있는데, 방금 수정한 6개 파일이 아직 로컬에만 있고 커밋·푸시되지 않았습니다.
+
+            지금 바로 커밋하고 main에 푸시해서 릴리즈 파이프라인을 돌릴까요?
+
+            (remote: c_7d167419a5d39d43, 4 Neon, sam-p14s)
+        """.trimIndent()
+        assertEquals(
+            "지금 바로 커밋하고 main에 푸시해서 릴리즈 파이프라인을 돌릴까요?",
+            TurnPolicy.extractTrailingQuestion(raw),
+        )
+        assertTrue(
+            TurnPolicy.isQuestionAnnouncement(
+                kind = Notice.Kind.DONE,
+                spokenText = "jarvis, 작업을 마쳤습니다. 수정한 6개 파일이 아직 로컬에만 있습니다.",
+                rawDetail = raw,
+            ),
+        )
+        assertFalse(Speakable.clean(raw).contains("remote:"))
+    }
 }

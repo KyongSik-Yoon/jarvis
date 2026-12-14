@@ -237,6 +237,7 @@ object TurnPolicy {
             .replace(CLOSING_MARKER_REGEX, "")
             .replace(FENCED_CODE_REGEX, "\n코드 생략.\n")
             .replace(Speakable.CONVERSATION_META_LINE_REGEX, "")
+            .replace(Speakable.REMOTE_META_LINE_REGEX, "")
             .replace(Speakable.CONVERSATION_ID_REGEX, "")
         val lines = sanitized.lines()
         var end = lines.lastIndex
