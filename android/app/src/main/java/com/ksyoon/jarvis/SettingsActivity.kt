@@ -310,7 +310,7 @@ class SettingsActivity : Activity() {
             Diagnostics.log(this, "· 이어 듣기: ${if (on) "켬" else "끔"}")
         }.also(listenCard::addView)
         listenCard.addView(note().apply {
-            text = "카드·HUD 화면이 떠 있거나 블루투스 오디오·이어폰으로 부른 대화에서 답이 끝난 뒤 5초 동안 자동으로 이어서 듣습니다(직접 호출은 8초 대기). 호출어 대기가 꺼져 있으면 질문·확인 응답 뒤에만 이어 듣고, 아무 말도 없으면 조용히 대기로 돌아갑니다."
+            text = "카드·HUD 화면이 떠 있거나 블루투스 오디오·이어폰으로 부른 대화에서 답이 끝난 뒤 5초 동안 자동으로 이어서 듣습니다(직접 호출은 8초 대기). 이 옵션이나 호출어 대기가 꺼져 있어도 질문·확인 응답 뒤에는 자동으로 이어 듣고, 아무 말도 없으면 조용히 대기로 돌아갑니다."
         })
         listenCard.addView(HudTheme.divider(this))
         voiceAck = switch("불렀을 때 말로 응답 (네, 보스.)") { on ->
@@ -362,7 +362,7 @@ class SettingsActivity : Activity() {
             Diagnostics.log(this, "· 보고 질문 이어 듣기: ${if (on) "켬" else "끔"}")
         }.also(watchCard::addView)
         watchCard.addView(note().apply {
-            text = "켜면 보고 알림이 질문·확인으로 끝나거나 세션이 확인을 기다릴 때, 대기 중인 다른 보고보다 먼저 5초 동안 자동으로 이어서 듣습니다(화면이 떠 있거나 블루투스 연결 시, ‘답이 끝나면 이어서 듣기’가 켜져 있어야 동작)."
+            text = "켜면 보고 알림이 질문·확인으로 끝나거나 세션이 확인을 기다릴 때, 대기 중인 다른 보고보다 먼저 5초 동안 자동으로 이어서 듣습니다(화면이 떠 있거나 블루투스 연결 시, ‘답이 끝나면 이어서 듣기’와 독립적으로 동작)."
         })
         column.addView(watchCard)
 

@@ -111,6 +111,7 @@ object TurnPolicy {
      * 대화를 닫는 맺음말 표시([closing])가 없으며 소리 있는 정상 답이 중단 없이 끝났고,
      * 다른 작업(듣기·전송·남은 답 기다리기·남은 말하기)이 없을 때만 true.
      * 호출어 대기 모드가 꺼져 있어 질문형 응답만 이어 들어야 하면([requireQuestion] == true) [isQuestion] 도 참이어야 한다.
+     * 이어 듣기 옵션이 꺼져 있더라도([enabled] == false) [allowQuestionWhenDisabled] 가 참이고 질문형 응답([isQuestion])이면 허용한다.
      */
     fun shouldFollowUp(
         enabled: Boolean,
@@ -126,6 +127,7 @@ object TurnPolicy {
         closing: Boolean = false,
         requireQuestion: Boolean = false,
         isQuestion: Boolean = true,
+        allowQuestionWhenDisabled: Boolean = false,
     ): Boolean = followUpBlockReason(
         enabled = enabled,
         uiVisible = uiVisible,
@@ -140,6 +142,7 @@ object TurnPolicy {
         closing = closing,
         requireQuestion = requireQuestion,
         isQuestion = isQuestion,
+        allowQuestionWhenDisabled = allowQuestionWhenDisabled,
     ) == null
 
     /** 이어 듣기를 건너뛸 사유(통과하면 null). 진단 로그에 막힌 조건을 그대로 남기기 위해 쓴다. */
@@ -157,11 +160,14 @@ object TurnPolicy {
         closing: Boolean = false,
         requireQuestion: Boolean = false,
         isQuestion: Boolean = true,
+        allowQuestionWhenDisabled: Boolean = false,
     ): String? {
         val reasons = ArrayList<String>(4)
         if (closing) reasons += "closing marker"
         if (!closing && requireQuestion && !isQuestion) reasons += "wakeWordOff, notQuestion"
-        if (!enabled) reasons += "enabled=false"
+        if (!enabled && !(allowQuestionWhenDisabled && isQuestion)) {
+            reasons += if (allowQuestionWhenDisabled) "enabled=false, notQuestion" else "enabled=false"
+        }
         if (!uiVisible && !handsFree) reasons += "uiVisible=false, handsFree=false"
         if (!isReply) reasons += "isReply=false"
         if (silent) reasons += "silent=true"

@@ -101,8 +101,8 @@ object Conversation {
             Hud.awaiting(v)
         }
 
-    /** 폰이 보낸 말의 답을 기다리는 턴이 있는지. */
-    val waitingForReply: Boolean get() = awaiting > 0
+    /** 폰이 보낸 말의 답을 기다리거나 지금 전송 중인 턴이 있는지. */
+    val waitingForReply: Boolean get() = awaiting > 0 || mine == Mine.SENDING
     private val held = ArrayList<Line>()
     /** 이어 듣기·사용자 차례·답 읽기 중에 도착한 보고 알림 큐(세션 id 기준 최신 1건 유지). */
     private val pendingAnnouncements = NoticeQueue()
@@ -679,6 +679,7 @@ object Conversation {
             followUp = candidateFollowUp,
             handsFree = candidateFollowUp && bluetoothAudioConnected(app),
             fromAnnouncement = true,
+            isQuestion = candidateFollowUp,
             allowDuplicate = true,
         )
         keepAwake(app)
@@ -716,6 +717,7 @@ object Conversation {
                 followUp = candidateFollowUp,
                 handsFree = candidateFollowUp && bluetoothAudioConnected(app),
                 fromAnnouncement = true,
+                isQuestion = candidateFollowUp,
                 deferOnFocusBusy = true,
                 onFocusDeferred = { delayedReq ->
                     // 아직 읽지 않고 큐에 되돌리므로 직전 보고 맥락을 복원한다.
@@ -793,7 +795,7 @@ object Conversation {
         val text = parsed.text
         val justStopped = stoppedAt > 0 && SystemClock.elapsedRealtime() - stoppedAt < STOP_QUIET_MS
         val skip = when {
-            awaiting > 0 -> "its turn will read it"
+            awaiting > 0 || mine == Mine.SENDING -> "its turn will read it"
             justStopped -> "just stopped"
             text.isBlank() -> "nothing to read"
             // 폰이 보낸 말의 턴이 방금 읽었거나 읽으려고 붙잡아 둔 글이다. 한참 뒤에 같은 말을 또 한 것은 새 말이다.
@@ -815,6 +817,7 @@ object Conversation {
                 handsFree = askFollowUp && bluetoothAudioConnected(app),
                 closing = parsed.closing,
                 fromAnnouncement = askFollowUp,
+                isQuestion = askFollowUp,
             )
         }
     }
@@ -929,7 +932,7 @@ object Conversation {
                             release(app)
                             main.postDelayed({ thinking(app, turn, quiet) }, THINKING_CUE_MS)
                         }
-                        await(app, link, session.id, target, Baseline(outbound, session.logUpdatedAt), startedAt)
+                        await(app, link, session.id, target, Baseline.from(outbound, session), startedAt)
                     }
                 }
             } catch (e: AgentWorldError) {
@@ -1226,7 +1229,7 @@ object Conversation {
         fromAnnouncement: Boolean = false,
         isQuestion: Boolean = false,
     ): String? = TurnPolicy.followUpBlockReason(
-        enabled = followUp(app),
+        enabled = if (fromAnnouncement) Watch.followUpOnQuestion(app) else followUp(app),
         uiVisible = uiVisible,
         isReply = true,
         silent = Diagnostics.quiet,
@@ -1237,8 +1240,9 @@ object Conversation {
         speakerBusy = Speaker.busy,
         handsFree = handsFree,
         closing = closing,
-        requireQuestion = !fromAnnouncement && !WakeWord.isEnabled(app),
+        requireQuestion = !fromAnnouncement && followUp(app) && !WakeWord.isEnabled(app),
         isQuestion = isQuestion,
+        allowQuestionWhenDisabled = !fromAnnouncement,
     )
 
     // 화면이 꺼지면 CPU 가 잠들어 전송 대기 뒤의 전송도, 답을 기다리는 스트림도 멎는다. 할 일이 남은 동안만 깨워 둔다.

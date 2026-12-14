@@ -646,4 +646,67 @@ class TurnPolicyTest {
             ),
         )
     }
+
+    @Test
+    fun 이어_듣기가_꺼져_있어도_질문형_응답이면_마이크를_열고_평서문과_closing은_막는다() {
+        // 이어 듣기 OFF + 질문형 응답: 허용
+        assertTrue(
+            TurnPolicy.shouldFollowUp(
+                enabled = false,
+                uiVisible = true,
+                isReply = true,
+                silent = false,
+                completed = true,
+                listening = false,
+                userTurn = UserTurn.NONE,
+                awaiting = 0,
+                speakerBusy = false,
+                handsFree = false,
+                closing = false,
+                requireQuestion = false,
+                isQuestion = true,
+                allowQuestionWhenDisabled = true,
+            ),
+        )
+        // 이어 듣기 OFF + 평서문 응답: 차단
+        assertEquals(
+            "enabled=false, notQuestion",
+            TurnPolicy.followUpBlockReason(
+                enabled = false,
+                uiVisible = true,
+                isReply = true,
+                silent = false,
+                completed = true,
+                listening = false,
+                userTurn = UserTurn.NONE,
+                awaiting = 0,
+                speakerBusy = false,
+                handsFree = false,
+                closing = false,
+                requireQuestion = false,
+                isQuestion = false,
+                allowQuestionWhenDisabled = true,
+            ),
+        )
+        // 이어 듣기 OFF + 질문형이지만 closing 마커 있음: 차단
+        assertEquals(
+            "closing marker",
+            TurnPolicy.followUpBlockReason(
+                enabled = false,
+                uiVisible = true,
+                isReply = true,
+                silent = false,
+                completed = true,
+                listening = false,
+                userTurn = UserTurn.NONE,
+                awaiting = 0,
+                speakerBusy = false,
+                handsFree = false,
+                closing = true,
+                requireQuestion = false,
+                isQuestion = true,
+                allowQuestionWhenDisabled = true,
+            ),
+        )
+    }
 }

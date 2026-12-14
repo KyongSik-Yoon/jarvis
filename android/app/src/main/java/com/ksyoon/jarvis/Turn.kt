@@ -3,7 +3,7 @@ package com.ksyoon.jarvis
 import org.json.JSONObject
 
 /** 세션이 한 일 하나(Agent World 의 `Activity`): 사용자 말(user), 도구 호출(tool), 세션이 쓴 글(text). */
-data class Act(val kind: String, val text: String)
+data class Act(val kind: String, val text: String, val at: String = "")
 
 /** 자비스 세션의 지금 모습. Agent World 스냅샷의 `AgentView` 에서 필요한 것만. */
 data class SessionView(
@@ -26,7 +26,7 @@ data class SessionView(
                 lastReply = a.optString("lastReply").ifEmpty { null },
                 logUpdatedAt = if (a.has("logUpdatedAt") && !a.isNull("logUpdatedAt")) a.getDouble("logUpdatedAt") else null,
                 recent = (0 until (recent?.length() ?: 0)).map { i ->
-                    recent!!.getJSONObject(i).let { Act(it.optString("kind"), it.optString("text")) }
+                    recent!!.getJSONObject(i).let { Act(it.optString("kind"), it.optString("text"), it.optString("at")) }
                 },
                 pending = extractPendingPrompt(a),
             )
@@ -50,8 +50,24 @@ data class SessionView(
     }
 }
 
-/** 보내기 직전에 잡아 둔 기준: 무엇을 보냈고, 그때 세션 로그가 어디까지였는지. */
-data class Baseline(val sent: String, val logUpdatedAt: Double?)
+/** 보내기 직전에 잡아 둔 기준: 무엇을 보냈고, 그때 세션 로그·직전 응답이 어디까지였는지. */
+data class Baseline(
+    val sent: String,
+    val logUpdatedAt: Double?,
+    val previousReply: String? = null,
+    val previousLastTextAt: String? = null,
+    val previousRecent: List<Act> = emptyList(),
+) {
+    companion object {
+        fun from(sent: String, session: SessionView): Baseline = Baseline(
+            sent = sent,
+            logUpdatedAt = session.logUpdatedAt,
+            previousReply = session.lastReply?.ifBlank { null },
+            previousLastTextAt = session.recent.lastOrNull { it.kind == "text" }?.at?.ifBlank { null },
+            previousRecent = session.recent,
+        )
+    }
+}
 
 sealed interface Outcome {
     /** 아직 일하는 중이거나, 보낸 말이 아직 세션에 닿지 않았다. */
@@ -175,8 +191,31 @@ object Turn {
         if (now.status != "done" && now.status != "idle") return Outcome.Waiting
         if (!landed(base, now)) return Outcome.Waiting
         val reply = now.lastReply?.ifBlank { null }
+        if (reply != null && isStaleReply(base, now, reply)) {
+            // 직전 턴의 응답이 그대로 남아 있다. 새 프롬프트가 recent 에 아직 없거나 직전 text 가 끝이면 아직 진행 전이다.
+            if (!hasPromptInRecent(base, now) || now.recent.lastOrNull()?.kind == "text") return Outcome.Waiting
+            return Outcome.Unsettled(null)
+        }
         return if (reply != null && now.recent.lastOrNull()?.kind == "text") Outcome.Reply(reply)
         else Outcome.Unsettled(reply.takeIf { wroteAfterPrompt(now.recent) })
+    }
+
+    /** 지금 보이는 [reply] 가 요청을 보내기 전(직전 턴)에 쓰였던 묵은 응답인지 판별한다. */
+    private fun isStaleReply(base: Baseline, now: SessionView, reply: String): Boolean {
+        val nowLastTextAt = now.recent.lastOrNull { it.kind == "text" }?.at?.ifBlank { null }
+        if (base.previousLastTextAt != null && nowLastTextAt != null && nowLastTextAt <= base.previousLastTextAt) {
+            return true
+        }
+        if (base.previousReply != null && reply == base.previousReply) {
+            if (base.previousRecent.isNotEmpty() && now.recent == base.previousRecent) return true
+            if (now.recent.any { it.kind == "user" } && !hasPromptInRecent(base, now)) return true
+        }
+        return false
+    }
+
+    private fun hasPromptInRecent(base: Baseline, now: SessionView): Boolean {
+        val lastUser = now.recent.lastOrNull { it.kind == "user" } ?: return false
+        return samePrompt(lastUser.text, base.sent)
     }
 
     /** 보낸 말이 세션에 닿아 지금의 마지막 지시인지: 로그가 기준보다 움직였고 마지막 지시가 그 말이다. */

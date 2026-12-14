@@ -284,4 +284,53 @@ class TurnTest {
         assertEquals(true, cands.first { it.name == "jarvis-twin" }.twin)
         assertEquals(false, cands.first { it.name == "jarvis-agy" }.twin)
     }
+
+    @Test
+    fun stalePreviousReplyIsNotReturnedForANewPrompt() {
+        val oldRecent = listOf(
+            Act("user", first, "2026-12-14T00:51:00.000Z"),
+            Act("text", reply1, "2026-12-14T00:52:00.000Z"),
+        )
+        val beforeSend = view("idle", first, reply1, 748921.7, oldRecent)
+        val base = Baseline.from(second, beforeSend)
+
+        // 1) last-prompt 나 로그 갱신으로 logUpdatedAt·lastPrompt 가 먼저 바뀌었지만 recent/lastReply 는 09:52 그대로인 순간:
+        //    직전 09:52 응답을 반환하지 않고 Waiting 으로 기다려야 한다.
+        assertEquals(
+            Outcome.Waiting,
+            Turn.judge(base, view("idle", second, reply1, 760000.0, oldRecent)),
+        )
+        assertEquals(
+            Outcome.Waiting,
+            Turn.judge(base, view("done", second, reply1, 760000.0, oldRecent)),
+        )
+
+        // 2) at 타임스탬프가 없더라도 previousReply·previousRecent 가 동일하면 묵은 응답으로 걸러야 한다.
+        val noAtOld = listOf(Act("user", first), Act("text", reply1))
+        val baseNoAt = Baseline.from(first, view("idle", first, reply1, 748921.7, noAtOld))
+        assertEquals(
+            Outcome.Waiting,
+            Turn.judge(baseNoAt, view("idle", first, reply1, 760000.0, noAtOld)),
+        )
+
+        // 3) 새 프롬프트가 recent 에 기록되고 도구만 실행한 채 글 없이 끝난 경우: 09:52 응답이 아니라 Unsettled(null) -> NoText.
+        val toolOnlyNew = oldRecent + listOf(
+            Act("user", second, "2026-12-14T06:20:00.000Z"),
+            Act("tool", "Bash", "2026-12-14T06:20:05.000Z"),
+        )
+        assertEquals(
+            Outcome.Unsettled(null),
+            Turn.judge(base, view("done", second, reply1, 760500.0, toolOnlyNew)),
+        )
+
+        // 4) 새 턴에서 실제로 같은 문구의 응답을 새로 작성하면(새 timestamp + 새 user 뒤 text) 정상 반환한다.
+        val freshSameText = oldRecent + listOf(
+            Act("user", second, "2026-12-14T06:20:00.000Z"),
+            Act("text", reply1, "2026-12-14T06:20:10.000Z"),
+        )
+        assertEquals(
+            Outcome.Reply(reply1),
+            Turn.judge(base, view("done", second, reply1, 761000.0, freshSameText)),
+        )
+    }
 }
