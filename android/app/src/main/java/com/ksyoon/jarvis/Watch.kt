@@ -22,6 +22,14 @@ import kotlin.concurrent.thread
  *
  * CPU 를 깨워 두지 않는다: 스트림에 글이 오면 폰이 깨어나 읽는다. 알릴 것이 생겼을 때만 말할 동안 잠깐 깨워 둔다.
  */
+/** 보고 모드 SSE 스트림이 메인 화면(HUD)에 공유하는 현재 연결·세션 상태. */
+data class WatchSessionState(
+    val running: Boolean = false,
+    val connected: Boolean = false,
+    val dropped: Boolean = false,
+    val sessions: List<HudSession>? = null,
+)
+
 object Watch {
     private const val PREFS = "watch"
     private const val CHANNEL = "watch"
@@ -42,6 +50,28 @@ object Watch {
     private var announceLock: PowerManager.WakeLock? = null
     @Volatile private var generation = 0
     @Volatile private var running = false
+    @Volatile private var sessionState = WatchSessionState()
+    private val sessionListeners = LinkedHashSet<(WatchSessionState) -> Unit>()
+
+    /** 보고 모드 SSE 세션 스트림을 구독한다. 등록 즉시 현재 상태를 메인 스레드에서 전달한다. */
+    fun addSessionListener(listener: (WatchSessionState) -> Unit) {
+        main.post {
+            sessionListeners += listener
+            listener(sessionState)
+        }
+    }
+
+    fun removeSessionListener(listener: (WatchSessionState) -> Unit) {
+        main.post { sessionListeners -= listener }
+    }
+
+    private fun publishSessionState(next: WatchSessionState) {
+        sessionState = next
+        main.post {
+            val snap = sessionState
+            sessionListeners.toList().forEach { it(snap) }
+        }
+    }
 
     fun isOn(ctx: Context): Boolean {
         val since = ctx.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getLong("since", 0)
@@ -83,6 +113,7 @@ object Watch {
         app.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().remove("since").remove("silent").apply()
         generation++
         running = false
+        publishSessionState(WatchSessionState())
         main.post {
             gathered.clear()
             Conversation.clearPendingAnnouncements(app)
@@ -103,10 +134,12 @@ object Watch {
         val link = AgentWorld.load(app) ?: return
         val mine = ++generation
         running = true
+        publishSessionState(WatchSessionState(running = true, connected = false, dropped = false, sessions = null))
         show(app)
         Diagnostics.log(app, "· watch on${if (silent(app)) " (소리 없이)" else ""}")
         thread(name = "jarvis-watch-$mine") {
             val announcer = Announcer { AgentWorld.targetSession(app) }
+            val sessionStore = HudSessionStore()
             var drops = 0
             var frames = 0
             var keepalives = 0
@@ -117,6 +150,7 @@ object Watch {
             while (alive()) {
                 try {
                     var lastAt = 0L
+                    var connectedThisRun = false
                     AgentWorld.events(link, keepaliveSec = AgentWorld.WATCH_KEEPALIVE_SEC) { kind, frame ->
                         val now = SystemClock.elapsedRealtime()
                         if (lastAt == 0L) Diagnostics.log(app, "· watch connected")
@@ -127,6 +161,18 @@ object Watch {
                         backoff = 2_000L
                         if (kind == "keepalive") keepalives++ else {
                             frames++
+                            val listChanged = sessionStore.feed(kind, frame)
+                            if (generation == mine && (listChanged || !connectedThisRun || kind == "snapshot")) {
+                                connectedThisRun = true
+                                publishSessionState(
+                                    WatchSessionState(
+                                        running = true,
+                                        connected = true,
+                                        dropped = false,
+                                        sessions = sessionStore.sessions(),
+                                    ),
+                                )
+                            }
                             val notices = announcer.feed(kind, frame)
                             if (notices.isNotEmpty() && generation == mine) gather(app, notices)
                         }
@@ -141,10 +187,16 @@ object Watch {
                     // 그 밖의 거절(서버가 다시 뜨는 동안의 502 같은 것)은 끊긴 것과 같이 다시 붙는다.
                     if (e is AgentWorldError && (e.status == 401 || e.status == 403)) {
                         Diagnostics.log(app, "· watch refused: ${e.status} ${e.code ?: ""}")
+                        if (generation == mine) {
+                            publishSessionState(WatchSessionState(running = false, connected = false, dropped = true, sessions = null))
+                        }
                         break
                     }
                     if (!alive()) break
                     drops++
+                    if (generation == mine) {
+                        publishSessionState(WatchSessionState(running = true, connected = false, dropped = true, sessions = null))
+                    }
                     // 사유의 글에는 서버 주소가 들어 있을 수 있어 종류만 적는다.
                     Diagnostics.log(app, "· watch dropped ($drops): ${if (e is AgentWorldError) "HTTP ${e.status}" else e.javaClass.simpleName}")
                     Thread.sleep(backoff)
@@ -155,6 +207,7 @@ object Watch {
             if (generation == mine) {
                 // 스스로 끝났다(8시간이 지났거나 서버가 거절했다): 켜진 것처럼 남아 있지 않게 치운다.
                 running = false
+                publishSessionState(WatchSessionState())
                 main.post { if (generation == mine) stop(app) }
             }
         }

@@ -196,4 +196,77 @@ class HudTest {
             Announcer.sessionReadPhrase(list[2].copy(status = HudSession.Status.WORKING), "테스트 중입니다."),
         )
     }
+
+    @Test
+    fun 세션_스토어는_SSE_스냅샷과_패치를_증분_반영하고_변화가_없으면_알리지_않는다() {
+        fun agent(id: String, status: String, updatedAt: Double, reply: String? = null) = JSONObject()
+            .put("id", id)
+            .put("status", status)
+            .put("name", "s-$id")
+            .put("workspaceLabel", "ws")
+            .put("logUpdatedAt", updatedAt)
+            .apply { if (reply != null) put("lastReply", reply) }
+
+        val store = HudSessionStore()
+        // 초기 스냅샷 반영 및 정렬(BLOCKED -> WORKING -> DONE -> IDLE)
+        val snap = JSONObject().put(
+            "agents",
+            JSONArray(listOf(agent("a", "idle", 10.0), agent("b", "working", 20.0))),
+        )
+        assertTrue(store.feed("snapshot", snap))
+        assertEquals(listOf("b", "a"), store.sessions().map { it.id })
+
+        // 변경 없는 패치는 false 를 돌려줘 불필요한 UI 재드로잉을 막는다.
+        val samePatch = JSONObject()
+            .put("order", JSONArray(listOf("a", "b")))
+            .put("agents", JSONArray())
+        assertFalse(store.feed("patch", samePatch))
+
+        // 일부 세션 상태·응답 변경과 사라진 세션 제거를 증분 반영한다.
+        val updatedPatch = JSONObject()
+            .put("order", JSONArray(listOf("b", "c")))
+            .put(
+                "agents",
+                JSONArray(
+                    listOf(
+                        agent("b", "done", 30.0, "끝났습니다."),
+                        agent("c", "blocked", 25.0).put(
+                            "ask",
+                            JSONObject().put("questions", JSONArray().put(JSONObject().put("question", "진행할까요?"))),
+                        ),
+                    ),
+                ),
+            )
+        assertTrue(store.feed("patch", updatedPatch))
+        assertEquals(listOf("c", "b"), store.sessions().map { it.id })
+        assertEquals("진행할까요?", store.sessions()[0].waitingFor)
+        assertEquals("끝났습니다.", store.sessions()[1].lastReply)
+    }
+
+    @Test
+    fun 포그라운드_성능_정책은_대기_저프레임과_적응형_폴링_주기를_반환한다() {
+        // 코어: 대기 시 10fps(100ms), 80스텝(step=2), 2프레임당 1회 블러 갱신
+        assertEquals(HudPerformancePolicy.CORE_IDLE_FRAME_MS, HudPerformancePolicy.coreFrameDelayMs(calm = true))
+        assertEquals(0L, HudPerformancePolicy.coreFrameDelayMs(calm = false))
+        assertEquals(2, HudPerformancePolicy.coreVoiceStep(calm = true))
+        assertEquals(1, HudPerformancePolicy.coreVoiceStep(calm = false))
+        assertTrue(HudPerformancePolicy.shouldRefreshCoreGlow(calm = true, frameIndex = 0, force = false))
+        assertFalse(HudPerformancePolicy.shouldRefreshCoreGlow(calm = true, frameIndex = 1, force = false))
+        assertTrue(HudPerformancePolicy.shouldRefreshCoreGlow(calm = true, frameIndex = 1, force = true))
+        assertTrue(HudPerformancePolicy.shouldRefreshCoreGlow(calm = false, frameIndex = 1, force = false))
+
+        // 세션 목록 상태 점: WORKING=15fps, BLOCKED 단독=8fps, 정적 상태=0(정지)
+        assertEquals(HudPerformancePolicy.SESSIONS_WORKING_FRAME_MS, HudPerformancePolicy.sessionsFrameDelayMs(hasWorking = true, hasBlocked = true))
+        assertEquals(HudPerformancePolicy.SESSIONS_BLOCKED_FRAME_MS, HudPerformancePolicy.sessionsFrameDelayMs(hasWorking = false, hasBlocked = true))
+        assertEquals(0L, HudPerformancePolicy.sessionsFrameDelayMs(hasWorking = false, hasBlocked = false))
+
+        // 폴백 폴링: 작업·확인 대기 세션이 있으면 15초, 모두 대기·완료면 30초, 미연결이면 15초
+        val idle = listOf(HudSession("1", "w", "a", HudSession.Status.DONE))
+        val working = listOf(HudSession("1", "w", "a", HudSession.Status.WORKING))
+        val blocked = listOf(HudSession("1", "w", "a", HudSession.Status.BLOCKED))
+        assertEquals(HudPerformancePolicy.POLL_IDLE_MS, HudPerformancePolicy.fallbackPollDelayMs(idle, connected = true))
+        assertEquals(HudPerformancePolicy.POLL_ACTIVE_MS, HudPerformancePolicy.fallbackPollDelayMs(working, connected = true))
+        assertEquals(HudPerformancePolicy.POLL_ACTIVE_MS, HudPerformancePolicy.fallbackPollDelayMs(blocked, connected = true))
+        assertEquals(HudPerformancePolicy.POLL_OFFLINE_MS, HudPerformancePolicy.fallbackPollDelayMs(idle, connected = false))
+    }
 }

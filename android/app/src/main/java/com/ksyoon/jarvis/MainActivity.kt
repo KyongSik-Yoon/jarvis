@@ -39,10 +39,21 @@ class MainActivity : Activity() {
     private val main = Handler(Looper.getMainLooper())
     private var demo: HudDemo? = null
     private var polls = 0
+    private var polling = false
+    private var watchSessionActive = false
+    private var lastAwaiting = 0
+    private val watchSessionListener: (WatchSessionState) -> Unit = { state ->
+        if (demo == null) applyWatchSessions(state)
+    }
     private val changed: () -> Unit = {
         captions.render(SystemClock.elapsedRealtime())
         updateFooterHint()
         syncKeepScreenOn()
+        val awaiting = Hud.state.awaiting
+        if (demo == null && !watchSessionActive && lastAwaiting > 0 && awaiting == 0) {
+            startPolling()
+        }
+        lastAwaiting = awaiting
     }
     private val dp by lazy { resources.displayMetrics.density }
 
@@ -97,7 +108,11 @@ class MainActivity : Activity() {
             core.linked = true
             core.watching = true
             d.start()
-        } ?: startPolling()
+        } ?: run {
+            lastAwaiting = Hud.state.awaiting
+            Watch.resume(this)
+            Watch.addSessionListener(watchSessionListener)
+        }
         tickClock()
         captions.render(SystemClock.elapsedRealtime())
         updateFooterHint()
@@ -148,9 +163,11 @@ class MainActivity : Activity() {
         Diagnostics.appVisible = false
         Conversation.setHudVisible(this, false)
         Hud.unwatch(changed)
+        Watch.removeSessionListener(watchSessionListener)
+        watchSessionActive = false
         HudTheme.setKeepScreenOn(window, false)
         demo?.stop()
-        polls++
+        stopPolling()
         main.removeCallbacksAndMessages(null)
         super.onPause()
     }
@@ -170,34 +187,77 @@ class MainActivity : Activity() {
         Conversation.tapCore(this, "hud")
     }
 
-    /** 화면이 보이는 동안 PC 의 세션들을 몇 초마다 받아 온다. 화면을 떠나면 멈춘다. */
+    /** 보고 모드 SSE 가 켜져 있으면 폴링을 끄고 스트림을 그대로 구독한다. 꺼지면 적응형 폴링으로 전환한다. */
+    private fun applyWatchSessions(state: WatchSessionState) {
+        core.watching = state.running || Watch.isOn(this)
+        val link = AgentWorld.load(this)
+        if (link == null) {
+            watchSessionActive = false
+            stopPolling()
+            core.linked = false
+            sessions.sessions = emptyList()
+            sessions.note = "연결 안 됨 — SETUP 에서 Agent World 를 연결하세요"
+            return
+        }
+        if (state.running) {
+            watchSessionActive = true
+            stopPolling()
+            when {
+                state.connected && state.sessions != null -> {
+                    core.linked = true
+                    sessions.note = if (state.sessions.isEmpty()) "PC 에 세션이 없습니다" else null
+                    sessions.sessions = state.sessions
+                }
+                state.dropped -> {
+                    core.linked = false
+                    sessions.sessions = emptyList()
+                    sessions.note = "신호 없음 — PC 에 닿지 않습니다"
+                }
+            }
+        } else {
+            val wasUsingWatch = watchSessionActive
+            watchSessionActive = false
+            if (wasUsingWatch || !polling) startPolling()
+        }
+    }
+
+    private fun stopPolling() {
+        polling = false
+        polls++
+    }
+
+    /** 보고 모드가 꺼져 있을 때만 화면이 보이는 동안 적응형 주기(활성 15초·대기 30초)로 스냅샷을 받아 온다. */
     private fun startPolling() {
+        polling = true
         val mine = ++polls
         fun poll() {
-            if (polls != mine) return
+            if (polls != mine || watchSessionActive) return
             core.watching = Watch.isOn(this)
             val link = AgentWorld.load(this)
             if (link == null) {
                 core.linked = false
                 sessions.sessions = emptyList()
                 sessions.note = "연결 안 됨 — SETUP 에서 Agent World 를 연결하세요"
-                main.postDelayed(::poll, POLL_MS)
+                main.postDelayed(::poll, HudPerformancePolicy.POLL_OFFLINE_MS)
                 return
             }
             pollExecutor.execute {
                 val result = runCatching { HudSession.list(AgentWorld.snapshot(link)) }
                 main.post {
-                    if (polls != mine) return@post
+                    if (polls != mine || watchSessionActive) return@post
+                    var nextDelay = HudPerformancePolicy.POLL_OFFLINE_MS
                     result.onSuccess {
                         core.linked = true
                         sessions.note = if (it.isEmpty()) "PC 에 세션이 없습니다" else null
                         sessions.sessions = it
+                        nextDelay = HudPerformancePolicy.fallbackPollDelayMs(it, connected = true)
                     }.onFailure {
                         core.linked = false
                         sessions.sessions = emptyList()
                         sessions.note = "신호 없음 — PC 에 닿지 않습니다"
+                        nextDelay = HudPerformancePolicy.fallbackPollDelayMs(emptyList(), connected = false)
                     }
-                    main.postDelayed(::poll, POLL_MS)
+                    main.postDelayed(::poll, nextDelay)
                 }
             }
         }
@@ -238,9 +298,7 @@ class MainActivity : Activity() {
     private fun px(v: Int) = (v * dp).toInt()
 
     private companion object {
-        const val POLL_MS = 5_000L
-
-        /** 5초마다 OS 스레드를 새로 만들지 않고 단일 데몬 스레드를 재사용한다. */
+        /** OS 스레드를 새로 만들지 않고 단일 데몬 스레드를 재사용한다. */
         val pollExecutor = Executors.newSingleThreadExecutor { r -> Thread(r, "jarvis-hud-poll").apply { isDaemon = true } }
     }
 }

@@ -154,32 +154,110 @@ data class HudSession(
     }
 
     companion object {
+        /** Agent World 단일 에이전트 JSON 을 [HudSession] 으로 변환한다. */
+        fun fromAgent(a: JSONObject): HudSession {
+            val status = when (a.optString("status")) {
+                "blocked" -> Status.BLOCKED
+                "working" -> Status.WORKING
+                "done" -> Status.DONE
+                else -> Status.IDLE
+            }
+            return HudSession(
+                id = a.optString("id"),
+                where = a.optString("workspaceLabel"),
+                name = a.optString("name"),
+                status = status,
+                updatedAt = a.optDouble("logUpdatedAt", 0.0).takeUnless { it.isNaN() } ?: 0.0,
+                title = a.optString("title").trim(),
+                lastReply = a.optString("lastReply").ifBlank { null },
+                waitingFor = Announcer.waitingFor(a.optJSONObject("pending"), a.optJSONObject("ask")),
+            )
+        }
+
+        fun sorted(items: Collection<HudSession>): List<HudSession> =
+            items.sortedWith(compareBy<HudSession> { it.status.ordinal }.thenByDescending { it.updatedAt })
+
         /**
          * Agent World 스냅샷의 세션들. 확인이 필요한 것, 일하는 것, 끝난 것, 쉬는 것 순으로, 같은 상태끼리는 로그가 최근에 바뀐 것부터
          * (끝난 것이 여럿이면 방금 끝난 것이 위로 온다). 시각을 모르면 스냅샷 순서대로 뒤에.
          */
         fun list(snapshot: JSONObject): List<HudSession> {
             val agents = snapshot.optJSONArray("agents") ?: return emptyList()
-            return (0 until agents.length()).map { i ->
-                val a = agents.getJSONObject(i)
-                val status = when (a.optString("status")) {
-                    "blocked" -> Status.BLOCKED
-                    "working" -> Status.WORKING
-                    "done" -> Status.DONE
-                    else -> Status.IDLE
-                }
-                HudSession(
-                    id = a.optString("id"),
-                    where = a.optString("workspaceLabel"),
-                    name = a.optString("name"),
-                    status = status,
-                    updatedAt = a.optDouble("logUpdatedAt", 0.0).takeUnless { it.isNaN() } ?: 0.0,
-                    title = a.optString("title").trim(),
-                    lastReply = a.optString("lastReply").ifBlank { null },
-                    waitingFor = Announcer.waitingFor(a.optJSONObject("pending"), a.optJSONObject("ask")),
-                )
-            }.sortedWith(compareBy<HudSession> { it.status.ordinal }.thenByDescending { it.updatedAt })
+            return sorted((0 until agents.length()).map { i -> fromAgent(agents.getJSONObject(i)) })
         }
+    }
+}
+
+/**
+ * Agent World SSE 이벤트 스트림(`snapshot`/`patch`)으로부터 HUD 세션 목록을 증분 유지한다.
+ * 보고 모드(`Watch`)가 켜져 있는 동안 메인 화면은 별도 HTTP 폴링 없이 이 상태를 그대로 구독한다.
+ */
+class HudSessionStore {
+    private val byId = LinkedHashMap<String, HudSession>()
+    private var cached: List<HudSession> = emptyList()
+
+    fun sessions(): List<HudSession> = cached
+
+    fun clear() {
+        byId.clear()
+        cached = emptyList()
+    }
+
+    /** [kind] 는 "snapshot"(전체) 또는 "patch"(변경된 세션 + 전체 `order`). 목록이 바뀌었으면 true. */
+    fun feed(kind: String, frame: JSONObject): Boolean {
+        val agents = frame.optJSONArray("agents")
+        val seen = HashSet<String>()
+        if (kind == "snapshot") byId.clear()
+        for (i in 0 until (agents?.length() ?: 0)) {
+            val a = agents!!.getJSONObject(i)
+            val session = HudSession.fromAgent(a)
+            if (session.id.isNotBlank()) {
+                byId[session.id] = session
+                seen += session.id
+            }
+        }
+        val present = frame.optJSONArray("order")?.let { o -> (0 until o.length()).map(o::optString).toSet() }
+            ?: seen.takeIf { kind == "snapshot" }
+        present?.let(byId.keys::retainAll)
+        val next = HudSession.sorted(byId.values)
+        if (next == cached) return false
+        cached = next
+        return true
+    }
+}
+
+/** 포그라운드 HUD 의 프레임 속도·글로우 갱신·폴백 폴링 주기를 결정하는 순수 정책. */
+object HudPerformancePolicy {
+    const val CORE_IDLE_FRAME_MS = 100L
+    const val CORE_IDLE_GLOW_STRIDE = 2
+    const val SESSIONS_WORKING_FRAME_MS = 66L
+    const val SESSIONS_BLOCKED_FRAME_MS = 125L
+    const val POLL_ACTIVE_MS = 15_000L
+    const val POLL_IDLE_MS = 30_000L
+    const val POLL_OFFLINE_MS = 15_000L
+
+    /** 코어 대기 숨쉬기는 10fps(100ms)로 낮추고, 활성 단계는 vsync(0ms)로 부드럽게 그린다. */
+    fun coreFrameDelayMs(calm: Boolean): Long = if (calm) CORE_IDLE_FRAME_MS else 0L
+
+    /** 대기 상태의 미세 파형은 꼭짓점 간격을 2배(80스텝)로 줄여 삼각함수 계산을 절반으로 낮춘다. */
+    fun coreVoiceStep(calm: Boolean): Int = if (calm) 2 else 1
+
+    /** 대기 상태에서는 2프레임마다(5fps) 반해상도 블러 글로우를 갱신한다. 활성·강제 갱신 시에는 매 프레임. */
+    fun shouldRefreshCoreGlow(calm: Boolean, frameIndex: Int, force: Boolean): Boolean =
+        force || !calm || (frameIndex % CORE_IDLE_GLOW_STRIDE == 0)
+
+    /** 세션 목록 상태 점 애니메이션 주기: WORKING=15fps, BLOCKED 단독=8fps, 그 외 정지(0). */
+    fun sessionsFrameDelayMs(hasWorking: Boolean, hasBlocked: Boolean): Long = when {
+        hasWorking -> SESSIONS_WORKING_FRAME_MS
+        hasBlocked -> SESSIONS_BLOCKED_FRAME_MS
+        else -> 0L
+    }
+
+    /** 보고 모드(SSE)가 꺼져 있을 때의 적응형 스냅샷 폴링 주기. */
+    fun fallbackPollDelayMs(sessions: List<HudSession>, connected: Boolean): Long {
+        if (!connected) return POLL_OFFLINE_MS
+        val active = sessions.any { it.status == HudSession.Status.WORKING || it.status == HudSession.Status.BLOCKED }
+        return if (active) POLL_ACTIVE_MS else POLL_IDLE_MS
     }
 }
 

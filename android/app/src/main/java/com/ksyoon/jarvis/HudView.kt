@@ -1,7 +1,6 @@
 package com.ksyoon.jarvis
 
 import android.content.Context
-import android.graphics.BlendMode
 import android.graphics.Canvas
 import android.graphics.ColorFilter
 import android.graphics.ColorMatrix
@@ -25,6 +24,7 @@ import android.view.ViewConfiguration
 import android.widget.OverScroller
 import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.ceil
 import kotlin.math.cos
 import kotlin.math.exp
 import kotlin.math.hypot
@@ -102,6 +102,13 @@ class HudView(context: Context, private val corners: Boolean = true) : View(cont
     private var cx = 0f
     private var cy = 0f
     private var r = 0f
+    private val coreNode = RenderNode("jarvis-core")
+    private val glowNode = RenderNode("jarvis-core-glow")
+    private var coreHalf = 0f
+    private var coreBox = 0
+    private var glowBox = 0
+    private var glowDirty = true
+    private var frameCount = 0
 
     // 움직임의 상태. 속도는 적분해서 단계가 바뀌어도 고리가 튀지 않게 한다.
     private var lastFrame = 0L
@@ -131,25 +138,28 @@ class HudView(context: Context, private val corners: Boolean = true) : View(cont
                 return
             }
             invalidate()
-            val s = Hud.state
-            val phase = s.phase()
-            val calm = phase == Phase.IDLE && !s.alert(SystemClock.elapsedRealtime()) &&
-                energy < 0.2f && ripples.all { t - it > RIPPLE_LIFE }
-            // 대기 숨쉬기는 20fps(50ms)로 낮춰 GPU 블러(RenderEffect) 전력을 아낀다.
-            if (calm) postDelayed(this, 50) else postOnAnimation(this)
+            val calm = isCalm(Hud.state, SystemClock.elapsedRealtime())
+            val delay = HudPerformancePolicy.coreFrameDelayMs(calm)
+            // 대기 숨쉬기는 10fps(100ms)로 낮춰 GPU 블러·전력을 아낀다.
+            if (delay > 0L) postDelayed(this, delay) else postOnAnimation(this)
         }
     }
 
     init {
-        val blur = RenderEffect.createBlurEffect(9f * dp, 9f * dp, Shader.TileMode.DECAL)
-        val soft = RenderEffect.createColorFilterEffect(ColorMatrixColorFilter(ColorMatrix().apply { setScale(1f, 1f, 1f, 0.85f) }), blur)
-        setRenderEffect(RenderEffect.createBlendModeEffect(soft, RenderEffect.createOffsetEffect(0f, 0f), BlendMode.PLUS))
+        // 뷰 전체 대신 코어 영역만 0.5배 축소 RenderNode 에서 블러(4.5dp ≈ 원본 9dp)해 GPU 필레이트를 대폭 줄인다.
+        val blur = RenderEffect.createBlurEffect(4.5f * dp, 4.5f * dp, Shader.TileMode.DECAL)
+        val soft = RenderEffect.createColorFilterEffect(ColorMatrixColorFilter(ColorMatrix().apply { setScale(1f, 1f, 1f, 0.90f) }), blur)
+        glowNode.setRenderEffect(soft)
     }
+
+    private fun isCalm(s: HudState, now: Long): Boolean =
+        s.phase() == Phase.IDLE && !s.alert(now) && energy < 0.2f && ripples.all { t - it > RIPPLE_LIFE }
 
     /** 눌렀을 때의 반응: 파동 하나와 잠깐의 기운. */
     fun pulse() {
         spawnRipple()
         energy = max(energy, 0.7f)
+        glowDirty = true
         invalidate()
     }
 
@@ -188,6 +198,13 @@ class HudView(context: Context, private val corners: Boolean = true) : View(cont
             cornerL, cornerBottom, cornerL + arm, cornerBottom, cornerL, cornerBottom, cornerL, cornerBottom - arm,
             cornerRt, cornerBottom, cornerRt - arm, cornerBottom, cornerRt, cornerBottom, cornerRt, cornerBottom - arm,
         )
+        // 코어+파동+블러 여백만 감싸는 정사각형 RenderNode 크기를 정해 빈 바깥 영역 블러를 피한다.
+        coreHalf = ceil(r * 1.04f + 18f * dp)
+        coreBox = (coreHalf * 2f).toInt().coerceAtLeast(1)
+        glowBox = ((coreBox + 1) / 2).coerceAtLeast(1)
+        coreNode.setPosition(0, 0, coreBox, coreBox)
+        glowNode.setPosition(0, 0, glowBox, glowBox)
+        glowDirty = true
     }
 
     override fun onAttachedToWindow() {
@@ -229,29 +246,71 @@ class HudView(context: Context, private val corners: Boolean = true) : View(cont
     override fun onDraw(c: Canvas) {
         if (r <= 0f) return
         val now = SystemClock.elapsedRealtime()
-        val dt = if (lastFrame == 0L) 0.016f else (now - lastFrame).coerceIn(0, 100) / 1000f
+        val dt = if (lastFrame == 0L) 0.016f else (now - lastFrame).coerceIn(0, 150) / 1000f
         lastFrame = now
         t += dt
         val s = Hud.state
         val phase = s.phase()
         val alert = s.alert(now)
-        if (alert && !wasAlert) spawnRipple()
+        if (alert && !wasAlert) {
+            spawnRipple()
+            glowDirty = true
+        }
         wasAlert = alert
         animate(s, phase, alert, now, dt)
 
+        val calm = isCalm(s, now)
+        val voiceStep = HudPerformancePolicy.coreVoiceStep(calm)
         val base = HudColors.mix(HudColors.CYAN, HudColors.AMBER, tint)
+        // 중앙 부드러운 방사형 광원은 이미 그라디언트라 블러 패스를 거치지 않고 바로 그린다.
         drawGlow(c)
-        drawOuter(c, base)
-        drawComets(c, base, phase)
-        drawSegments(c, base)
-        drawStatusRing(c, base, s, phase, now)
-        drawVoice(c, base)
-        drawRipples(c, base)
-        drawHeart(c, base)
+        if (!c.isHardwareAccelerated || coreBox <= 0) {
+            drawCoreContent(c, base, s, phase, now, voiceStep)
+        } else {
+            val rec = coreNode.beginRecording(coreBox, coreBox)
+            try {
+                rec.translate(coreHalf - cx, coreHalf - cy)
+                drawCoreContent(rec, base, s, phase, now, voiceStep)
+            } finally {
+                coreNode.endRecording()
+            }
+            if (HudPerformancePolicy.shouldRefreshCoreGlow(calm, frameCount, glowDirty || !glowNode.hasDisplayList())) {
+                val gRec = glowNode.beginRecording(glowBox, glowBox)
+                try {
+                    gRec.scale(0.5f, 0.5f)
+                    gRec.drawRenderNode(coreNode)
+                } finally {
+                    glowNode.endRecording()
+                }
+                glowDirty = false
+            }
+            frameCount++
+            val ox = cx - coreHalf
+            val oy = cy - coreHalf
+            c.save()
+            c.translate(ox, oy)
+            c.scale(2f, 2f)
+            c.drawRenderNode(glowNode)
+            c.restore()
+            c.save()
+            c.translate(ox, oy)
+            c.drawRenderNode(coreNode)
+            c.restore()
+        }
         if (corners) drawCorners(c, base, phase, now)
 
         onFrame?.invoke(now)
         if (!pumping && isAttachedToWindow && windowVisibility == VISIBLE) startPump()
+    }
+
+    private fun drawCoreContent(c: Canvas, base: Int, s: HudState, phase: Phase, now: Long, voiceStep: Int) {
+        drawOuter(c, base)
+        drawComets(c, base, phase)
+        drawSegments(c, base)
+        drawStatusRing(c, base, s, phase, now)
+        drawVoice(c, base, voiceStep)
+        drawRipples(c, base)
+        drawHeart(c, base)
     }
 
     private fun animate(s: HudState, phase: Phase, alert: Boolean, now: Long, dt: Float) {
@@ -424,7 +483,7 @@ class HudView(context: Context, private val corners: Boolean = true) : View(cont
         }
     }
 
-    private fun drawVoice(c: Canvas, base: Int) {
+    private fun drawVoice(c: Canvas, base: Int, step: Int) {
         val rv = r * 0.56f
         voice.reset()
         voiceBack.reset()
@@ -435,7 +494,7 @@ class HudView(context: Context, private val corners: Boolean = true) : View(cont
         val t15 = t * 1.5f
         val t31 = t * 3.1f
         val t60 = t * 6f
-        for (i in 0..n) {
+        for (i in 0..n step step) {
             val a = ANGLE_TABLE[i]
             val ca = COS_TABLE[i]
             val sa = SIN_TABLE[i]
@@ -577,6 +636,12 @@ class HudView(context: Context, private val corners: Boolean = true) : View(cont
 
 /** PC 의 세션들: 상태 점, 이름, 공간, 상태. 헤더 아래 목록은 세로 스크롤로 전체 노출되고, 행을 탭하면 마지막 응답을 읽는다. */
 class SessionsView(context: Context) : View(context) {
+    private data class RowLayout(
+        val fittedName: String,
+        val fittedWhere: String,
+        val whereX: Float,
+    )
+
     private var headerCount = "--"
     private var scrollOffset = 0f
     private val scroller = OverScroller(context)
@@ -588,6 +653,16 @@ class SessionsView(context: Context) : View(context) {
     private var downY = 0f
     private var downStoppedFling = false
     private var movedBeyondSlop = false
+    private var rowLayouts: List<RowLayout> = emptyList()
+    private var layoutWidth = -1
+    private var layoutHasBar = false
+    private var layoutDirty = true
+    private val staticNode = RenderNode("jarvis-sessions-static")
+    private var staticDirty = true
+    private var lastScrollbarHot = false
+    private val dotTicker = Runnable {
+        if (isAttachedToWindow && windowVisibility == VISIBLE) invalidate()
+    }
 
     /** 사용자가 특정 세션 행을 탭했을 때 호출된다(스크롤·플링 중 터치는 무시). */
     var onSessionTap: ((HudSession) -> Unit)? = null
@@ -602,6 +677,7 @@ class SessionsView(context: Context) : View(context) {
             field = v
             headerCount = if (v.isEmpty()) "--" else "%02d ACTIVE / %02d".format(v.count { it.status == HudSession.Status.WORKING }, v.size)
             clampScroll()
+            markStaticDirty(layoutChanged = true)
             invalidate()
         }
 
@@ -610,6 +686,7 @@ class SessionsView(context: Context) : View(context) {
         set(v) {
             if (field == v) return
             field = v
+            markStaticDirty()
             invalidate()
         }
 
@@ -634,6 +711,15 @@ class SessionsView(context: Context) : View(context) {
     }
     private val line = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val stateWidths = FloatArray(HudSession.Status.entries.size) { i ->
+        val s = HudSession.Status.entries[i]
+        max(state.measureText(s.ko), code.measureText(s.code))
+    }
+
+    private fun markStaticDirty(layoutChanged: Boolean = false) {
+        if (layoutChanged) layoutDirty = true
+        staticDirty = true
+    }
 
     private fun listTop(): Float = 28f * dp
     private fun rowHeight(): Float = 34f * dp
@@ -647,6 +733,25 @@ class SessionsView(context: Context) : View(context) {
         return if (idx in sessions.indices) idx else -1
     }
 
+    private fun ensureRowLayouts(contentRight: Float, hasBar: Boolean) {
+        val wInt = width
+        if (!layoutDirty && layoutWidth == wInt && layoutHasBar == hasBar && rowLayouts.size == sessions.size) return
+        val x = 24f * dp
+        rowLayouts = sessions.map { s ->
+            val right = contentRight - stateWidths[s.status.ordinal]
+            val room = right - x - 12f * dp
+            val fittedName = fit(s.name.ifBlank { s.id }, name, room)
+            val used = name.measureText(fittedName)
+            val fittedWhere = if (s.where.isNotBlank() && used + 30f * dp < room) {
+                fit("  ·  ${s.where}", where, room - used)
+            } else ""
+            RowLayout(fittedName, fittedWhere, x + used)
+        }
+        layoutWidth = wInt
+        layoutHasBar = hasBar
+        layoutDirty = false
+    }
+
     private val gestureDetector = GestureDetector(
         context,
         object : GestureDetector.SimpleOnGestureListener() {
@@ -658,6 +763,7 @@ class SessionsView(context: Context) : View(context) {
                 isDragging = true
                 pressedIndex = -1
                 scrollOffset = (scrollOffset + distanceY).coerceIn(0f, max)
+                markStaticDirty()
                 invalidate()
                 return true
             }
@@ -666,6 +772,7 @@ class SessionsView(context: Context) : View(context) {
                 val max = maxScroll()
                 if (max <= 0f) return false
                 scroller.fling(0, scrollOffset.roundToInt(), 0, (-velocityY).roundToInt(), 0, 0, 0, max.roundToInt())
+                markStaticDirty()
                 postInvalidateOnAnimation()
                 return true
             }
@@ -685,18 +792,25 @@ class SessionsView(context: Context) : View(context) {
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 downStoppedFling = !scroller.isFinished
-                if (downStoppedFling) scroller.abortAnimation()
+                if (downStoppedFling) {
+                    scroller.abortAnimation()
+                    markStaticDirty()
+                }
                 downX = event.x
                 downY = event.y
                 movedBeyondSlop = false
                 pressedIndex = if (!downStoppedFling) rowIndexAt(event.y) else -1
-                if (pressedIndex >= 0) invalidate()
+                if (pressedIndex >= 0) {
+                    markStaticDirty()
+                    invalidate()
+                }
             }
             MotionEvent.ACTION_MOVE -> {
                 if (!movedBeyondSlop && hypot(event.x - downX, event.y - downY) > touchSlop) {
                     movedBeyondSlop = true
                     if (pressedIndex != -1) {
                         pressedIndex = -1
+                        markStaticDirty()
                         invalidate()
                     }
                 }
@@ -705,6 +819,7 @@ class SessionsView(context: Context) : View(context) {
         gestureDetector.onTouchEvent(event)
         if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) {
             val hadPressed = pressedIndex != -1
+            val wasDragging = isDragging
             pressedIndex = -1
             if (isDragging) {
                 isDragging = false
@@ -713,7 +828,10 @@ class SessionsView(context: Context) : View(context) {
                     sessions = it
                 }
             }
-            if (hadPressed) invalidate()
+            if (hadPressed || wasDragging) {
+                markStaticDirty()
+                invalidate()
+            }
         }
         return true
     }
@@ -726,18 +844,110 @@ class SessionsView(context: Context) : View(context) {
     override fun computeScroll() {
         if (scroller.computeScrollOffset()) {
             scrollOffset = scroller.currY.toFloat().coerceIn(0f, maxScroll())
+            markStaticDirty()
             postInvalidateOnAnimation()
+        } else if (lastScrollbarHot && !isDragging) {
+            markStaticDirty()
+            invalidate()
         }
     }
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
         clampScroll()
+        if (w > 0 && h > 0) staticNode.setPosition(0, 0, w, h)
+        markStaticDirty(layoutChanged = true)
+    }
+
+    override fun onDetachedFromWindow() {
+        removeCallbacks(dotTicker)
+        super.onDetachedFromWindow()
+    }
+
+    override fun onWindowVisibilityChanged(visibility: Int) {
+        super.onWindowVisibilityChanged(visibility)
+        if (visibility == VISIBLE) invalidate() else removeCallbacks(dotTicker)
+    }
+
+    override fun onVisibilityAggregated(isVisible: Boolean) {
+        super.onVisibilityAggregated(isVisible)
+        if (isVisible) invalidate() else removeCallbacks(dotTicker)
     }
 
     override fun onDraw(c: Canvas) {
-        val t = SystemClock.elapsedRealtime() / 1000f
-        val w = width.toFloat()
+        val wInt = width
+        val hInt = height
+        if (wInt <= 0 || hInt <= 0) return
+        val w = wInt.toFloat()
+        val top = listTop()
+        val rowH = rowHeight()
+        clampScroll()
+        val max = maxScroll()
+        val hasBar = max > 0f
+        val barSpace = if (hasBar) 7f * dp else 0f
+        val contentRight = w - barSpace
+        val scrollbarHot = isDragging || !scroller.isFinished
+        if (scrollbarHot != lastScrollbarHot) {
+            lastScrollbarHot = scrollbarHot
+            staticDirty = true
+        }
+        val first = if (sessions.isEmpty()) 0 else (scrollOffset / rowH).toInt().coerceAtLeast(0)
+        val last = if (sessions.isEmpty()) -1 else ((scrollOffset + (hInt - top).coerceAtLeast(0f)) / rowH).toInt().coerceAtMost(sessions.lastIndex)
+        ensureRowLayouts(contentRight, hasBar)
+
+        // 헤더·행 텍스트·구분선·정적 점은 RenderNode 에 캐시해 두고, 애니메이션 프레임에는 움직이는 점 열만 덧그린다.
+        if (!c.isHardwareAccelerated) {
+            drawStaticContent(c, w, top, rowH, max, contentRight, first, last, scrollbarHot)
+        } else {
+            if (staticDirty || !staticNode.hasDisplayList()) {
+                staticNode.setPosition(0, 0, wInt, hInt)
+                val rec = staticNode.beginRecording(wInt, hInt)
+                try {
+                    drawStaticContent(rec, w, top, rowH, max, contentRight, first, last, scrollbarHot)
+                } finally {
+                    staticNode.endRecording()
+                }
+                staticDirty = false
+            }
+            c.drawRenderNode(staticNode)
+        }
+
+        var hasWorking = false
+        var hasBlocked = false
+        if (first <= last) {
+            val t = SystemClock.elapsedRealtime() / 1000f
+            var clipped = false
+            for (i in first..last) {
+                val st = sessions[i].status
+                if (st != HudSession.Status.WORKING && st != HudSession.Status.BLOCKED) continue
+                if (!clipped) {
+                    c.save()
+                    c.clipRect(0f, top, 20f * dp, hInt.toFloat())
+                    clipped = true
+                }
+                val mid = top + i * rowH - scrollOffset + rowH / 2f
+                drawDot(c, st, 7f * dp, mid, t)
+                if (st == HudSession.Status.WORKING) hasWorking = true else hasBlocked = true
+            }
+            if (clipped) c.restore()
+        }
+
+        removeCallbacks(dotTicker)
+        val delay = HudPerformancePolicy.sessionsFrameDelayMs(hasWorking, hasBlocked)
+        if (delay > 0L && isAttachedToWindow && windowVisibility == VISIBLE) postDelayed(dotTicker, delay)
+    }
+
+    private fun drawStaticContent(
+        c: Canvas,
+        w: Float,
+        top: Float,
+        rowH: Float,
+        max: Float,
+        contentRight: Float,
+        first: Int,
+        last: Int,
+        scrollbarHot: Boolean,
+    ) {
         val headY = 14f * dp
         head.color = HudColors.alpha(HudColors.CYAN, 0.75f)
         head.textAlign = Paint.Align.LEFT
@@ -752,8 +962,6 @@ class SessionsView(context: Context) : View(context) {
         line.strokeWidth = 2f * dp
         c.drawLine(0f, headY + 7f * dp, 28f * dp, headY + 7f * dp, line)
 
-        val top = listTop()
-        val rowH = rowHeight()
         note?.let {
             if (sessions.isEmpty()) {
                 where.color = HudColors.alpha(HudColors.DIM, 0.9f)
@@ -761,35 +969,29 @@ class SessionsView(context: Context) : View(context) {
                 return
             }
         }
-        clampScroll()
-        val max = maxScroll()
-        val barSpace = if (max > 0f) 7f * dp else 0f
-        val contentRight = w - barSpace
-        var animate = false
+        if (first > last) return
 
         c.save()
         c.clipRect(0f, top, w, height.toFloat())
-        val first = (scrollOffset / rowH).toInt().coerceAtLeast(0)
-        val last = ((scrollOffset + (height - top).coerceAtLeast(0f)) / rowH).toInt().coerceAtMost(sessions.lastIndex)
+        val x = 24f * dp
         for (i in first..last) {
             val s = sessions[i]
+            val layout = rowLayouts[i]
             val y = top + i * rowH - scrollOffset
             val mid = y + rowH / 2f
             if (i == pressedIndex) {
                 fill.color = HudColors.alpha(HudColors.CYAN, 0.14f)
                 c.drawRoundRect(0f, y + 1f * dp, contentRight, y + rowH - 1f * dp, 4f * dp, 4f * dp, fill)
             }
-            animate = drawDot(c, s.status, 7f * dp, mid, t) || animate
-            val right = drawState(c, s.status, contentRight, mid)
-            val x = 24f * dp
-            val room = right - x - 12f * dp
+            if (s.status == HudSession.Status.DONE || s.status == HudSession.Status.IDLE) {
+                drawDot(c, s.status, 7f * dp, mid, 0f)
+            }
+            drawState(c, s.status, contentRight, mid)
             name.color = HudColors.alpha(HudColors.ICE, 0.92f)
-            val n = fit(s.name.ifBlank { s.id }, name, room)
-            c.drawText(n, x, mid + name.textSize * 0.35f, name)
-            val used = name.measureText(n)
-            if (s.where.isNotBlank() && used + 30f * dp < room) {
+            c.drawText(layout.fittedName, x, mid + name.textSize * 0.35f, name)
+            if (layout.fittedWhere.isNotEmpty()) {
                 where.color = HudColors.alpha(HudColors.DIM, 0.85f)
-                c.drawText(fit("  ·  ${s.where}", where, room - used), x + used, mid + name.textSize * 0.35f, where)
+                c.drawText(layout.fittedWhere, layout.whereX, mid + name.textSize * 0.35f, where)
             }
             line.strokeWidth = 1f
             line.color = HudColors.alpha(HudColors.CYAN, 0.07f)
@@ -801,16 +1003,10 @@ class SessionsView(context: Context) : View(context) {
             val thumbH = (viewH * (viewH / contentH)).coerceIn(18f * dp, viewH)
             val thumbY = top + (scrollOffset / max) * (viewH - thumbH)
             val barW = 2.5f * dp
-            fill.color = HudColors.alpha(HudColors.CYAN, if (isDragging || !scroller.isFinished) 0.55f else 0.25f)
+            fill.color = HudColors.alpha(HudColors.CYAN, if (scrollbarHot) 0.55f else 0.25f)
             c.drawRoundRect(w - barW, thumbY, w, thumbY + thumbH, barW / 2f, barW / 2f, fill)
         }
         c.restore()
-        if (animate && isAttachedToWindow && windowVisibility == VISIBLE) postInvalidateDelayed(33)
-    }
-
-    override fun onVisibilityAggregated(isVisible: Boolean) {
-        super.onVisibilityAggregated(isVisible)
-        if (isVisible) invalidate()
     }
 
     /** 상태 점. 움직이는 것이면 true. */
@@ -847,8 +1043,8 @@ class SessionsView(context: Context) : View(context) {
         return false
     }
 
-    /** 오른쪽 끝의 상태 글. 그 글이 시작하는 x 를 돌려준다. */
-    private fun drawState(c: Canvas, s: HudSession.Status, right: Float, mid: Float): Float {
+    /** 오른쪽 끝의 상태 글. */
+    private fun drawState(c: Canvas, s: HudSession.Status, right: Float, mid: Float) {
         val color = when (s) {
             HudSession.Status.BLOCKED -> HudColors.AMBER
             HudSession.Status.WORKING -> HudColors.ICE
@@ -859,7 +1055,6 @@ class SessionsView(context: Context) : View(context) {
         code.color = HudColors.alpha(color, 0.55f)
         c.drawText(s.ko, right, mid + state.textSize * 0.15f, state)
         c.drawText(s.code, right, mid + state.textSize * 0.15f + code.textSize * 1.4f, code)
-        return right - max(state.measureText(s.ko), code.measureText(s.code))
     }
 
     private fun fit(text: String, paint: Paint, room: Float): String {
