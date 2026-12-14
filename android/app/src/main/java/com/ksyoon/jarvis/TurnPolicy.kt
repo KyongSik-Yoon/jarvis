@@ -42,8 +42,8 @@ object TurnPolicy {
     /**
      * 화면 자동 꺼짐을 막아야 하는지 판단한다.
      * 듣기([listening]), 전송 대기·전송 중([userTurn] != [UserTurn.NONE]), 답 기다림([awaiting] > 0),
-     * 낭독([speaking]), 이어 듣기 대기([followUpPending]) 등 활성 대화 진행 중에는 true 를 유지하고,
-     * 모두 끝나 대기(IDLE)로 돌아가면 false 로 돌려 화면이 정상적으로 꺼질 수 있게 한다.
+     * 낭독([speaking]), 이어 듣기 대기([followUpPending]) 등 활성 대화 진행 중이거나
+     * 사용자가 메인 HUD 포그라운드 상시 유지([alwaysOn])를 켠 경우 true 를 돌려준다.
      */
     fun shouldKeepScreenOn(
         listening: Boolean,
@@ -51,7 +51,8 @@ object TurnPolicy {
         speaking: Boolean = false,
         userTurn: UserTurn = UserTurn.NONE,
         awaiting: Int = 0,
-    ): Boolean = listening || followUpPending || speaking || userTurn != UserTurn.NONE || awaiting > 0
+        alwaysOn: Boolean = false,
+    ): Boolean = alwaysOn || listening || followUpPending || speaking || userTurn != UserTurn.NONE || awaiting > 0
 
     /** 전송 실패 시 사용자에게 읽어 줄 짧은 사유를 구분한다(타임아웃·네트워크·일반 오류). */
     fun sendFailureMessage(timeout: Boolean, ioFailure: Boolean): String = when {

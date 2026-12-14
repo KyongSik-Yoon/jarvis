@@ -54,6 +54,7 @@ class SettingsActivity : Activity() {
     private lateinit var watch: Switch
     private lateinit var watchSummary: Switch
     private lateinit var watchFollowUp: Switch
+    private lateinit var keepHudAwake: Switch
     private var rendering = false
     private var peakScore = 0f
     private val dp by lazy { resources.displayMetrics.density }
@@ -365,6 +366,18 @@ class SettingsActivity : Activity() {
         })
         column.addView(watchCard)
 
+        // 화면
+        column.addView(HudTheme.sectionHeader(this, "DISPLAY", "화면"))
+        val displayCard = HudTheme.card(this)
+        keepHudAwake = switch("메인 화면 켜짐 유지") { on ->
+            Hud.setAlwaysKeepScreenOn(this, on)
+            Diagnostics.log(this, "· 메인 화면 켜짐 유지: ${if (on) "켬" else "끔"}")
+        }.also(displayCard::addView)
+        displayCard.addView(note().apply {
+            text = "켜면 메인 HUD 화면이 떠 있는 동안에만 화면이 자동으로 꺼지지 않습니다. 앱을 내리거나 다른 앱으로 전환하면 즉시 원래대로 꺼지며, 메인 화면 상단 AWAKE 버튼에서도 바로 켜고 끌 수 있습니다."
+        })
+        column.addView(displayCard)
+
         // 진단
         column.addView(HudTheme.sectionHeader(this, "DIAGNOSTICS", "진단"))
         val diagCard = HudTheme.card(this)
@@ -566,6 +579,7 @@ class SettingsActivity : Activity() {
         watch.isEnabled = facts.linked || Watch.isOn(this)
         watchSummary.isChecked = Watch.summary(this)
         watchFollowUp.isChecked = Watch.followUpOnQuestion(this)
+        keepHudAwake.isChecked = Hud.alwaysKeepScreenOn(this)
         rendering = false
     }
 

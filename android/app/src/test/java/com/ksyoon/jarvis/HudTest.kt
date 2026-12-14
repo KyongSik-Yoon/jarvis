@@ -132,6 +132,10 @@ class HudTest {
         assertEquals(Phase.IDLE, HudState(followUpPending = true).phase())
 
         assertFalse(HudState().keepScreenOn())
+        assertFalse(HudState().keepScreenOn(alwaysOn = false))
+        // 메인 HUD 상시 켜짐 유지 옵션을 켜면 대기(IDLE) 상태에서도 화면이 꺼지지 않는다.
+        assertTrue(HudState().keepScreenOn(alwaysOn = true))
+        assertTrue(TurnPolicy.shouldKeepScreenOn(listening = false, followUpPending = false, alwaysOn = true))
     }
 
     @Test

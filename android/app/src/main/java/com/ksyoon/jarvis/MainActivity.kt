@@ -9,6 +9,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
@@ -34,6 +35,7 @@ class MainActivity : Activity() {
     private lateinit var captions: HudCaptions
     private lateinit var sessions: SessionsView
     private lateinit var clock: TextView
+    private lateinit var awakeChip: TextView
     private lateinit var readiness: LinearLayout
     private lateinit var footerHint: TextView
     private val main = Handler(Looper.getMainLooper())
@@ -116,6 +118,7 @@ class MainActivity : Activity() {
         tickClock()
         captions.render(SystemClock.elapsedRealtime())
         updateFooterHint()
+        updateAwakeChip()
         syncKeepScreenOn()
         if (demo == null) Readiness.askOnce(this)
         showReadiness()
@@ -173,7 +176,33 @@ class MainActivity : Activity() {
     }
 
     private fun syncKeepScreenOn() {
-        HudTheme.setKeepScreenOn(window, demo == null && Hud.state.keepScreenOn())
+        val alwaysOn = demo == null && Hud.alwaysKeepScreenOn(this)
+        HudTheme.setKeepScreenOn(window, demo == null && Hud.state.keepScreenOn(alwaysOn = alwaysOn))
+    }
+
+    private fun toggleAwake() {
+        val next = !Hud.alwaysKeepScreenOn(this)
+        Hud.setAlwaysKeepScreenOn(this, next)
+        Diagnostics.log(this, "· 메인 화면 켜짐 유지: ${if (next) "켬" else "끔"}")
+        updateAwakeChip()
+        syncKeepScreenOn()
+    }
+
+    private fun updateAwakeChip() {
+        val on = Hud.alwaysKeepScreenOn(this)
+        awakeChip.setTextColor(if (on) HudColors.CYAN else HudColors.alpha(HudColors.DIM, 0.85f))
+        awakeChip.typeface = Typeface.create(Typeface.MONOSPACE, if (on) Typeface.BOLD else Typeface.NORMAL)
+        awakeChip.background = HudTheme.rippleRounded(
+            dp,
+            fill = if (on) HudColors.alpha(HudColors.CYAN, 0.20f) else HudColors.alpha(HudColors.DIM, 0.06f),
+            stroke = if (on) HudColors.alpha(HudColors.CYAN, 0.85f) else HudColors.alpha(HudColors.DIM, 0.35f),
+            radiusDp = 6f,
+        )
+        awakeChip.contentDescription = if (on) {
+            "화면 꺼짐 방지 켜짐. 누르면 끕니다"
+        } else {
+            "화면 꺼짐 방지 꺼짐. 누르면 켭니다"
+        }
     }
 
     /** 코어를 누름: 대기 중이면 듣기를 시작하고, 듣기·전송 대기·말하기 중이면 한 번 더 눌러 즉시 취소한다. */
@@ -272,13 +301,34 @@ class MainActivity : Activity() {
     private fun topBar(): View = LinearLayout(this).apply {
         orientation = LinearLayout.HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
-        addView(mono("JARVIS", 14f, HudColors.CYAN, 0.55f).apply { typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD) })
-        addView(mono("VOICE LINK", 9f, HudColors.alpha(HudColors.DIM, 0.9f), 0.3f).apply { setPadding(px(10), px(3), 0, 0) })
-        addView(View(context), LinearLayout.LayoutParams(0, 1, 1f))
-        clock = mono("--:--", 13f, HudColors.ICE, 0.12f).apply { setPadding(0, 0, px(14), 0) }
+        addView(mono("JARVIS", 14f, HudColors.CYAN, 0.55f).apply {
+            typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+            maxLines = 1
+        })
+        addView(
+            mono("VOICE LINK", 9f, HudColors.alpha(HudColors.DIM, 0.9f), 0.3f).apply {
+                setPadding(px(8), px(3), px(6), 0)
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+            },
+            LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f),
+        )
+        clock = mono("--:--", 13f, HudColors.ICE, 0.12f).apply {
+            setPadding(0, 0, px(8), 0)
+            maxLines = 1
+        }
         addView(clock)
+        awakeChip = mono("AWAKE", 9.5f, HudColors.alpha(HudColors.DIM, 0.85f), 0.16f).apply {
+            setPadding(px(8), px(7), px(8), px(7))
+            maxLines = 1
+            isClickable = true
+            setOnClickListener { toggleAwake() }
+        }
+        addView(awakeChip, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { rightMargin = px(6) })
+        updateAwakeChip()
         addView(mono("SETUP", 10f, HudColors.CYAN, 0.3f).apply {
-            setPadding(px(12), px(7), px(12), px(7))
+            setPadding(px(10), px(7), px(10), px(7))
+            maxLines = 1
             background = HudTheme.rippleRounded(dp, HudColors.alpha(HudColors.CYAN, 0.08f), HudColors.alpha(HudColors.CYAN, 0.48f), 6f)
             isClickable = true
             contentDescription = "설정"

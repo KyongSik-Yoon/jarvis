@@ -1,5 +1,6 @@
 package com.ksyoon.jarvis
 
+import android.content.Context
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -59,13 +60,14 @@ data class HudState(
 
     fun alert(now: Long): Boolean = alertUntil > now
 
-    /** 화면이 보이는 창에서 활성 대화 진행 중(듣기·전송·답 대기·낭독·이어 듣기 대기) 화면 자동 꺼짐을 막아야 하는지. */
-    fun keepScreenOn(): Boolean = TurnPolicy.shouldKeepScreenOn(
+    /** 화면이 보이는 창에서 활성 대화 진행 중이거나 상시 유지([alwaysOn]) 옵션이 켜져 있으면 화면 자동 꺼짐을 막는다. */
+    fun keepScreenOn(alwaysOn: Boolean = false): Boolean = TurnPolicy.shouldKeepScreenOn(
         listening = listening,
         followUpPending = followUpPending,
         speaking = speaking != null,
         userTurn = user,
         awaiting = awaiting,
+        alwaysOn = alwaysOn,
     )
 
     /** 전송까지 남은 몫(1 → 0). 시계를 걸기 전이면 1, 전송 대기가 아니면 0. */
@@ -277,8 +279,20 @@ fun captionWindow(text: String, spoken: Int, maxChars: Int): IntRange {
  * 바뀔 때마다 메인 스레드에서 듣는다. 마이크 소리 크기는 초에 수십 번 오므로 상태와 따로 [level] 에 둔다.
  */
 object Hud {
+    private const val PREFS = "hud"
+    private const val PREF_ALWAYS_KEEP_SCREEN_ON = "always_keep_screen_on"
     private val main = Handler(Looper.getMainLooper())
     private val watchers = mutableSetOf<() -> Unit>()
+
+    /** 메인 HUD 화면이 포그라운드에 떠 있는 동안 화면이 자동으로 꺼지지 않게 유지할지(기본값 끔). */
+    fun alwaysKeepScreenOn(ctx: Context): Boolean =
+        ctx.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(PREF_ALWAYS_KEEP_SCREEN_ON, false)
+
+    fun setAlwaysKeepScreenOn(ctx: Context, on: Boolean) {
+        ctx.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putBoolean(PREF_ALWAYS_KEEP_SCREEN_ON, on)
+            .apply()
+    }
 
     @Volatile var state = HudState()
         private set
