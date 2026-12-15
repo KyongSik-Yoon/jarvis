@@ -112,16 +112,21 @@ class AnnouncerTest {
         a.feed("snapshot", snapshot(agent("a", "working")))
         val n = a.feed("patch", patch(listOf("a"), agent("a", "done").put("lastReply", "## 결과\n- 길고 기호가 많은 글"))).single()
         assertEquals("## 결과\n- 길고 기호가 많은 글", n.detail)
-        // 요약이 준비되지 않은 상태에서는 원문을 그대로 읽지 않고 완료 여부만 말한다.
-        assertEquals("agent-world의 claude-1, 작업을 마쳤습니다.", Announcer.phrase(listOf(n)))
-        // 요약 문장이 준비되면 완료 안내 뒤에 덧붙인다.
+        // 요약이 준비되지 않은 상태에서는 원문을 그대로 읽지 않고 응답 도착 여부만 말한다.
+        assertEquals("agent-world의 claude-1, 응답이 도착했습니다.", Announcer.phrase(listOf(n)))
+        // 요약 문장이 준비되면 고정 완료 문구 없이 세션 이름 뒤에 바로 이어 읽는다.
         assertEquals(
-            "agent-world의 claude-1, 작업을 마쳤습니다. 빌드와 단위 테스트를 모두 통과했습니다.",
+            "agent-world의 claude-1, 빌드와 단위 테스트를 모두 통과했습니다.",
             Announcer.phrase(listOf(n.copy(summary = "빌드와 단위 테스트를 모두 통과했습니다."))),
         )
         assertEquals(
-            "agent-world의 claude-1, 작업을 마쳤습니다. 수정 후 커밋했습니다.",
-            Announcer.phrase(listOf(n), summary = "수정 후 커밋했습니다."),
+            "agent-world의 claude-1, 커밋하고 푸시할까요?",
+            Announcer.phrase(listOf(n), summary = "커밋하고 푸시할까요?"),
+        )
+        // 요약 문자열이 공백만 남으면 폴백 문구로 말한다.
+        assertEquals(
+            "agent-world의 claude-1, 응답이 도착했습니다.",
+            Announcer.phrase(listOf(n.copy(summary = "   "))),
         )
     }
 
@@ -130,18 +135,18 @@ class AnnouncerTest {
 
     @Test
     fun phrasesNameTheSessionAndStayShort() {
-        assertEquals("agent-world의 claude-3, 작업을 마쳤습니다.", Announcer.phrase(listOf(done("agent-world", "claude-3"))))
+        assertEquals("agent-world의 claude-3, 응답이 도착했습니다.", Announcer.phrase(listOf(done("agent-world", "claude-3"))))
         assertEquals("demo-api의 claude-1, 확인을 기다립니다. 어느 브랜치에 올릴까요?", Announcer.phrase(listOf(blocked("demo-api", "claude-1", "어느 **브랜치**에 올릴까요?"))))
-        assertEquals("web-app, 작업을 마쳤습니다.", Announcer.phrase(listOf(done("web-app", ""))))
-        assertEquals("이름 없는 세션, 작업을 마쳤습니다.", Announcer.phrase(listOf(done("", ""))))
+        assertEquals("web-app, 응답이 도착했습니다.", Announcer.phrase(listOf(done("web-app", ""))))
+        assertEquals("이름 없는 세션, 응답이 도착했습니다.", Announcer.phrase(listOf(done("", ""))))
         assertEquals(
-            "세션 2개가 작업을 마쳤습니다. agent-world의 claude-3. web-app의 worker-1.",
+            "세션 2개에서 응답이 왔습니다. agent-world의 claude-3. web-app의 worker-1.",
             Announcer.phrase(listOf(done("agent-world", "claude-3"), done("web-app", "worker-1"))),
         )
-        assertEquals("세션 4개가 작업을 마쳤습니다.", Announcer.phrase(List(4) { done("w$it", "c$it") }))
+        assertEquals("세션 4개에서 응답이 왔습니다.", Announcer.phrase(List(4) { done("w$it", "c$it") }))
         // 확인이 필요한 것을 먼저 말한다 — 사람이 움직여야 풀린다.
         assertEquals(
-            "demo-api의 claude-1, 확인을 기다립니다. agent-world의 claude-3, 작업을 마쳤습니다.",
+            "demo-api의 claude-1, 확인을 기다립니다. agent-world의 claude-3, 응답이 도착했습니다.",
             Announcer.phrase(listOf(done("agent-world", "claude-3"), blocked("demo-api", "claude-1", null))),
         )
     }
@@ -149,8 +154,12 @@ class AnnouncerTest {
     @Test
     fun 세션에_위쪽_타이틀이_있으면_공간과_기본이름_대신_타이틀을_읽는다() {
         assertEquals(
-            "demo-api-worker, 작업을 마쳤습니다.",
+            "demo-api-worker, 응답이 도착했습니다.",
             Announcer.phrase(listOf(done("demo-api", "worker-5", title = "demo-api-worker"))),
+        )
+        assertEquals(
+            "자비스 개발, 잠시 뒤 재확인해 보겠습니다.",
+            Announcer.phrase(listOf(done("jarvis", "worker-1", title = "자비스 개발")), summary = "잠시 뒤 재확인해 보겠습니다."),
         )
         assertEquals(
             "호출어 대기 수정, 확인을 기다립니다. 진행할까요?",
@@ -158,14 +167,14 @@ class AnnouncerTest {
         )
         // 타이틀이 기본 세션 이름(worker-5)과 똑같을 때는 공간 이름을 붙여 구분한다.
         assertEquals(
-            "demo-api의 worker-5, 작업을 마쳤습니다.",
+            "demo-api의 worker-5, 응답이 도착했습니다.",
             Announcer.phrase(listOf(done("demo-api", "worker-5", title = "worker-5"))),
         )
         // 실제 스트림 JSON 의 title 필드가 Notice 로 실린다.
         val a = Announcer()
         a.feed("snapshot", snapshot(agent("p5", "working", name = "worker-5", where = "demo-api").put("title", "demo-api-worker")))
         val notices = a.feed("patch", patch(listOf("p5"), agent("p5", "done", name = "worker-5", where = "demo-api").put("title", "demo-api-worker")))
-        assertEquals("demo-api-worker, 작업을 마쳤습니다.", Announcer.phrase(notices))
+        assertEquals("demo-api-worker, 응답이 도착했습니다.", Announcer.phrase(notices))
     }
 
     @Test
@@ -186,7 +195,7 @@ class AnnouncerTest {
         val first = q.poll()!!
         assertEquals("s1", first.id)
         assertEquals(Notice.Kind.DONE, first.kind)
-        assertEquals("demo-api의 claude-1, 작업을 마쳤습니다.", Announcer.phrase(listOf(first)))
+        assertEquals("demo-api의 claude-1, 응답이 도착했습니다.", Announcer.phrase(listOf(first)))
 
         val second = q.poll()!!
         assertEquals("s2", second.id)

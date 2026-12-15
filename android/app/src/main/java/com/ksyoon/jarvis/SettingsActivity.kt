@@ -354,7 +354,7 @@ class SettingsActivity : Activity() {
             Diagnostics.log(this, "· 보고 완료 요약: ${if (on) "켬" else "끔"}")
         }.also(watchCard::addView)
         watchCard.addView(note().apply {
-            text = "켜면 다른 세션이 작업을 마쳤을 때 마지막 응답을 Gemini Flash Lite 로 1~2문장 요약해 함께 읽어 드립니다(키가 없거나 실패하면 앞부분만 짧게 발췌). 끄면 완료 여부만 알립니다."
+            text = "켜면 다른 세션에서 응답이 왔을 때 세션 이름에 이어 마지막 응답을 Gemini Flash Lite 로 1~2문장 요약해 읽어 드립니다(키가 없거나 실패하면 앞부분만 짧게 발췌). 끄면 응답 도착 여부만 알립니다."
         })
         watchCard.addView(HudTheme.divider(this))
         watchFollowUp = switch("질문·확인 보고 뒤 이어서 듣기") { on ->

@@ -198,6 +198,8 @@ class NoticeSummaryTest {
 
         val statementRaw = "## MR 4 생성 완료\n- 테스트와 빌드를 통과했습니다.\n\n!1273 확인·머지 후 말씀해 주시면 MR 5(후속 정리)로 이어서 진행하겠습니다."
         val statementBody = NoticeSummary.requestBody(statementRaw)
+        assertTrue(statementBody.contains("중간 안내, 질문 등일 수 있습니다"))
+        assertTrue(statementBody.contains("과장해 바꾸지 마세요"))
         assertTrue(statementBody.contains("이 응답은 질문이 아닌 완료·안내 보고입니다"))
         assertTrue(statementBody.contains("조건부 안내나 다음 단계 예고는 질문이 아니므로 평서문 그대로 요약하세요"))
         assertTrue(!statementBody.contains("절대 평서문으로 바꾸지 말고"))

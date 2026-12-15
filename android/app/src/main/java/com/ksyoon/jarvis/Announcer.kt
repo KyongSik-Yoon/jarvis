@@ -127,8 +127,8 @@ class Announcer(private val targetName: () -> String = { Turn.NAME }) {
 
         /**
          * 한꺼번에 알릴 것들을 한 번에 말할 글로. 자비스 세션의 것은 여기 넣지 않는다(그 답을 그대로 읽는다).
-         * 다른 세션의 원문([Notice.detail])은 그대로 읽지 않고, 단건 완료에 [summary](또는 [Notice.summary])가
-         * 준비된 경우에만 뒤에 짧게 덧붙인다.
+         * 다른 세션의 원문([Notice.detail])은 그대로 읽지 않고, 단건 응답에 [summary](또는 [Notice.summary])가
+         * 준비된 경우 세션 이름 뒤에 바로 이어 읽으며, 요약이 없을 때만 응답 도착 안내를 덧붙인다.
          */
         fun phrase(notices: List<Notice>, summary: String? = null): String {
             val blocked = notices.filter { it.kind == Notice.Kind.BLOCKED }
@@ -147,10 +147,10 @@ class Announcer(private val targetName: () -> String = { Turn.NAME }) {
                     val sum = (summary ?: done[0].summary)
                         ?.let { Speakable.clean(it, NoticeSummary.SUMMARY_MAX_CHARS) }
                         ?.ifBlank { null }
-                    parts += listOfNotNull("${who(done[0])}, 작업을 마쳤습니다.", sum).joinToString(" ")
+                    parts += if (sum != null) "${who(done[0])}, $sum" else "${who(done[0])}, 응답이 도착했습니다."
                 }
-                done.size in 2..LIST_UP_TO -> parts += "세션 ${done.size}개가 작업을 마쳤습니다. ${done.joinToString(". ") { who(it) }}."
-                done.size > LIST_UP_TO -> parts += "세션 ${done.size}개가 작업을 마쳤습니다."
+                done.size in 2..LIST_UP_TO -> parts += "세션 ${done.size}개에서 응답이 왔습니다. ${done.joinToString(". ") { who(it) }}."
+                done.size > LIST_UP_TO -> parts += "세션 ${done.size}개에서 응답이 왔습니다."
             }
             return parts.joinToString(" ")
         }
