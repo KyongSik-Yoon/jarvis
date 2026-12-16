@@ -49,6 +49,16 @@ class NoticeQueue {
         return first
     }
 
+    /** 주어진 세션 ID([Notice.id])에 해당하는 대기 알림을 큐에서 제거하고 제거된 건수를 돌려준다. */
+    fun removeByIds(ids: Set<String>): Int {
+        if (ids.isEmpty() || items.isEmpty()) return 0
+        var removed = 0
+        for (id in ids) {
+            if (id.isNotBlank() && items.remove("id:$id") != null) removed++
+        }
+        return removed
+    }
+
     fun clear() {
         items.clear()
     }
@@ -62,12 +72,25 @@ class NoticeQueue {
  * 상태는 연결이 끊겼다 붙어도 들고 있는다: 다시 붙어 받은 전체 스냅샷과 견주면 그사이 끝난 것이 나온다.
  */
 class Announcer(private val targetName: () -> String = { Turn.NAME }) {
+    /**
+     * 한 프레임에서 새로 알릴 항목([notices])과, 이전 보류 알림·요약을 즉시 폐기해야 하는 세션 ID([invalidatedIds]).
+     * 세션이 다시 작업 중(`working`)으로 돌아가거나, 목록에서 사라졌거나, 확인 대기(`blocked`)가 취소(`idle`)된 경우 무효화한다.
+     */
+    data class Observation(
+        val notices: List<Notice>,
+        val invalidatedIds: Set<String>,
+    )
+
     private val statuses = HashMap<String, String>()
     private var primed = false
 
     /** [kind] 는 "snapshot"(전체) 또는 "patch"(바뀐 세션만). */
-    fun feed(kind: String, frame: JSONObject): List<Notice> {
+    fun feed(kind: String, frame: JSONObject): List<Notice> = observe(kind, frame).notices
+
+    /** [kind] 는 "snapshot"(전체) 또는 "patch"(바뀐 세션만). 새 알림과 보류 알림 무효화 대상 세션 ID를 함께 반환한다. */
+    fun observe(kind: String, frame: JSONObject): Observation {
         val out = ArrayList<Notice>()
+        val invalidated = LinkedHashSet<String>()
         val agents = frame.optJSONArray("agents")
         val seen = HashSet<String>()
         for (i in 0 until (agents?.length() ?: 0)) {
@@ -76,6 +99,12 @@ class Announcer(private val targetName: () -> String = { Turn.NAME }) {
             val status = a.optString("status")
             seen += id
             val before = statuses.put(id, status)
+            if (primed && id.isNotBlank()) {
+                // 이미 새 턴 작업에 돌입했거나 확인 대기 창이 닫혔으면 이전 턴의 보류 알림은 더 이상 유효하지 않다.
+                if (status == "working" || (before == "blocked" && status == "idle")) {
+                    invalidated += id
+                }
+            }
             if (!primed || before == null || before == status || a.optBoolean("compacted")) continue
             val what = when {
                 status == "blocked" -> Notice.Kind.BLOCKED
@@ -84,12 +113,19 @@ class Announcer(private val targetName: () -> String = { Turn.NAME }) {
             }
             out += notice(a, what)
         }
-        // 사라진 세션은 잊는다. 패치는 지금 있는 세션 전부를 `order` 로 싣고, 스냅샷은 세션을 다 싣는다.
+        // 사라진 세션은 잊고 보류 알림도 무효화한다. 패치는 지금 있는 세션 전부를 `order` 로 싣고, 스냅샷은 세션을 다 싣는다.
         val present = frame.optJSONArray("order")?.let { o -> (0 until o.length()).map(o::optString).toSet() }
             ?: seen.takeIf { kind == "snapshot" }
-        present?.let(statuses.keys::retainAll)
+        if (present != null) {
+            if (primed) {
+                for (id in statuses.keys) {
+                    if (id.isNotBlank() && id !in present) invalidated += id
+                }
+            }
+            statuses.keys.retainAll(present)
+        }
         if (kind == "snapshot") primed = true
-        return out
+        return Observation(out, invalidated)
     }
 
     private fun notice(a: JSONObject, kind: Notice.Kind): Notice {

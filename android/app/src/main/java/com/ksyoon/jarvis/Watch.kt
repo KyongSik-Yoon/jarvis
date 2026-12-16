@@ -53,6 +53,9 @@ object Watch {
     @Volatile private var sessionState = WatchSessionState()
     private val sessionListeners = LinkedHashSet<(WatchSessionState) -> Unit>()
 
+    /** 현재 SSE 스트림이 알고 있는 최신 세션 스냅샷 상태(스레드 안전). */
+    fun liveSessionState(): WatchSessionState = sessionState
+
     /** 보고 모드 SSE 세션 스트림을 구독한다. 등록 즉시 현재 상태를 메인 스레드에서 전달한다. */
     fun addSessionListener(listener: (WatchSessionState) -> Unit) {
         main.post {
@@ -173,8 +176,11 @@ object Watch {
                                     ),
                                 )
                             }
-                            val notices = announcer.feed(kind, frame)
-                            if (notices.isNotEmpty() && generation == mine) gather(app, notices)
+                            val obs = announcer.observe(kind, frame)
+                            if (generation == mine) {
+                                if (obs.invalidatedIds.isNotEmpty()) invalidate(app, obs.invalidatedIds)
+                                if (obs.notices.isNotEmpty()) gather(app, obs.notices)
+                            }
                         }
                         if (now >= summaryAt) {
                             summaryAt = now + SUMMARY_EVERY_MS
@@ -210,6 +216,21 @@ object Watch {
                 publishSessionState(WatchSessionState())
                 main.post { if (generation == mine) stop(app) }
             }
+        }
+    }
+
+    /** 세션이 새 작업(`working`)으로 돌아가거나 사라졌으면 아직 전달 전인 모음 버퍼와 보류 큐·요약에서 즉시 폐기한다. */
+    private fun invalidate(app: Context, sessionIds: Set<String>) {
+        main.post {
+            if (gathered.isNotEmpty()) {
+                val before = gathered.size
+                gathered.removeAll { it.id in sessionIds }
+                val dropped = before - gathered.size
+                if (dropped > 0) {
+                    Diagnostics.log(app, "· 모음 중 보고 알림 폐기 (${dropped}건, ${sessionIds.joinToString(",")})")
+                }
+            }
+            Conversation.invalidateAnnouncements(app, sessionIds)
         }
     }
 

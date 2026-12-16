@@ -40,6 +40,28 @@ object TurnPolicy {
     ): Boolean = listening || ackPending || userTurn != UserTurn.NONE || awaiting > 0 || followUpPending || speakerBusy
 
     /**
+     * 보류돼 있던 보고 알림을 요약하거나 읽기 직전에 세션의 현재 라이브 상태와 대조해 이미 묵은 알림인지 판단한다.
+     * - 라이브 상태를 알 수 없으면([liveStateKnown] == false: 연결 끊김·스냅샷 미도착) 오탐을 막기 위해 폐기하지 않는다.
+     * - 세션이 목록에서 사라졌거나([sessionPresent] == false) 이미 새 작업(`WORKING`)에 돌입했으면 폐기 사유를 돌려준다.
+     * - 확인 대기(`BLOCKED`) 알림은 현재 상태가 더 이상 `BLOCKED`가 아니면 폐기한다.
+     * - 유효한 알림이면 null.
+     */
+    fun staleAnnouncementReason(
+        kind: Notice.Kind,
+        liveStatus: HudSession.Status?,
+        sessionPresent: Boolean,
+        liveStateKnown: Boolean,
+    ): String? {
+        if (!liveStateKnown) return null
+        if (!sessionPresent) return "세션 종료"
+        if (liveStatus == HudSession.Status.WORKING) return "세션 작업 재개"
+        if (kind == Notice.Kind.BLOCKED && liveStatus != HudSession.Status.BLOCKED) {
+            return "확인 대기 해제(${liveStatus?.name ?: "UNKNOWN"})"
+        }
+        return null
+    }
+
+    /**
      * 화면 자동 꺼짐을 막아야 하는지 판단한다.
      * 듣기([listening]), 전송 대기·전송 중([userTurn] != [UserTurn.NONE]), 답 기다림([awaiting] > 0),
      * 낭독([speaking]), 이어 듣기 대기([followUpPending]) 등 활성 대화 진행 중이거나

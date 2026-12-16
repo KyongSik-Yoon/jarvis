@@ -732,4 +732,94 @@ class TurnPolicyTest {
         )
         assertFalse(Speakable.clean(raw).contains("remote:"))
     }
+
+    @Test
+    fun 보류_보고_알림의_라이브_상태_가드는_작업_재개와_세션_종료와_확인_해제를_폐기한다() {
+        // 연결 끊김·스냅샷 미도착(liveStateKnown=false)일 때는 오탐 방지를 위해 폐기하지 않는다.
+        assertEquals(
+            null,
+            TurnPolicy.staleAnnouncementReason(
+                kind = Notice.Kind.DONE,
+                liveStatus = null,
+                sessionPresent = false,
+                liveStateKnown = false,
+            ),
+        )
+        // 세션이 목록에서 사라졌으면 DONE/BLOCKED 모두 폐기
+        assertEquals(
+            "세션 종료",
+            TurnPolicy.staleAnnouncementReason(
+                kind = Notice.Kind.DONE,
+                liveStatus = null,
+                sessionPresent = false,
+                liveStateKnown = true,
+            ),
+        )
+        // DONE 알림 대기 중 세션이 새 지시를 받아 WORKING으로 돌아갔으면 폐기
+        assertEquals(
+            "세션 작업 재개",
+            TurnPolicy.staleAnnouncementReason(
+                kind = Notice.Kind.DONE,
+                liveStatus = HudSession.Status.WORKING,
+                sessionPresent = true,
+                liveStateKnown = true,
+            ),
+        )
+        // DONE 알림은 현재 DONE 또는 IDLE(PC 탭 확인·working->idle 직행)이면 유효
+        assertEquals(
+            null,
+            TurnPolicy.staleAnnouncementReason(
+                kind = Notice.Kind.DONE,
+                liveStatus = HudSession.Status.DONE,
+                sessionPresent = true,
+                liveStateKnown = true,
+            ),
+        )
+        assertEquals(
+            null,
+            TurnPolicy.staleAnnouncementReason(
+                kind = Notice.Kind.DONE,
+                liveStatus = HudSession.Status.IDLE,
+                sessionPresent = true,
+                liveStateKnown = true,
+            ),
+        )
+        // BLOCKED 알림은 현재 BLOCKED일 때만 유효, IDLE/DONE/WORKING이면 폐기
+        assertEquals(
+            null,
+            TurnPolicy.staleAnnouncementReason(
+                kind = Notice.Kind.BLOCKED,
+                liveStatus = HudSession.Status.BLOCKED,
+                sessionPresent = true,
+                liveStateKnown = true,
+            ),
+        )
+        assertEquals(
+            "세션 작업 재개",
+            TurnPolicy.staleAnnouncementReason(
+                kind = Notice.Kind.BLOCKED,
+                liveStatus = HudSession.Status.WORKING,
+                sessionPresent = true,
+                liveStateKnown = true,
+            ),
+        )
+        assertEquals(
+            "확인 대기 해제(IDLE)",
+            TurnPolicy.staleAnnouncementReason(
+                kind = Notice.Kind.BLOCKED,
+                liveStatus = HudSession.Status.IDLE,
+                sessionPresent = true,
+                liveStateKnown = true,
+            ),
+        )
+        assertEquals(
+            "확인 대기 해제(DONE)",
+            TurnPolicy.staleAnnouncementReason(
+                kind = Notice.Kind.BLOCKED,
+                liveStatus = HudSession.Status.DONE,
+                sessionPresent = true,
+                liveStateKnown = true,
+            ),
+        )
+    }
 }

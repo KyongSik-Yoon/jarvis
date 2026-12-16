@@ -210,4 +210,60 @@ class AnnouncerTest {
         q.clear()
         assertTrue(q.isEmpty)
     }
+
+    @Test
+    fun 세션이_working으로_돌아가거나_사라지면_보류_알림_무효화_대상에_포함되고_큐에서_제거된다() {
+        val a = Announcer()
+        val q = NoticeQueue()
+        val order = listOf("wE0:p1", "wA1:p1", "wB2:p1")
+        // 초기 스냅샷: 세 세션 모두 작업 중
+        val init = a.observe(
+            "snapshot",
+            snapshot(
+                agent("wE0:p1", "working"),
+                agent("wA1:p1", "working"),
+                agent("wB2:p1", "working"),
+            ),
+        )
+        assertTrue(init.notices.isEmpty())
+        assertTrue(init.invalidatedIds.isEmpty())
+
+        // 1차 완료 + 확인 대기 발생
+        val firstDone = a.observe("patch", patch(order, agent("wE0:p1", "done"), agent("wA1:p1", "done"), agent("wB2:p1", "blocked")))
+        assertEquals(listOf("wE0:p1 DONE", "wA1:p1 DONE", "wB2:p1 BLOCKED"), kinds(firstDone.notices))
+        assertTrue(firstDone.invalidatedIds.isEmpty())
+        q.enqueue(firstDone.notices)
+        assertEquals(3, q.size)
+
+        // wE0:p1이 사용자 승낙 지시를 받고 다시 working으로 진입 -> 보류 중이던 wE0:p1 알림만 무효화
+        val resumed = a.observe("patch", patch(order, agent("wE0:p1", "working")))
+        assertTrue(resumed.notices.isEmpty())
+        assertEquals(setOf("wE0:p1"), resumed.invalidatedIds)
+        assertEquals(1, q.removeByIds(resumed.invalidatedIds))
+        assertEquals(2, q.size)
+
+        // wB2:p1 확인 창이 닫혀 idle로 전환 -> 보류 중이던 BLOCKED 알림 무효화
+        val dismissed = a.observe("patch", patch(order, agent("wB2:p1", "idle")))
+        assertTrue(dismissed.notices.isEmpty())
+        assertEquals(setOf("wB2:p1"), dismissed.invalidatedIds)
+        assertEquals(1, q.removeByIds(dismissed.invalidatedIds))
+        assertEquals(1, q.size)
+
+        // wA1:p1이 목록에서 사라짐 -> 무효화 대상에 포함
+        val removed = a.observe("patch", patch(listOf("wE0:p1", "wB2:p1")))
+        assertTrue(removed.notices.isEmpty())
+        assertEquals(setOf("wA1:p1"), removed.invalidatedIds)
+        assertEquals(1, q.removeByIds(removed.invalidatedIds))
+        assertTrue(q.isEmpty)
+
+        // 재연결 스냅샷에서 이미 working 중인 세션도 무효화 대상에 포함된다.
+        val reconnected = a.observe("snapshot", snapshot(agent("wE0:p1", "working"), agent("wB2:p1", "idle")))
+        assertTrue(reconnected.notices.isEmpty())
+        assertEquals(setOf("wE0:p1"), reconnected.invalidatedIds)
+
+        // working -> idle 완료 전이는 알림을 내고 무효화하지 않는다.
+        val straightIdle = a.observe("patch", patch(listOf("wE0:p1", "wB2:p1"), agent("wE0:p1", "idle")))
+        assertEquals(listOf("wE0:p1 DONE"), kinds(straightIdle.notices))
+        assertTrue(straightIdle.invalidatedIds.isEmpty())
+    }
 }

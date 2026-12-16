@@ -107,8 +107,9 @@ object Conversation {
     /** 이어 듣기·사용자 차례·답 읽기 중에 도착한 보고 알림 큐(세션 id 기준 최신 1건 유지). */
     private val pendingAnnouncements = NoticeQueue()
 
-    /** 보고 알림 단건의 비동기 요약 진행 상태 및 세대(보고 모드 종료 시 무효화). */
+    /** 보고 알림 단건의 비동기 요약 진행 상태·대상 세션 ID 및 세대(보고 모드 종료·세션 무효화 시 취소). */
     private var summarizingAnnouncement = false
+    private var summarizingNoticeId: String? = null
     private var announceGen = 0
     /** HUD 하단 세션 직접 터치 낭독의 비동기 요약 상태 및 세대(재터치·취소 시 무효화). */
     private var summarizingSessionRead = false
@@ -465,9 +466,53 @@ object Conversation {
         val app = ctx.applicationContext
         announceGen++
         summarizingAnnouncement = false
+        summarizingNoticeId = null
         pendingAnnouncements.clear()
         if (held.isEmpty()) ExternalAudio.stopWatching(app)
         keepAwake(app)
+    }
+
+    /**
+     * 세션이 다시 작업 중(`working`)으로 돌아가거나 종료·확인 해제됐을 때,
+     * 아직 읽지 않은 해당 세션의 보류 알림과 진행 중인 요약을 즉시 폐기한다.
+     */
+    fun invalidateAnnouncements(ctx: Context, sessionIds: Set<String>) {
+        if (sessionIds.isEmpty()) return
+        val app = ctx.applicationContext
+        val dropped = pendingAnnouncements.removeByIds(sessionIds)
+        if (dropped > 0) {
+            Diagnostics.log(app, "· 보류 보고 알림 폐기 (${dropped}건, ${sessionIds.joinToString(",")}, 남은 큐 ${pendingAnnouncements.size}건)")
+        }
+        val activeId = summarizingNoticeId
+        if (summarizingAnnouncement && activeId != null && activeId in sessionIds) {
+            announceGen++
+            summarizingAnnouncement = false
+            summarizingNoticeId = null
+            Diagnostics.log(app, "· 진행 중 보고 요약 취소 ($activeId: 세션 작업 재개/종료)")
+            drainAnnouncements(app)
+            return
+        }
+        if (dropped > 0) {
+            if (held.isEmpty() && pendingAnnouncements.isEmpty && !summarizingAnnouncement) {
+                ExternalAudio.stopWatching(app)
+            }
+            keepAwake(app)
+        }
+    }
+
+    /** 현재 Watch 라이브 세션 스냅샷을 기준으로 [notice] 가 이미 묵은 알림인지 확인한다. 유효하면 null. */
+    private fun staleAnnouncementReason(notice: Notice): String? {
+        if (notice.id.isBlank()) return null
+        val state = Watch.liveSessionState()
+        val liveSessions = state.sessions
+        val liveKnown = state.running && state.connected && liveSessions != null
+        val liveSession = liveSessions?.firstOrNull { it.id == notice.id }
+        return TurnPolicy.staleAnnouncementReason(
+            kind = notice.kind,
+            liveStatus = liveSession?.status,
+            sessionPresent = liveSession != null,
+            liveStateKnown = liveKnown,
+        )
     }
 
     /** 보고 모드 단일 문구 알림(호환용). */
@@ -521,7 +566,22 @@ object Conversation {
                 return
             }
         }
-        val next = pendingAnnouncements.poll() ?: return
+        var next: Notice? = null
+        while (true) {
+            val candidate = pendingAnnouncements.poll() ?: break
+            val staleReason = staleAnnouncementReason(candidate)
+            if (staleReason != null) {
+                Diagnostics.log(app, "· 보고 알림 폐기 (${candidate.id}: $staleReason, 남은 큐 ${pendingAnnouncements.size}건)")
+                continue
+            }
+            next = candidate
+            break
+        }
+        if (next == null) {
+            if (held.isEmpty() && pendingAnnouncements.isEmpty) ExternalAudio.stopWatching(app)
+            keepAwake(app)
+            return
+        }
         val rawDetail = next.detail
         val needSummary = next.kind == Notice.Kind.DONE &&
             !next.jarvis &&
@@ -537,6 +597,7 @@ object Conversation {
             }
             val gen = ++announceGen
             summarizingAnnouncement = true
+            summarizingNoticeId = next.id.ifBlank { null }
             keepAwake(app)
             val startedAt = SystemClock.elapsedRealtime()
             thread(name = "jarvis-watch-summary") {
@@ -552,6 +613,13 @@ object Conversation {
                         return@post
                     }
                     summarizingAnnouncement = false
+                    summarizingNoticeId = null
+                    val staleAfterSummary = staleAnnouncementReason(next)
+                    if (staleAfterSummary != null) {
+                        Diagnostics.log(app, "· 요약 완료됐으나 묵은 알림 폐기 (${next.id}: $staleAfterSummary, 남은 큐 ${pendingAnnouncements.size}건)")
+                        drainAnnouncements(app)
+                        return@post
+                    }
                     val len = result.text?.length ?: 0
                     val tag = when (result.source) {
                         NoticeSummary.Source.GEMINI -> "Gemini ${result.model ?: ""}, ${len}자, ${elapsedMs} ms${result.note?.let { " ($it)" }.orEmpty()}"
@@ -686,6 +754,11 @@ object Conversation {
     }
 
     private fun speakAnnouncement(app: Context, next: Notice, silent: Boolean) {
+        staleAnnouncementReason(next)?.let { staleReason ->
+            Diagnostics.log(app, "· 보고 알림 폐기 (${next.id}: $staleReason, 남은 큐 ${pendingAnnouncements.size}건)")
+            drainAnnouncements(app)
+            return
+        }
         val text = Announcer.phrase(listOf(next))
         if (text.isBlank()) {
             drainAnnouncements(app)
@@ -723,6 +796,12 @@ object Conversation {
                     // 아직 읽지 않고 큐에 되돌리므로 직전 보고 맥락을 복원한다.
                     announced = prevAnnounced
                     announcedAt = prevAnnouncedAt
+                    val staleOnDefer = staleAnnouncementReason(next)
+                    if (staleOnDefer != null) {
+                        Diagnostics.log(app, "· 보류 직전 묵은 보고 알림 폐기 (${next.id}: $staleOnDefer, 남은 큐 ${pendingAnnouncements.size}건)")
+                        keepAwake(app)
+                        return@say
+                    }
                     pendingAnnouncements.enqueue(next)
                     val tag = when {
                         delayedReq != null -> "오디오 포커스 지연"
