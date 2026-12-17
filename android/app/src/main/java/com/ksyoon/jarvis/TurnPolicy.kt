@@ -445,4 +445,23 @@ object TurnPolicy {
         if (uiVisible) return false
         return !passiveOverlayRequested
     }
+
+    /**
+     * 낭독이 끝난 시점(또는 유예 대기 종료 시점)에 최종 핸즈프리 이어 듣기 여부를 확정한다.
+     * 질문·확인 보고([fromAnnouncement] && [isQuestion])는 낭독 시작 시 화면이 켜져 있어 패시브 오버레이 기반으로
+     * 출발했더라도([initialHandsFree] == false), 낭독 도중 화면이 꺼지거나 잠겼거나([screenInteractiveUnlocked] == false)
+     * 블루투스 오디오가 연결됐다면 핸즈프리 이어 듣기를 허용한다.
+     * 반면 화면이 켜진 채 사용자가 오버레이를 직접 닫은 경우는 [initialHandsFree] 그대로 false 를 유지한다.
+     */
+    fun resolveFollowUpHandsFree(
+        initialHandsFree: Boolean,
+        fromAnnouncement: Boolean,
+        isQuestion: Boolean,
+        bluetoothAudioConnected: Boolean,
+        screenInteractiveUnlocked: Boolean,
+    ): Boolean {
+        if (initialHandsFree) return true
+        if (!fromAnnouncement || !isQuestion) return false
+        return bluetoothAudioConnected || !screenInteractiveUnlocked
+    }
 }

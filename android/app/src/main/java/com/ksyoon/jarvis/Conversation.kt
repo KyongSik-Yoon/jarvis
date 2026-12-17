@@ -154,6 +154,8 @@ object Conversation {
 
     /** 예약된 이어 듣기가 핸즈프리 턴인지(화면 이탈 시 화면 기반 예약만 취소하기 위해 구분한다). */
     private var followUpPendingHandsFree = false
+    /** 예약된 이어 듣기가 질문·확인 보고에서 온 것인지(유예 350ms 중 화면이 꺼졌을 때 핸즈프리 승격 판별용). */
+    private var followUpPendingAnnouncementQuestion = false
 
     /** 이어 듣기 예약 세대: 새 호출이나 화면 이탈이 오면 올려서 직전 예약을 무효화한다. */
     private var followUpGen = 0
@@ -190,6 +192,7 @@ object Conversation {
         summarizingSessionRead = false
         setFollowUpPending(false)
         followUpPendingHandsFree = false
+        followUpPendingAnnouncementQuestion = false
         if (Listener.listening) return Listener.toggle(app, trigger, quiet)
         // 이미 세션으로 가는 중이라 되돌릴 수 없다. 닿았는지 알게 된 뒤에 다시 부르게 한다.
         if (mine == Mine.SENDING) return Diagnostics.log(app, "· 보내는 중 — 기다리세요 (trigger=$trigger)")
@@ -268,6 +271,7 @@ object Conversation {
         summarizingSessionRead = false
         setFollowUpPending(false)
         followUpPendingHandsFree = false
+        followUpPendingAnnouncementQuestion = false
         ackGen++
         ackPending = false
         cancelling = false
@@ -320,9 +324,16 @@ object Conversation {
      */
     private fun cancelScreenAutoListen(ctx: Context) {
         if (followUpPending && !followUpPendingHandsFree) {
-            followUpGen++
-            setFollowUpPending(false)
-            followUpPendingHandsFree = false
+            val promoteHandsFree = followUpPendingAnnouncementQuestion &&
+                (bluetoothAudioConnected(ctx.applicationContext) || !screenInteractiveUnlocked(ctx.applicationContext))
+            if (promoteHandsFree) {
+                followUpPendingHandsFree = true
+            } else {
+                followUpGen++
+                setFollowUpPending(false)
+                followUpPendingHandsFree = false
+                followUpPendingAnnouncementQuestion = false
+            }
         }
         if (autoListening && !handsFreeTurn && Listener.listening && !Listener.spoke) {
             autoListening = false
@@ -712,6 +723,7 @@ object Conversation {
         followUpGen++
         setFollowUpPending(false)
         followUpPendingHandsFree = false
+        followUpPendingAnnouncementQuestion = false
         ackGen++
         ackPending = false
         cancelling = false
@@ -961,6 +973,7 @@ object Conversation {
         followUpGen++
         setFollowUpPending(false)
         followUpPendingHandsFree = false
+        followUpPendingAnnouncementQuestion = false
         autoListening = false
         handsFreeTurn = false
         Diagnostics.quiet = quiet
@@ -1311,17 +1324,27 @@ object Conversation {
         fromAnnouncement: Boolean = false,
         isQuestion: Boolean = false,
     ) {
-        followUpBlockReason(app, completed, handsFree, closing, fromAnnouncement, isQuestion)?.let { reason ->
+        val effectiveHandsFree = TurnPolicy.resolveFollowUpHandsFree(
+            initialHandsFree = handsFree,
+            fromAnnouncement = fromAnnouncement,
+            isQuestion = isQuestion,
+            bluetoothAudioConnected = bluetoothAudioConnected(app),
+            screenInteractiveUnlocked = screenInteractiveUnlocked(app),
+        )
+        followUpBlockReason(app, completed, effectiveHandsFree, closing, fromAnnouncement, isQuestion)?.let { reason ->
             Diagnostics.log(app, "· 이어 듣기 건너뜀 ($reason)")
             drainAnnouncements(app)
             return
         }
         val gen = ++followUpGen
         setFollowUpPending(true)
-        followUpPendingHandsFree = handsFree
+        followUpPendingHandsFree = effectiveHandsFree
+        followUpPendingAnnouncementQuestion = fromAnnouncement && isQuestion
         keepAwake(app)
         main.postDelayed({
+            val promotedHandsFree = followUpPendingHandsFree
             followUpPendingHandsFree = false
+            followUpPendingAnnouncementQuestion = false
             if (gen != followUpGen) {
                 setFollowUpPending(false)
                 Diagnostics.log(app, "· 이어 듣기 건너뜀 (대기 중 취소됨)")
@@ -1329,7 +1352,14 @@ object Conversation {
                 keepAwake(app)
                 return@postDelayed
             }
-            followUpBlockReason(app, completed = true, handsFree = handsFree, closing = closing, fromAnnouncement = fromAnnouncement, isQuestion = isQuestion)?.let { reason ->
+            val finalHandsFree = TurnPolicy.resolveFollowUpHandsFree(
+                initialHandsFree = effectiveHandsFree || promotedHandsFree,
+                fromAnnouncement = fromAnnouncement,
+                isQuestion = isQuestion,
+                bluetoothAudioConnected = bluetoothAudioConnected(app),
+                screenInteractiveUnlocked = screenInteractiveUnlocked(app),
+            )
+            followUpBlockReason(app, completed = true, handsFree = finalHandsFree, closing = closing, fromAnnouncement = fromAnnouncement, isQuestion = isQuestion)?.let { reason ->
                 setFollowUpPending(false)
                 Diagnostics.log(app, "· 이어 듣기 건너뜀 ($reason)")
                 drainAnnouncements(app)
@@ -1340,9 +1370,9 @@ object Conversation {
             // 전환 순간에 FLAG_KEEP_SCREEN_ON 이 잠깐 풀리지 않게 한다(내부 상태는 먼저 내려 보고 보류 판정을 정확히 유지).
             setFollowUpPending(false, syncHud = false)
             autoListening = true
-            handsFreeTurn = handsFree
+            handsFreeTurn = finalHandsFree
             val prefix = if (fromAnnouncement) "보고 끝" else "답 끝"
-            Diagnostics.log(app, if (handsFree) "· $prefix — 핸즈프리 이어서 듣기" else "· $prefix — 이어서 듣기")
+            Diagnostics.log(app, if (finalHandsFree) "· $prefix — 핸즈프리 이어서 듣기" else "· $prefix — 이어서 듣기")
             try {
                 Listener.toggle(app, "follow-up")
             } finally {

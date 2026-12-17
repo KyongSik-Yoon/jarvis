@@ -91,6 +91,15 @@ class SpeakableTest {
             "릴리즈를 올렸습니다.",
             Speakable.clean("릴리즈를 올렸습니다.\n`conversation_id=c_d06ea6618d26e6ca` · `model=4 Neon` · `device=sam-p14s`"),
         )
+        // 인용구(>) 접두사가 붙은 /twin·원격 메타데이터 줄도 제거한다.
+        assertEquals(
+            "질문 판별 조건을 보강해 드릴까요?",
+            Speakable.clean("질문 판별 조건을 보강해 드릴까요?\n\n> `conversation_id=c_b674227dce7d170e` | `model=4 Neon High` | `device=sam-p14s`"),
+        )
+        assertEquals(
+            "배포를 마쳤습니다.",
+            Speakable.clean("배포를 마쳤습니다.\n\n> (remote: c_1234, 4 Neon High, sam-p14s)"),
+        )
 
         // 일반 대괄호 문장과 본문 속 conversation_id 언급은 손대지 않는다.
         assertEquals("[참고] 테스트 [1/3] 통과했습니다.", Speakable.clean("[참고] 테스트 [1/3] 통과했습니다."))

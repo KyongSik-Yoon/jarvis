@@ -7,13 +7,13 @@ object Speakable {
     const val CLOSING_MARKER = "<!-- end -->"
     private val CLOSING_MARKER_REGEX = Regex("""<!--\s*end\s*-->""", RegexOption.IGNORE_CASE)
     internal val CONVERSATION_ID_REGEX = Regex("""\[\s*conversation_id\s*=[^\]]*]""", RegexOption.IGNORE_CASE)
-    /** `/twin` 응답 끝에 단독 줄로 붙는 `conversation_id=...` 메타데이터 줄(대괄호 유무·백틱·`|`/`·` 구분자 허용). */
+    /** `/twin` 응답 끝에 단독 줄로 붙는 `conversation_id=...` 메타데이터 줄(인용구 `>`·대괄호 유무·백틱·`|`/`·` 구분자 허용). */
     internal val CONVERSATION_META_LINE_REGEX = Regex(
-        """(?mi)^\s*[`*_~\[\s]*conversation_id\s*=\s*[\w-]+[`*_~\]\s]*(?:[|·•,]\s*[`*_~\s]*[a-z_]+\s*=[^|\n·•]*[`*_~\]\s]*)*\s*$""",
+        """(?mi)^\s*(?:>\s*)*[`*_~\[\s]*conversation_id\s*=\s*[\w-]+[`*_~\]\s]*(?:[|·•,]\s*[`*_~\s]*[a-z_]+\s*=[^|\n·•]*[`*_~\]\s]*)*\s*$""",
     )
-    /** 원격 세션 응답 끝에 단독 줄로 붙는 `(remote: c_..., 모델, 호스트)` 메타데이터 줄. */
+    /** 원격 세션 응답 끝에 단독 줄로 붙는 `(remote: c_..., 모델, 호스트)` 메타데이터 줄(인용구 `>` 허용). */
     internal val REMOTE_META_LINE_REGEX = Regex(
-        """(?mi)^\s*[`*_~\s]*(?:\(\s*remote\s*:[^)\n]+\)|\[\s*remote\s*:[^\]\n]+\])[`*_~\s]*$""",
+        """(?mi)^\s*(?:>\s*)*[`*_~\s]*(?:\(\s*remote\s*:[^)\n]+\)|\[\s*remote\s*:[^\]\n]+\])[`*_~\s]*$""",
     )
     private const val CUT = " 이하 생략."
 

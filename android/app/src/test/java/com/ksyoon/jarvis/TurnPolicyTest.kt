@@ -932,6 +932,81 @@ class TurnPolicyTest {
     }
 
     @Test
+    fun 인용구_메타데이터_줄이_붙은_질문_응답도_질문_보고로_정확히_판정한다() {
+        val raw = """
+            로그만으로 단정할 수 없습니다.
+
+            질문 판별 조건을 좁히거나 진단 로그에 이어 듣기 판정 근거를 남기도록 보강해 드릴까요?
+
+            > `conversation_id=c_b674227dce7d170e` | `model=4 Neon High` | `device=sam-p14s`
+        """.trimIndent()
+        assertEquals(
+            "질문 판별 조건을 좁히거나 진단 로그에 이어 듣기 판정 근거를 남기도록 보강해 드릴까요?",
+            TurnPolicy.extractTrailingQuestion(raw),
+        )
+        assertTrue(
+            TurnPolicy.isQuestionAnnouncement(
+                kind = Notice.Kind.DONE,
+                spokenText = "자비스 - 개발, 질문 판별 조건을 보강해 드릴까요?",
+                rawDetail = raw,
+            ),
+        )
+    }
+
+    @Test
+    fun 질문_보고_낭독_도중_화면이_꺼지거나_잠기면_핸즈프리_이어_듣기로_승격한다() {
+        // 시작 시 패시브 오버레이로 출발(initialHandsFree=false)했으나 낭독 중 화면이 꺼지거나 잠김 -> true 승격
+        assertTrue(
+            TurnPolicy.resolveFollowUpHandsFree(
+                initialHandsFree = false,
+                fromAnnouncement = true,
+                isQuestion = true,
+                bluetoothAudioConnected = false,
+                screenInteractiveUnlocked = false,
+            ),
+        )
+        // 낭독 중 블루투스 연결 시에도 true 승격
+        assertTrue(
+            TurnPolicy.resolveFollowUpHandsFree(
+                initialHandsFree = false,
+                fromAnnouncement = true,
+                isQuestion = true,
+                bluetoothAudioConnected = true,
+                screenInteractiveUnlocked = true,
+            ),
+        )
+        // 화면이 켜진 채 사용자가 오버레이를 직접 닫은 경우(screenInteractiveUnlocked=true)는 승격하지 않음
+        assertFalse(
+            TurnPolicy.resolveFollowUpHandsFree(
+                initialHandsFree = false,
+                fromAnnouncement = true,
+                isQuestion = true,
+                bluetoothAudioConnected = false,
+                screenInteractiveUnlocked = true,
+            ),
+        )
+        // 일반 대화 응답(fromAnnouncement=false)이나 비질문 보고는 화면 꺼짐으로 승격하지 않음
+        assertFalse(
+            TurnPolicy.resolveFollowUpHandsFree(
+                initialHandsFree = false,
+                fromAnnouncement = false,
+                isQuestion = true,
+                bluetoothAudioConnected = false,
+                screenInteractiveUnlocked = false,
+            ),
+        )
+        assertFalse(
+            TurnPolicy.resolveFollowUpHandsFree(
+                initialHandsFree = false,
+                fromAnnouncement = true,
+                isQuestion = false,
+                bluetoothAudioConnected = false,
+                screenInteractiveUnlocked = false,
+            ),
+        )
+    }
+
+    @Test
     fun 메인_HUD가_포그라운드에_열려_있거나_잠금_상태이면_직접_호출_오버레이를_띄우지_않는다() {
         // 화면 켜짐 + 잠금 해제 + 메인 HUD 미표시 -> 하단 오버레이 표시
         assertTrue(
