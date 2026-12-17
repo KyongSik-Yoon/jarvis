@@ -851,7 +851,7 @@ class TurnPolicyTest {
                 screenInteractiveUnlocked = true,
             ),
         )
-        // 화면이 꺼져 있거나 잠겨 있으면 내장 스피커에서 오버레이·이어 듣기를 열지 않는다.
+        // 화면이 꺼져 있거나 잠겨 있으면 오버레이는 띄우지 않고 핸즈프리 이어 듣기 경로를 사용한다.
         assertFalse(
             TurnPolicy.shouldShowPassiveOverlayForAnnouncement(
                 candidateFollowUp = true,
@@ -867,6 +867,66 @@ class TurnPolicyTest {
                 uiVisible = false,
                 bluetoothAudioConnected = false,
                 screenInteractiveUnlocked = true,
+            ),
+        )
+    }
+
+    @Test
+    fun 내장_스피커에서_화면이_꺼져_있거나_잠겨_있어도_질문_보고는_핸즈프리_이어_듣기를_허용한다() {
+        // 내장 스피커 + 화면 꺼짐/잠금 + 질문 보고 -> 핸즈프리 이어 듣기 허용
+        assertTrue(
+            TurnPolicy.shouldHandsFreeFollowUpAnnouncement(
+                candidateFollowUp = true,
+                uiVisible = false,
+                bluetoothAudioConnected = false,
+                screenInteractiveUnlocked = false,
+            ),
+        )
+        // 블루투스 오디오 연결 시 화면 상태와 무관하게 핸즈프리 허용
+        assertTrue(
+            TurnPolicy.shouldHandsFreeFollowUpAnnouncement(
+                candidateFollowUp = true,
+                uiVisible = false,
+                bluetoothAudioConnected = true,
+                screenInteractiveUnlocked = true,
+            ),
+        )
+        // 화면 켜짐 + 잠금 해제 + 패시브 오버레이 표시 성공 시에는 화면(uiVisible) 기반 이어 듣기 사용
+        assertFalse(
+            TurnPolicy.shouldHandsFreeFollowUpAnnouncement(
+                candidateFollowUp = true,
+                uiVisible = false,
+                bluetoothAudioConnected = false,
+                screenInteractiveUnlocked = true,
+                passiveOverlayRequested = true,
+            ),
+        )
+        // 화면 켜짐 + 잠금 해제 + 오버레이 미지원(실패) 시 폴백으로 핸즈프리 허용
+        assertTrue(
+            TurnPolicy.shouldHandsFreeFollowUpAnnouncement(
+                candidateFollowUp = true,
+                uiVisible = false,
+                bluetoothAudioConnected = false,
+                screenInteractiveUnlocked = true,
+                passiveOverlayRequested = false,
+            ),
+        )
+        // 화면 켜짐 + 이미 HUD/오버레이가 보이는 상태에서는 화면 기반 이어 듣기 사용
+        assertFalse(
+            TurnPolicy.shouldHandsFreeFollowUpAnnouncement(
+                candidateFollowUp = true,
+                uiVisible = true,
+                bluetoothAudioConnected = false,
+                screenInteractiveUnlocked = true,
+            ),
+        )
+        // 비질문 보고는 허용하지 않는다.
+        assertFalse(
+            TurnPolicy.shouldHandsFreeFollowUpAnnouncement(
+                candidateFollowUp = false,
+                uiVisible = false,
+                bluetoothAudioConnected = false,
+                screenInteractiveUnlocked = false,
             ),
         )
     }

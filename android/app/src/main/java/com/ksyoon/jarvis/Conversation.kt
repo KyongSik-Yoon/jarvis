@@ -360,6 +360,7 @@ object Conversation {
     /**
      * 질문형·확인 대기 보고 알림을 읽을 때 이어 듣기 경로를 준비하고 `handsFree` 플래그를 돌려준다.
      * - 블루투스 오디오 연결 시: 핸즈프리(`true`)로 바로 허용.
+     * - 내장 스피커 + 화면 꺼짐/잠금 시: 이미 소리로 질문·확인 보고를 들은 사용자가 바로 답할 수 있게 핸즈프리(`true`) 허용.
      * - 내장 스피커 + 화면 켜짐·잠금 해제 + HUD/오버레이 미표시 시: 수동 오버레이를 띄워
      *   사용자에게 마이크 준비를 시각적으로 알리고 화면 기반(`uiVisible`)으로 이어 듣기를 연다.
      *   어시스턴트 서비스가 없어 오버레이를 못 띄웠을 때만 `handsFree=true`로 폴백 허용한다.
@@ -369,12 +370,18 @@ object Conversation {
         val btAudio = bluetoothAudioConnected(app)
         if (btAudio) return true
         val screenUnlocked = screenInteractiveUnlocked(app)
+        var passiveOverlayShown = false
         if (TurnPolicy.shouldShowPassiveOverlayForAnnouncement(candidateFollowUp, uiVisible, btAudio, screenUnlocked)) {
-            val shown = JarvisInteractionService.showPassiveOverlay()
-            Diagnostics.log(app, if (shown) "· 보고 알림용 오버레이 표시 요청" else "· 보고 알림용 오버레이 미지원 — 화면 켜짐 이어 듣기 허용")
-            return !shown
+            passiveOverlayShown = JarvisInteractionService.showPassiveOverlay()
+            Diagnostics.log(app, if (passiveOverlayShown) "· 보고 알림용 오버레이 표시 요청" else "· 보고 알림용 오버레이 미지원 — 화면 켜짐 이어 듣기 허용")
         }
-        return false
+        return TurnPolicy.shouldHandsFreeFollowUpAnnouncement(
+            candidateFollowUp = candidateFollowUp,
+            uiVisible = uiVisible,
+            bluetoothAudioConnected = btAudio,
+            screenInteractiveUnlocked = screenUnlocked,
+            passiveOverlayRequested = passiveOverlayShown,
+        )
     }
 
     /** 속삭이 받아쓴 말이 왔다. */

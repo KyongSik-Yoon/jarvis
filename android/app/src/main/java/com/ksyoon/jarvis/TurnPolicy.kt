@@ -423,4 +423,26 @@ object TurnPolicy {
         bluetoothAudioConnected: Boolean,
         screenInteractiveUnlocked: Boolean,
     ): Boolean = candidateFollowUp && !uiVisible && !bluetoothAudioConnected && screenInteractiveUnlocked
+
+    /**
+     * 질문형·확인 대기 보고 알림의 이어 듣기를 화면 가시성([uiVisible]) 없이 핸즈프리(`handsFree=true`)로 허용할지 판단한다.
+     * - 블루투스 오디오가 연결돼 있으면([bluetoothAudioConnected]) 항상 허용한다.
+     * - 내장 스피커더라도 화면이 꺼져 있거나 잠겨 있으면([screenInteractiveUnlocked] == false)
+     *   이미 소리로 질문·확인 보고를 들은 사용자가 화면을 켜지 않고 바로 답할 수 있게 핸즈프리 이어 듣기를 허용한다.
+     * - 화면이 켜져 있고 잠금이 풀린 상태에서는 HUD·오버레이([uiVisible] 또는 [passiveOverlayRequested]) 기반
+     *   이어 듣기를 우선하되, 오버레이 표시가 실패했을 때만 폴백으로 허용한다.
+     */
+    fun shouldHandsFreeFollowUpAnnouncement(
+        candidateFollowUp: Boolean,
+        uiVisible: Boolean,
+        bluetoothAudioConnected: Boolean,
+        screenInteractiveUnlocked: Boolean,
+        passiveOverlayRequested: Boolean = false,
+    ): Boolean {
+        if (!candidateFollowUp) return false
+        if (bluetoothAudioConnected) return true
+        if (!screenInteractiveUnlocked) return true
+        if (uiVisible) return false
+        return !passiveOverlayRequested
+    }
 }

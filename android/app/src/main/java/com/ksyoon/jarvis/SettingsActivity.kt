@@ -362,7 +362,7 @@ class SettingsActivity : Activity() {
             Diagnostics.log(this, "· 보고 질문 이어 듣기: ${if (on) "켬" else "끔"}")
         }.also(watchCard::addView)
         watchCard.addView(note().apply {
-            text = "켜면 보고 알림이 질문·확인으로 끝나거나 세션이 확인을 기다릴 때, 대기 중인 다른 보고보다 먼저 5초 동안 자동으로 이어서 듣습니다(화면이 떠 있거나 블루투스 연결 시, ‘답이 끝나면 이어서 듣기’와 독립적으로 동작)."
+            text = "켜면 보고 알림이 질문·확인으로 끝나거나 세션이 확인을 기다릴 때, 대기 중인 다른 보고보다 먼저 5초 동안 자동으로 이어서 듣습니다(화면이 꺼져 있거나 블루투스 연결 시에도 동작하며, ‘답이 끝나면 이어서 듣기’와 독립적으로 동작)."
         })
         column.addView(watchCard)
 
