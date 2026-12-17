@@ -92,6 +92,97 @@ class AnnouncerTest {
     }
 
     @Test
+    fun staleReplyAfterPcRestartOrReconnectIsNotReannounced() {
+        val a = Announcer()
+        val oldReply = "그대로 저장하라는 말씀으로 알아들었습니다."
+        val oldAt = "2026-12-17T04:08:48.000Z"
+        val oldRecent = JSONArray().put(JSONObject().put("kind", "text").put("text", oldReply).put("at", oldAt))
+
+        // PC 재시작 전: 이미 확인되어 idle 인 세션(13:08:48 응답).
+        a.feed(
+            "snapshot",
+            snapshot(
+                agent("wDF:p2", "idle", name = "jarvis", where = "jarvis-resident")
+                    .put("lastReply", oldReply)
+                    .put("logUpdatedAt", 1797480528000.0)
+                    .put("recent", oldRecent),
+            ),
+        )
+
+        // PC 재시작 후 재연결 스냅샷: herdr seq 초기화로 done 이 다시 왔지만 lastReply·lastTextAt 은 13:08:48 그대로.
+        assertEquals(
+            emptyList<String>(),
+            kinds(
+                a.feed(
+                    "snapshot",
+                    snapshot(
+                        agent("wDF:p2", "done", name = "jarvis", where = "jarvis-resident")
+                            .put("lastReply", oldReply)
+                            .put("logUpdatedAt", 1797490000000.0)
+                            .put("recent", oldRecent),
+                    ),
+                ),
+            ),
+        )
+
+        // 재시작 중 working → done 을 거쳐도 마지막 text 시각과 응답이 그대로면 알리지 않는다.
+        a.feed(
+            "patch",
+            patch(
+                listOf("wDF:p2"),
+                agent("wDF:p2", "working", name = "jarvis", where = "jarvis-resident")
+                    .put("lastReply", oldReply)
+                    .put("logUpdatedAt", 1797490000000.0)
+                    .put("recent", oldRecent),
+            ),
+        )
+        assertEquals(
+            emptyList<String>(),
+            kinds(
+                a.feed(
+                    "patch",
+                    patch(
+                        listOf("wDF:p2"),
+                        agent("wDF:p2", "done", name = "jarvis", where = "jarvis-resident")
+                            .put("lastReply", oldReply)
+                            .put("logUpdatedAt", 1797490000000.0)
+                            .put("recent", oldRecent),
+                    ),
+                ),
+            ),
+        )
+
+        // 이후 실제 새 턴에서 같은 문구라도 새 시각으로 응답하면 정상적으로 알린다.
+        val newAt = "2026-12-17T06:50:00.000Z"
+        val newRecent = JSONArray().put(JSONObject().put("kind", "text").put("text", oldReply).put("at", newAt))
+        a.feed(
+            "patch",
+            patch(
+                listOf("wDF:p2"),
+                agent("wDF:p2", "working", name = "jarvis", where = "jarvis-resident")
+                    .put("lastReply", oldReply)
+                    .put("logUpdatedAt", 1797490100000.0)
+                    .put("recent", oldRecent),
+            ),
+        )
+        assertEquals(
+            listOf("wDF:p2 DONE"),
+            kinds(
+                a.feed(
+                    "patch",
+                    patch(
+                        listOf("wDF:p2"),
+                        agent("wDF:p2", "done", name = "jarvis", where = "jarvis-resident")
+                            .put("lastReply", oldReply)
+                            .put("logUpdatedAt", 1797490200000.0)
+                            .put("recent", newRecent),
+                    ),
+                ),
+            ),
+        )
+    }
+
+    @Test
     fun whatFinishedWhileDisconnectedComesOutOfTheNextSnapshot() {
         val a = Announcer()
         a.feed("snapshot", snapshot(agent("a", "working"), agent("b", "working"), agent("c", "idle"), agent("gone", "working")))

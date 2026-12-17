@@ -81,7 +81,14 @@ class Announcer(private val targetName: () -> String = { Turn.NAME }) {
         val invalidatedIds: Set<String>,
     )
 
+    private data class ReplyMark(
+        val reply: String,
+        val lastTextAt: String?,
+        val logUpdatedAt: Double?,
+    )
+
     private val statuses = HashMap<String, String>()
+    private val replyMarks = HashMap<String, ReplyMark>()
     private var primed = false
 
     /** [kind] 는 "snapshot"(전체) 또는 "patch"(바뀐 세션만). */
@@ -99,6 +106,8 @@ class Announcer(private val targetName: () -> String = { Turn.NAME }) {
             val status = a.optString("status")
             seen += id
             val before = statuses.put(id, status)
+            val currentReply = extractReplyMark(a)
+            val prevReply = if (currentReply != null) replyMarks.put(id, currentReply) else replyMarks.remove(id)
             if (primed && id.isNotBlank()) {
                 // 이미 새 턴 작업에 돌입했거나 확인 대기 창이 닫혔으면 이전 턴의 보류 알림은 더 이상 유효하지 않다.
                 if (status == "working" || (before == "blocked" && status == "idle")) {
@@ -108,7 +117,9 @@ class Announcer(private val targetName: () -> String = { Turn.NAME }) {
             if (!primed || before == null || before == status || a.optBoolean("compacted")) continue
             val what = when {
                 status == "blocked" -> Notice.Kind.BLOCKED
-                (status == "done" || (status == "idle" && before == "working")) && !isCompacted(a) -> Notice.Kind.DONE
+                (status == "done" || (status == "idle" && before == "working")) &&
+                    !isCompacted(a) &&
+                    !isStaleReply(prevReply, currentReply) -> Notice.Kind.DONE
                 else -> continue
             }
             out += notice(a, what)
@@ -123,6 +134,7 @@ class Announcer(private val targetName: () -> String = { Turn.NAME }) {
                 }
             }
             statuses.keys.retainAll(present)
+            replyMarks.keys.retainAll(present)
         }
         if (kind == "snapshot") primed = true
         return Observation(out, invalidated)
@@ -139,6 +151,42 @@ class Announcer(private val targetName: () -> String = { Turn.NAME }) {
         val recent = a.optJSONArray("recent") ?: return false
         if (recent.length() == 0) return false
         return recent.optJSONObject(recent.length() - 1)?.optString("kind") == "compact"
+    }
+
+    private fun extractReplyMark(a: JSONObject): ReplyMark? {
+        val reply = a.optString("lastReply").ifBlank { null } ?: return null
+        val recent = a.optJSONArray("recent")
+        var lastTextAt: String? = null
+        if (recent != null) {
+            for (i in recent.length() - 1 downTo 0) {
+                val item = recent.optJSONObject(i) ?: continue
+                if (item.optString("kind") == "text") {
+                    lastTextAt = item.optString("at").ifBlank { null }
+                    break
+                }
+            }
+        }
+        val logUpdatedAt = if (a.has("logUpdatedAt") && !a.isNull("logUpdatedAt")) {
+            a.optDouble("logUpdatedAt").takeUnless(Double::isNaN)
+        } else {
+            null
+        }
+        return ReplyMark(reply, lastTextAt, logUpdatedAt)
+    }
+
+    /**
+     * PC 재시작·세션 복원 등으로 `state_change_seq` 가 초기화되어 `idle → done` 또는 `working → done` 전이가
+     * 다시 발생하더라도, 이미 본 `lastReply` 와 마지막 `text` 시각(또는 `logUpdatedAt`)이 그대로라면 묵은 응답이다.
+     */
+    private fun isStaleReply(prev: ReplyMark?, now: ReplyMark?): Boolean {
+        if (prev == null || now == null || prev.reply != now.reply) return false
+        if (prev.lastTextAt != null && now.lastTextAt != null) {
+            return now.lastTextAt <= prev.lastTextAt
+        }
+        if (prev.logUpdatedAt != null && now.logUpdatedAt != null) {
+            return now.logUpdatedAt <= prev.logUpdatedAt
+        }
+        return false
     }
 
     private fun notice(a: JSONObject, kind: Notice.Kind): Notice {
