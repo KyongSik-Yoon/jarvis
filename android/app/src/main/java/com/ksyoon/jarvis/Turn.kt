@@ -15,20 +15,24 @@ data class SessionView(
     val recent: List<Act>,
     /** 세션이 사용자 답을 기다리며 멈춰 있을 때 그 질문이나 요청. */
     val pending: String?,
+    /** 로그의 마지막 사건이 컴팩션(대화 요약)인지. 이때 `lastReply` 는 직전 응답 그대로다. */
+    val compacted: Boolean = false,
 ) {
     companion object {
         fun from(a: JSONObject): SessionView {
             val recent = a.optJSONArray("recent")
+            val acts = (0 until (recent?.length() ?: 0)).map { i ->
+                recent!!.getJSONObject(i).let { Act(it.optString("kind"), it.optString("text"), it.optString("at")) }
+            }
             return SessionView(
                 id = a.getString("id"),
                 status = a.optString("status"),
                 lastPrompt = a.optString("lastPrompt").ifEmpty { null },
                 lastReply = a.optString("lastReply").ifEmpty { null },
                 logUpdatedAt = if (a.has("logUpdatedAt") && !a.isNull("logUpdatedAt")) a.getDouble("logUpdatedAt") else null,
-                recent = (0 until (recent?.length() ?: 0)).map { i ->
-                    recent!!.getJSONObject(i).let { Act(it.optString("kind"), it.optString("text"), it.optString("at")) }
-                },
+                recent = acts,
                 pending = extractPendingPrompt(a),
+                compacted = a.optBoolean("compacted") || a.optBoolean("summarized") || acts.lastOrNull()?.kind == "compact",
             )
         }
 
@@ -189,6 +193,7 @@ object Turn {
         if (now == null) return Outcome.Gone
         if (now.status == "blocked") return Outcome.NeedsInput(now.pending)
         if (now.status != "done" && now.status != "idle") return Outcome.Waiting
+        if (now.compacted || now.recent.lastOrNull()?.kind == "compact") return Outcome.Waiting
         if (!landed(base, now)) return Outcome.Waiting
         val reply = now.lastReply?.ifBlank { null }
         if (reply != null && isStaleReply(base, now, reply)) {

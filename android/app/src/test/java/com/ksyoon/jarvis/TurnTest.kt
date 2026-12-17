@@ -333,4 +333,21 @@ class TurnTest {
             Turn.judge(base, view("done", second, reply1, 761000.0, freshSameText)),
         )
     }
+
+    @Test
+    fun autoCompactionMidTurnKeepsWaitingInsteadOfSpeakingPreviousReply() {
+        val base = Baseline(second, 748921.7, previousReply = reply1)
+        val compactedRecent = listOf(
+            Act("user", second, "2026-12-14T06:20:00.000Z"),
+            Act("compact", "", "2026-12-14T06:20:05.000Z"),
+        )
+        val summarizedJson = agentJson("wDF:p1", "idle", second, reply1, 760500.0, compactedRecent).put("summarized", true)
+        assertEquals(Outcome.Waiting, Turn.judge(base, SessionView.from(summarizedJson)))
+        assertEquals(Outcome.Waiting, Turn.judge(base, view("done", second, reply1, 760500.0, compactedRecent)))
+
+        // 컴팩션 이후 실제 응답이 나오면 정상적으로 Reply 를 반환한다.
+        val afterCompact = compactedRecent + Act("text", reply2, "2026-12-14T06:20:15.000Z")
+        val doneJson = agentJson("wDF:p1", "done", second, reply2, 761000.0, afterCompact)
+        assertEquals(Outcome.Reply(reply2), Turn.judge(base, SessionView.from(doneJson)))
+    }
 }

@@ -108,7 +108,7 @@ class Announcer(private val targetName: () -> String = { Turn.NAME }) {
             if (!primed || before == null || before == status || a.optBoolean("compacted")) continue
             val what = when {
                 status == "blocked" -> Notice.Kind.BLOCKED
-                status == "done" || (status == "idle" && before == "working") -> Notice.Kind.DONE
+                (status == "done" || (status == "idle" && before == "working")) && !isCompacted(a) -> Notice.Kind.DONE
                 else -> continue
             }
             out += notice(a, what)
@@ -126,6 +126,19 @@ class Announcer(private val targetName: () -> String = { Turn.NAME }) {
         }
         if (kind == "snapshot") primed = true
         return Observation(out, invalidated)
+    }
+
+    /**
+     * 자동·수동 컴팩션 직후의 완료/대기 전이인지 판별한다.
+     * `agent-world` 는 이미 확인된(`idle`) 세션이나 PC 탭이 열린 세션의 컴팩션에서 `compacted` 대신
+     * `summarized=true` 만 싣고 `working → idle` 로 내려보내며, Claude 의 `compact_boundary` 직후에는
+     * `recent` 끝 항목이 `compact` 로 먼저 적힌다. 이때 `lastReply` 는 직전 응답 그대로이므로 다시 읽으면 안 된다.
+     */
+    private fun isCompacted(a: JSONObject): Boolean {
+        if (a.optBoolean("compacted") || a.optBoolean("summarized")) return true
+        val recent = a.optJSONArray("recent") ?: return false
+        if (recent.length() == 0) return false
+        return recent.optJSONObject(recent.length() - 1)?.optString("kind") == "compact"
     }
 
     private fun notice(a: JSONObject, kind: Notice.Kind): Notice {

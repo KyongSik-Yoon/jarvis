@@ -51,9 +51,44 @@ class AnnouncerTest {
     @Test
     fun newSessionsAndCompactionsAreNotAnnounced() {
         val a = Announcer()
-        a.feed("snapshot", snapshot(agent("a", "working")))
-        assertEquals(emptyList<String>(), kinds(a.feed("patch", patch(listOf("a", "n"), agent("n", "done")))))
-        assertEquals(emptyList<String>(), kinds(a.feed("patch", patch(listOf("a", "n"), agent("a", "done").put("compacted", true)))))
+        a.feed("snapshot", snapshot(agent("a", "working"), agent("b", "working"), agent("c", "working")))
+        assertEquals(emptyList<String>(), kinds(a.feed("patch", patch(listOf("a", "b", "c", "n"), agent("n", "done")))))
+        assertEquals(emptyList<String>(), kinds(a.feed("patch", patch(listOf("a", "b", "c", "n"), agent("a", "done").put("compacted", true)))))
+        // 이미 확인된 세션이나 PC 탭이 열린 세션의 자동 컴팩션: compacted 없이 summarized=true 와 working -> idle 로 온다.
+        assertEquals(
+            emptyList<String>(),
+            kinds(
+                a.feed(
+                    "patch",
+                    patch(
+                        listOf("a", "b", "c", "n"),
+                        agent("b", "idle", name = "jarvis", where = "jarvis-resident")
+                            .put("summarized", true)
+                            .put("lastReply", "직전 응답입니다."),
+                    ),
+                ),
+            ),
+        )
+        // Claude compact_boundary 직후 summarized 가 채워지기 전이라도 recent 끝이 compact 면 알리지 않는다.
+        assertEquals(
+            emptyList<String>(),
+            kinds(
+                a.feed(
+                    "patch",
+                    patch(
+                        listOf("a", "b", "c", "n"),
+                        agent("c", "idle")
+                            .put("lastReply", "직전 응답입니다.")
+                            .put(
+                                "recent",
+                                JSONArray()
+                                    .put(JSONObject().put("kind", "text").put("text", "직전 응답입니다."))
+                                    .put(JSONObject().put("kind", "compact").put("text", "")),
+                            ),
+                    ),
+                ),
+            ),
+        )
     }
 
     @Test
