@@ -107,7 +107,11 @@ class Announcer(private val targetName: () -> String = { Turn.NAME }) {
             seen += id
             val before = statuses.put(id, status)
             val currentReply = extractReplyMark(a)
-            val prevReply = if (currentReply != null) replyMarks.put(id, currentReply) else replyMarks.remove(id)
+            val prevReply = replyMarks[id]
+            // `working`·`blocked` 중에는 최종 응답이 상태 전환보다 먼저 로그에 적힐 수 있으므로 확정 응답 흔적을 덮어쓰지 않는다.
+            if (status == "done" || status == "idle") {
+                if (currentReply != null) replyMarks[id] = currentReply else replyMarks.remove(id)
+            }
             if (primed && id.isNotBlank()) {
                 // 이미 새 턴 작업에 돌입했거나 확인 대기 창이 닫혔으면 이전 턴의 보류 알림은 더 이상 유효하지 않다.
                 if (status == "working" || (before == "blocked" && status == "idle")) {

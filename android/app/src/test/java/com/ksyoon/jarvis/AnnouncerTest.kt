@@ -183,6 +183,66 @@ class AnnouncerTest {
     }
 
     @Test
+    fun replyLoggedDuringWorkingStillAnnouncesWhenSettlingToDoneOrIdle() {
+        val a = Announcer()
+        val prevReply = "이전 턴 응답입니다."
+        val prevAt = "2026-12-17T04:00:00.000Z"
+        val midReply = "잠시만 확인해 보겠습니다."
+        val midAt = "2026-12-17T04:10:00.000Z"
+        val finalReply = "수정을 마쳤고 테스트까지 통과했습니다."
+        val finalAt = "2026-12-17T04:10:05.000Z"
+
+        fun recentOf(text: String, at: String) =
+            JSONArray().put(JSONObject().put("kind", "text").put("text", text).put("at", at))
+
+        // 초기 스냅샷: 직전 턴이 idle 상태로 확정되어 있음.
+        a.feed(
+            "snapshot",
+            snapshot(
+                agent("a", "idle").put("lastReply", prevReply).put("logUpdatedAt", 1000.0).put("recent", recentOf(prevReply, prevAt)),
+                agent("b", "idle").put("lastReply", prevReply).put("logUpdatedAt", 1000.0).put("recent", recentOf(prevReply, prevAt)),
+                agent("c", "idle").put("lastReply", prevReply).put("logUpdatedAt", 1000.0).put("recent", recentOf(prevReply, prevAt)),
+            ),
+        )
+        val order = listOf("a", "b", "c")
+
+        // 1) working 중 중간 텍스트 → 최종 텍스트가 먼저 도착한 뒤, 같은 값으로 done 패치가 이어지는 경우 (AGY 실제 흐름).
+        assertEquals(
+            emptyList<String>(),
+            kinds(a.feed("patch", patch(order, agent("a", "working").put("lastReply", midReply).put("logUpdatedAt", 2000.0).put("recent", recentOf(midReply, midAt))))),
+        )
+        assertEquals(
+            emptyList<String>(),
+            kinds(a.feed("patch", patch(order, agent("a", "working").put("lastReply", finalReply).put("logUpdatedAt", 2100.0).put("recent", recentOf(finalReply, finalAt))))),
+        )
+        assertEquals(
+            listOf("a DONE"),
+            kinds(a.feed("patch", patch(order, agent("a", "done").put("lastReply", finalReply).put("logUpdatedAt", 2100.0).put("recent", recentOf(finalReply, finalAt))))),
+        )
+
+        // 2) PC 탭이 열려 있어 working → idle 로 바로 끝나는 경우에도 working 중 선행 도착한 최종 응답이 정상 알림된다.
+        assertEquals(
+            emptyList<String>(),
+            kinds(a.feed("patch", patch(order, agent("b", "working").put("lastReply", finalReply).put("logUpdatedAt", 2200.0).put("recent", recentOf(finalReply, finalAt))))),
+        )
+        assertEquals(
+            listOf("b DONE"),
+            kinds(a.feed("patch", patch(order, agent("b", "idle").put("lastReply", finalReply).put("logUpdatedAt", 2200.0).put("recent", recentOf(finalReply, finalAt))))),
+        )
+
+        // 3) 직전과 같은 문구라도 새 시각의 응답이 working 중 먼저 도착한 뒤 done 이 오면 정상 알림된다.
+        val sameTextNewAt = "2026-12-17T04:15:00.000Z"
+        assertEquals(
+            emptyList<String>(),
+            kinds(a.feed("patch", patch(order, agent("c", "working").put("lastReply", prevReply).put("logUpdatedAt", 2300.0).put("recent", recentOf(prevReply, sameTextNewAt))))),
+        )
+        assertEquals(
+            listOf("c DONE"),
+            kinds(a.feed("patch", patch(order, agent("c", "done").put("lastReply", prevReply).put("logUpdatedAt", 2300.0).put("recent", recentOf(prevReply, sameTextNewAt))))),
+        )
+    }
+
+    @Test
     fun whatFinishedWhileDisconnectedComesOutOfTheNextSnapshot() {
         val a = Announcer()
         a.feed("snapshot", snapshot(agent("a", "working"), agent("b", "working"), agent("c", "idle"), agent("gone", "working")))
