@@ -870,4 +870,40 @@ class TurnPolicyTest {
             ),
         )
     }
+
+    @Test
+    fun 메인_HUD가_포그라운드에_열려_있거나_잠금_상태이면_직접_호출_오버레이를_띄우지_않는다() {
+        // 화면 켜짐 + 잠금 해제 + 메인 HUD 미표시 -> 하단 오버레이 표시
+        assertTrue(
+            TurnPolicy.shouldShowAssistantOverlay(
+                screenInteractiveUnlocked = true,
+                hudVisible = false,
+                quiet = false,
+            ),
+        )
+        // 메인 HUD 가 이미 포그라운드에 열려 있으면 중복 오버레이를 띄우지 않는다.
+        assertFalse(
+            TurnPolicy.shouldShowAssistantOverlay(
+                screenInteractiveUnlocked = true,
+                hudVisible = true,
+                quiet = false,
+            ),
+        )
+        // 화면이 꺼져 있거나 잠겨 있으면 오버레이를 띄우지 않는다.
+        assertFalse(
+            TurnPolicy.shouldShowAssistantOverlay(
+                screenInteractiveUnlocked = false,
+                hudVisible = false,
+                quiet = false,
+            ),
+        )
+        // 무음 시험 호출이면 오버레이를 띄우지 않는다.
+        assertFalse(
+            TurnPolicy.shouldShowAssistantOverlay(
+                screenInteractiveUnlocked = true,
+                hudVisible = false,
+                quiet = true,
+            ),
+        )
+    }
 }

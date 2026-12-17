@@ -273,4 +273,33 @@ class HudTest {
         assertEquals(HudPerformancePolicy.POLL_ACTIVE_MS, HudPerformancePolicy.fallbackPollDelayMs(blocked, connected = true))
         assertEquals(HudPerformancePolicy.POLL_OFFLINE_MS, HudPerformancePolicy.fallbackPollDelayMs(idle, connected = false))
     }
+
+    @Test
+    fun 사용자_발화_자막_정책은_답변_전에는_확장_강조하고_답변_도착_후에는_보조_높이로_접는다() {
+        // 전송 대기·전송 중·답변 대기 중에는 사용자 발화가 주 영역으로 확장·강조된다.
+        assertTrue(HudCaptionPolicy.isHeardPrimary("긴 명령입니다", "", Phase.CONFIRMING))
+        assertTrue(HudCaptionPolicy.isHeardPrimary("긴 명령입니다", "", Phase.SENDING))
+        assertTrue(HudCaptionPolicy.isHeardPrimary("긴 명령입니다", "", Phase.THINKING))
+        assertTrue(HudCaptionPolicy.isHeardPrimary("긴 명령입니다", "이전 답", Phase.CONFIRMING))
+
+        // 자비스 답변이 표시되면 사용자 발화는 보조 영역으로 전환된다.
+        assertFalse(HudCaptionPolicy.isHeardPrimary("긴 명령입니다", "알겠습니다, 보스.", Phase.SPEAKING))
+        assertFalse(HudCaptionPolicy.isHeardPrimary("긴 명령입니다", "알겠습니다, 보스.", Phase.IDLE))
+        assertFalse(HudCaptionPolicy.isHeardPrimary("", "", Phase.CONFIRMING))
+
+        // 메인 HUD 와 오버레이 모두 주 영역일 때 높이가 더 크게 확장된다.
+        assertTrue(
+            HudCaptionPolicy.heardMaxHeightDp(compact = false, heardPrimary = true) >
+                HudCaptionPolicy.heardMaxHeightDp(compact = false, heardPrimary = false),
+        )
+        assertTrue(
+            HudCaptionPolicy.heardMaxHeightDp(compact = true, heardPrimary = true) >
+                HudCaptionPolicy.heardMaxHeightDp(compact = true, heardPrimary = false),
+        )
+
+        // 일반 STT 결과 도착 시 끝부분 자동 추적 스크롤을 켜고, 되읽기(heardSpoken >= 0) 중에는 읽는 줄 추적을 우선한다.
+        assertTrue(HudCaptionPolicy.shouldAutoScrollHeardToEnd("긴 사용자 발화", heardSpoken = -1))
+        assertFalse(HudCaptionPolicy.shouldAutoScrollHeardToEnd("긴 사용자 발화", heardSpoken = 0))
+        assertFalse(HudCaptionPolicy.shouldAutoScrollHeardToEnd("   ", heardSpoken = -1))
+    }
 }

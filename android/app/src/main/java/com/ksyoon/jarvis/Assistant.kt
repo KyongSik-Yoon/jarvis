@@ -1,7 +1,6 @@
 package com.ksyoon.jarvis
 
 import android.app.Activity
-import android.app.KeyguardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ApplicationInfo
@@ -61,6 +60,20 @@ class JarvisInteractionService : VoiceInteractionService() {
 
     companion object {
         @Volatile private var instance: JarvisInteractionService? = null
+        @Volatile private var activeSession: JarvisSession? = null
+
+        internal fun setActiveSession(session: JarvisSession) {
+            activeSession = session
+        }
+
+        internal fun clearActiveSession(session: JarvisSession) {
+            if (activeSession === session) activeSession = null
+        }
+
+        /** 메인 HUD 가 포그라운드로 올라왔을 때 이미 떠 있는 하단 오버레이 카드를 즉시 내린다. */
+        fun dismissOverlay() {
+            activeSession?.dismissFromHost()
+        }
 
         /** 호출어·이어폰 버튼 등으로 깨어났을 때 홈 길게 누르기와 같은 오버레이 카드를 띄운다. 서비스가 없으면 false. */
         fun showOverlay(trigger: String = "assist"): Boolean {
@@ -242,15 +255,35 @@ class JarvisSession(context: Context) : VoiceInteractionSession(context) {
 
     override fun onShow(args: Bundle?, showFlags: Int) {
         super.onShow(args, showFlags)
+        val passive = args?.getBoolean(JarvisInteractionService.EXTRA_PASSIVE, false) == true
+        val trigger = args?.getString(JarvisInteractionService.EXTRA_TRIGGER) ?: "assist"
+        val passiveTag = if (passive) ", passive" else ""
+        // 메인 앱 HUD 가 이미 포그라운드에 열려 있으면 하단 오버레이를 중복으로 띄우지 않고 동작만 전달한다.
+        if (Conversation.isHudVisible) {
+            Diagnostics.log(context, "· 메인 HUD 표시 중 — 어시스턴트 오버레이 생략 (trigger=$trigger$passiveTag)")
+            closing = true
+            shown = false
+            main.removeCallbacks(autoDismiss)
+            Hud.unwatch(changed)
+            JarvisInteractionService.clearActiveSession(this)
+            Conversation.setOverlayVisible(context, false)
+            syncKeepScreenOn(false)
+            card?.let {
+                it.animate().cancel()
+                it.visibility = View.GONE
+            }
+            setUiEnabled(false)
+            if (!passive) Conversation.trigger(context, trigger)
+            main.post { if (closing && !shown) runCatching { finish() } }
+            return
+        }
         closing = false
         setUiEnabled(true)
         configureWindow()
-        val passive = args?.getBoolean(JarvisInteractionService.EXTRA_PASSIVE, false) == true
-        val passiveTag = if (passive) ", passive" else ""
         Diagnostics.log(context, "· assistant session shown (flags $showFlags$passiveTag)")
+        JarvisInteractionService.setActiveSession(this)
         Conversation.setOverlayVisible(context, true)
         if (!passive) {
-            val trigger = args?.getString(JarvisInteractionService.EXTRA_TRIGGER) ?: "assist"
             // 떠 있는 동안 다시 불러도 여기로 온다: 뜻은 측면 버튼과 같다([Conversation.trigger]).
             Conversation.trigger(context, trigger)
         }
@@ -276,6 +309,7 @@ class JarvisSession(context: Context) : VoiceInteractionSession(context) {
     override fun onHide() {
         main.removeCallbacks(autoDismiss)
         Hud.unwatch(changed)
+        JarvisInteractionService.clearActiveSession(this)
         Conversation.setOverlayVisible(context, false)
         shown = false
         syncKeepScreenOn(false)
@@ -295,6 +329,7 @@ class JarvisSession(context: Context) : VoiceInteractionSession(context) {
     override fun onDestroy() {
         main.removeCallbacks(autoDismiss)
         Hud.unwatch(changed)
+        JarvisInteractionService.clearActiveSession(this)
         Conversation.setOverlayVisible(context, false)
         syncKeepScreenOn(false)
         super.onDestroy()
@@ -321,11 +356,16 @@ class JarvisSession(context: Context) : VoiceInteractionSession(context) {
             .start()
     }
 
+    internal fun dismissFromHost() {
+        main.post { dismiss() }
+    }
+
     private fun dismiss() {
         if (closing) return
         closing = true
         main.removeCallbacks(autoDismiss)
         Hud.unwatch(changed)
+        JarvisInteractionService.clearActiveSession(this)
         Conversation.setOverlayVisible(context, false)
         shown = false
         syncKeepScreenOn(false)
@@ -391,11 +431,13 @@ class VoiceCommandActivity : Activity() {
                 intent.getBooleanExtra("geminiProbe", false) -> if (debuggable()) GeminiVoice.measure(this, GEMINI_PROBE)
                 injected != null -> Conversation.inject(this, injected, quiet)
                 else -> {
-                    val screenOn = pm?.isInteractive == true
-                    val locked = getSystemService(KeyguardManager::class.java)?.isKeyguardLocked == true
-                    // 화면이 켜져 있고 잠금 해제 상태이며 앱 HUD 가 안 떠 있으면 하단 어시스트 HUD 카드로 띄운다.
-                    val shownOverlay = !quiet && screenOn && !locked && !Diagnostics.appVisible &&
-                        JarvisInteractionService.showOverlay(trigger = "voice-command")
+                    val screenUnlocked = Conversation.screenInteractiveUnlocked(this)
+                    // 화면이 켜져 있고 잠금 해제 상태이며 메인 앱 HUD 가 안 떠 있으면 하단 어시스트 HUD 카드로 띄운다.
+                    val shownOverlay = TurnPolicy.shouldShowAssistantOverlay(
+                        screenInteractiveUnlocked = screenUnlocked,
+                        hudVisible = Conversation.isHudVisible,
+                        quiet = quiet,
+                    ) && JarvisInteractionService.showOverlay(trigger = "voice-command")
                     if (!shownOverlay) Conversation.trigger(this, "voice-command", quiet)
                 }
             }

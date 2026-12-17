@@ -263,6 +263,30 @@ object HudPerformancePolicy {
     }
 }
 
+/** 자막 영역(사용자 발화·자비스 답변)의 강조 여부, 최대 높이(dp), 자동 스크롤 목표를 결정하는 순수 정책. */
+object HudCaptionPolicy {
+    const val HEARD_PRIMARY_MAX_DP = 116
+    const val HEARD_SECONDARY_MAX_DP = 56
+    const val COMPACT_HEARD_PRIMARY_MAX_DP = 88
+    const val COMPACT_HEARD_SECONDARY_MAX_DP = 42
+
+    /** 자비스 답이 아직 없거나 전송 대기·전송 중이면 사용자 발화를 주 영역으로 강조한다. */
+    fun isHeardPrimary(heard: String, said: String, phase: Phase): Boolean =
+        heard.isNotBlank() && (said.isBlank() || phase == Phase.CONFIRMING || phase == Phase.SENDING)
+
+    /** 사용자 발화 스크롤 영역의 최대 높이(dp). 주 영역일 때 확장해 긴 문장을 한눈에 보여 준다. */
+    fun heardMaxHeightDp(compact: Boolean, heardPrimary: Boolean): Int = when {
+        compact && heardPrimary -> COMPACT_HEARD_PRIMARY_MAX_DP
+        compact -> COMPACT_HEARD_SECONDARY_MAX_DP
+        heardPrimary -> HEARD_PRIMARY_MAX_DP
+        else -> HEARD_SECONDARY_MAX_DP
+    }
+
+    /** 사용자 발화가 새로 들어왔을 때 끝부분 자동 추적 스크롤을 수행할지(되읽기 중에는 읽는 줄 추적 우선). */
+    fun shouldAutoScrollHeardToEnd(heard: String, heardSpoken: Int): Boolean =
+        heard.isNotBlank() && heardSpoken < 0
+}
+
 /** 긴 답을 읽을 때 읽는 자리가 보이게 잘라 낼 범위(시작, 끝). 시작은 낱말 머리에 맞춘다. */
 fun captionWindow(text: String, spoken: Int, maxChars: Int): IntRange {
     if (text.length <= maxChars) return text.indices

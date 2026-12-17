@@ -504,14 +504,18 @@ class WakeWordService : Service() {
         engine = null
     }
 
-    /** 호출어 감지 뒤 어시스턴트를 깨운다: 블루투스 이어폰 호출이면 핸즈프리 턴으로 바로 듣고, 일반 호출은 화면이 켜져 있으면 오버레이 카드로 연다. */
+    /** 호출어 감지 뒤 어시스턴트를 깨운다: 블루투스 이어폰 호출이면 핸즈프리 턴으로 바로 듣고, 일반 호출은 메인 HUD가 보이지 않고 화면이 켜져 잠금 해제된 상태일 때만 오버레이 카드로 연다. */
     private fun wakeAssistant(app: Context, fromBluetooth: Boolean) {
         if (fromBluetooth) {
             Conversation.trigger(app, "wake-word-bt")
             return
         }
-        val pm = app.getSystemService(PowerManager::class.java)
-        if (pm.isInteractive && JarvisInteractionService.showOverlay()) return
+        val screenUnlocked = Conversation.screenInteractiveUnlocked(app)
+        if (TurnPolicy.shouldShowAssistantOverlay(screenUnlocked, hudVisible = Conversation.isHudVisible) &&
+            JarvisInteractionService.showOverlay(trigger = "wake-word")
+        ) {
+            return
+        }
         Conversation.trigger(app, "wake-word")
     }
 

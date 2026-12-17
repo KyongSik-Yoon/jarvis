@@ -401,6 +401,17 @@ object TurnPolicy {
     }
 
     /**
+     * 호출어·이어폰 버튼 등 직접 호출 시 하단 어시스턴트 오버레이 카드를 띄울지 판단한다.
+     * - 무음 시험([quiet])이 아니고, 화면이 켜져 있으며 잠금이 풀린 상태([screenInteractiveUnlocked])여야 한다.
+     * - 메인 앱 HUD([hudVisible])가 이미 포그라운드에 열려 있으면 같은 상태 UI가 중복 표시되므로 띄우지 않는다.
+     */
+    fun shouldShowAssistantOverlay(
+        screenInteractiveUnlocked: Boolean,
+        hudVisible: Boolean,
+        quiet: Boolean = false,
+    ): Boolean = !quiet && screenInteractiveUnlocked && !hudVisible
+
+    /**
      * 질문형·확인 대기 보고 알림을 내장 스피커로 읽을 때 이어 듣기 표시용 오버레이를 띄울지 판단한다.
      * - 이미 HUD 나 오버레이가 보이면([uiVisible]) 별도로 띄우지 않는다.
      * - 블루투스 오디오가 연결돼 있으면([bluetoothAudioConnected]) 핸즈프리 경로를 타므로 띄우지 않는다.

@@ -163,9 +163,12 @@ object Conversation {
     private var ackPending = false
 
     /** 대화 화면(오버레이 카드 또는 앱 HUD)이 지금 보이는지. 보일 때만 답 뒤 자동 이어 듣기를 연다. */
-    private var overlayVisible = false
-    private var hudVisible = false
+    @Volatile private var overlayVisible = false
+    @Volatile private var hudVisible = false
     private val uiVisible: Boolean get() = overlayVisible || hudVisible
+
+    /** 자비스 메인 화면(HUD)이 현재 포그라운드에 열려 있는지. 중복 오버레이 표시를 막는 단일 기준으로 쓴다. */
+    val isHudVisible: Boolean get() = hudVisible
 
     /** "멈춰"로 세션을 끊을 때마다 오른다. 그 전에 보낸 말의 답(끊긴 턴의 중간 글)은 읽지 않는다. */
     private var stops = 0
@@ -299,10 +302,15 @@ object Conversation {
         if (!visible && !uiVisible) cancelScreenAutoListen(ctx)
     }
 
-    /** 앱 첫 화면(HUD)이 보이거나 가려졌다. 둘 다 보이지 않으면 화면 기반 자동 이어 듣기를 조용히 접는다. */
+    /** 앱 첫 화면(HUD)이 보이거나 가려졌다. 보이면 중복 오버레이를 닫고, 둘 다 보이지 않으면 화면 기반 자동 이어 듣기를 접는다. */
     fun setHudVisible(ctx: Context, visible: Boolean) {
         hudVisible = visible
-        if (!visible && !uiVisible) cancelScreenAutoListen(ctx)
+        if (visible) {
+            // hudVisible = true 를 먼저 반영했으므로 오버레이가 내려가도 uiVisible 이 유지되어 이어 듣기가 끊기지 않는다.
+            JarvisInteractionService.dismissOverlay()
+        } else if (!uiVisible) {
+            cancelScreenAutoListen(ctx)
+        }
     }
 
     /**
@@ -342,7 +350,7 @@ object Conversation {
     }.getOrDefault(false)
 
     /** 폰 화면이 켜져 있고 잠금이 풀려 사용자가 화면을 보고 있는 상태인지. */
-    private fun screenInteractiveUnlocked(app: Context): Boolean = runCatching {
+    internal fun screenInteractiveUnlocked(app: Context): Boolean = runCatching {
         val pm = app.getSystemService(PowerManager::class.java) ?: return false
         if (!pm.isInteractive) return false
         val km = app.getSystemService(KeyguardManager::class.java)
