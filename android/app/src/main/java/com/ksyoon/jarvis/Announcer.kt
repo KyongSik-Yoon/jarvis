@@ -147,18 +147,61 @@ class Announcer(private val targetName: () -> String = { Turn.NAME }) {
 
     companion object {
         private const val LIST_UP_TO = 3
-        private const val QUESTION_CHARS = 80
         private const val TITLE_CHARS = 48
+        private const val MAX_OPTIONS_TO_READ = 5
 
-        /** 사람에게 묻는 것이면 그 질문(Claude `pending` · AGY `ask` 모두 지원), 도구 실행 허락이면 어떤 도구인지. 명령 줄 자체는 소리로 읽을 글이 아니다. */
+        /** 사람에게 묻는 것이면 그 질문과 선택지(Claude `pending` · AGY `ask` 모두 지원), 도구 실행 허락이면 어떤 도구인지. 명령 줄 자체는 소리로 읽을 글이 아니다. */
         internal fun waitingFor(pending: JSONObject?, ask: JSONObject? = null): String? {
-            val askQuestion = ask?.optJSONArray("questions")?.optJSONObject(0)?.optString("question")?.ifBlank { null }
-            if (askQuestion != null) return askQuestion
+            formatQuestions(ask?.optJSONArray("questions"))?.let { return it }
             pending ?: return null
-            val question = pending.optJSONArray("questions")?.optJSONObject(0)?.optString("question")?.ifBlank { null }
-            if (question != null) return question
+            formatQuestions(pending.optJSONArray("questions"))?.let { return it }
             if (pending.optBoolean("asksUser")) return pending.optString("detail").ifBlank { null }
             return pending.optString("tool").ifBlank { null }?.let { "$it 실행을 허락할지 기다립니다" }
+        }
+
+        /** `questions` 배열에서 첫 질문과 선택지 라벨, 추가 질문 건수를 음성용 원문으로 조합한다. */
+        internal fun formatQuestions(questions: org.json.JSONArray?): String? {
+            if (questions == null || questions.length() == 0) return null
+            var first: JSONObject? = null
+            var questionText: String? = null
+            var validCount = 0
+            for (i in 0 until questions.length()) {
+                val item = questions.optJSONObject(i) ?: continue
+                val q = item.optString("question").trim()
+                if (q.isNotEmpty()) {
+                    validCount++
+                    if (first == null) {
+                        first = item
+                        questionText = q
+                    }
+                }
+            }
+            val qText = questionText ?: return null
+            val labels = ArrayList<String>()
+            val opts = first?.optJSONArray("options")
+            if (opts != null) {
+                for (i in 0 until opts.length()) {
+                    val label = opts.optJSONObject(i)?.optString("label")?.trim().orEmpty()
+                    if (label.isNotEmpty()) labels += label
+                }
+            }
+            val sb = StringBuilder(qText)
+            if (labels.isNotEmpty()) {
+                val hasEnd = qText.last() in charArrayOf('.', '?', '？', '!', '…', '。')
+                sb.append(if (hasEnd) " " else ". ")
+                val shown = labels.take(MAX_OPTIONS_TO_READ)
+                val listed = shown.mapIndexed { idx, label -> "${idx + 1}번 $label" }.joinToString(", ")
+                sb.append("선택지는 ").append(listed)
+                val extraOpts = labels.size - shown.size
+                if (extraOpts > 0) sb.append(" 외 ${extraOpts}개")
+                sb.append("입니다.")
+            }
+            if (validCount > 1) {
+                val hasEnd = sb.last() in charArrayOf('.', '?', '？', '!', '…', '。')
+                sb.append(if (hasEnd) " " else ". ")
+                sb.append("외 질문 ${validCount - 1}건이 더 있습니다.")
+            }
+            return sb.toString()
         }
 
         /**
@@ -171,10 +214,16 @@ class Announcer(private val targetName: () -> String = { Turn.NAME }) {
             val done = notices.filter { it.kind == Notice.Kind.DONE }
             val parts = ArrayList<String>()
             when {
-                blocked.size == 1 -> parts += listOfNotNull(
-                    "${who(blocked[0])}, 확인을 기다립니다.",
-                    blocked[0].detail?.let { Speakable.clean(it, QUESTION_CHARS) }?.ifBlank { null },
-                ).joinToString(" ")
+                blocked.size == 1 -> {
+                    val sum = (summary ?: blocked[0].summary)
+                        ?.let { Speakable.clean(it, NoticeSummary.SUMMARY_MAX_CHARS) }
+                        ?.ifBlank { null }
+                    val detail = sum ?: blocked[0].detail?.let { NoticeSummary.fallbackBlockedExcerpt(it) }?.ifBlank { null }
+                    parts += listOfNotNull(
+                        "${who(blocked[0])}, 확인을 기다립니다.",
+                        detail,
+                    ).joinToString(" ")
+                }
                 blocked.size in 2..LIST_UP_TO -> parts += "확인을 기다리는 세션이 ${blocked.size}개 있습니다. ${blocked.joinToString(". ") { who(it) }}."
                 blocked.size > LIST_UP_TO -> parts += "확인을 기다리는 세션이 ${blocked.size}개 있습니다."
             }
@@ -201,7 +250,8 @@ class Announcer(private val targetName: () -> String = { Turn.NAME }) {
             val label = sessionLabel(session.where, session.name, session.title)
             val isBlocked = session.status == HudSession.Status.BLOCKED || !session.waitingFor.isNullOrBlank()
             if (isBlocked) {
-                val detail = session.waitingFor?.let { Speakable.clean(it, QUESTION_CHARS) }?.ifBlank { null }
+                val sum = summary?.let { Speakable.clean(it, NoticeSummary.SUMMARY_MAX_CHARS) }?.ifBlank { null }
+                val detail = sum ?: session.waitingFor?.let { NoticeSummary.fallbackBlockedExcerpt(it) }?.ifBlank { null }
                 return listOfNotNull("$label, 확인을 기다립니다.", detail).joinToString(" ")
             }
             val sum = summary?.let { Speakable.clean(it, NoticeSummary.SUMMARY_MAX_CHARS) }?.ifBlank { null }

@@ -273,4 +273,50 @@ class NoticeSummaryTest {
 
         assertEquals(5_000, NoticeSummary.READ_MS)
     }
+
+    @Test
+    fun BLOCKED_긴_질문은_요약하고_선택지가_빠지면_보강하며_폴백에서도_이하_생략_없이_질문과_선택지를_보존한다() {
+        // 110자 이내 짧은 BLOCKED 질문+선택지는 API 호출 없이 바로 사용
+        var called = 0
+        val shortBlocked = "어느 방식으로 진행할까요? 선택지는 1번 테일넷 전용, 2번 전체 공개입니다."
+        val directRes = NoticeSummary.summarize(
+            rawReply = shortBlocked,
+            credentials = listOf(GeminiEndpoint.AI_STUDIO to "k1"),
+            isBlocked = true,
+        ) { _, _, _, _ ->
+            called++
+            "불리면 안 됨"
+        }
+        assertEquals(0, called)
+        assertEquals(NoticeSummary.Source.DIRECT, directRes.source)
+        assertEquals(shortBlocked, directRes.text)
+
+        // 긴 BLOCKED 질문은 BLOCKED 전용 프롬프트로 요약하고, 모델이 선택지를 빠뜨리면 원문 선택지를 보강한다.
+        val longBlocked = "현재 저장소의 CI 캐시가 3일 만에 43GB가 쌓여서 디스크가 가득 찼습니다. " +
+            "크론탭은 일요일마다 정상 동작하지만 그 사이에 빌드 산출물이 누적되고 있습니다. " +
+            "이 문제를 어떤 방향으로 해결할까요? 선택지는 1번 크론 주기 단축, 2번 캐시 대상 축소입니다."
+        assertTrue(NoticeSummary.requestBody(longBlocked, isBlocked = true).contains("선택지 라벨"))
+
+        val reinforced = NoticeSummary.summarize(
+            rawReply = longBlocked,
+            credentials = listOf(GeminiEndpoint.AI_STUDIO to "k1"),
+            isBlocked = true,
+        ) { _, _, _, _ ->
+            "디스크가 가득 찼는데 어떤 방향으로 해결할까요?"
+        }
+        assertEquals(NoticeSummary.Source.GEMINI, reinforced.source)
+        assertEquals("선택지 보강", reinforced.note)
+        assertTrue(reinforced.text!!.contains("1번 크론 주기 단축"))
+        assertTrue(reinforced.text!!.contains("2번 캐시 대상 축소"))
+        assertTrue(reinforced.text!!.length <= NoticeSummary.SUMMARY_MAX_CHARS)
+
+        // 키가 없거나 실패해도 온디바이스 폴백이 "이하 생략" 없이 끝 질문과 선택지를 보존한다.
+        val fallback = NoticeSummary.summarize(longBlocked, emptyList(), isBlocked = true)
+        assertEquals(NoticeSummary.Source.FALLBACK, fallback.source)
+        assertTrue(!fallback.text!!.contains("이하 생략"))
+        assertTrue(fallback.text!!.contains("어떤 방향으로 해결할까요?"))
+        assertTrue(fallback.text!!.contains("1번 크론 주기 단축"))
+        assertTrue(fallback.text!!.contains("2번 캐시 대상 축소"))
+        assertTrue(fallback.text!!.length <= NoticeSummary.SUMMARY_MAX_CHARS)
+    }
 }

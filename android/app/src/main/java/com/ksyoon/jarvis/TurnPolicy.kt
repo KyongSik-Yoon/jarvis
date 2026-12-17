@@ -399,4 +399,17 @@ object TurnPolicy {
         if (!optionEnabled || silent) return false
         return isQuestionAnnouncement(kind, spokenText, rawDetail)
     }
+
+    /**
+     * 질문형·확인 대기 보고 알림을 내장 스피커로 읽을 때 이어 듣기 표시용 오버레이를 띄울지 판단한다.
+     * - 이미 HUD 나 오버레이가 보이면([uiVisible]) 별도로 띄우지 않는다.
+     * - 블루투스 오디오가 연결돼 있으면([bluetoothAudioConnected]) 핸즈프리 경로를 타므로 띄우지 않는다.
+     * - 화면이 켜져 있고 잠금이 풀려 있으면([screenInteractiveUnlocked]) 오버레이를 띄워 이어 듣기를 허용한다.
+     */
+    fun shouldShowPassiveOverlayForAnnouncement(
+        candidateFollowUp: Boolean,
+        uiVisible: Boolean,
+        bluetoothAudioConnected: Boolean,
+        screenInteractiveUnlocked: Boolean,
+    ): Boolean = candidateFollowUp && !uiVisible && !bluetoothAudioConnected && screenInteractiveUnlocked
 }

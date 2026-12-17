@@ -69,7 +69,18 @@ class JarvisInteractionService : VoiceInteractionService() {
             return runCatching { s.showSession(args, VoiceInteractionSession.SHOW_WITH_ASSIST) }.isSuccess
         }
 
+        /**
+         * 화면이 켜진 상태에서 질문형·확인 대기(`BLOCKED`) 보고 알림을 읽을 때 듣기를 바로 시작하지 않고
+         * 자막·코어 오버레이만 띄워 이어 듣기 준비를 시각적으로 알린다. 서비스가 없으면 false.
+         */
+        fun showPassiveOverlay(): Boolean {
+            val s = instance ?: return false
+            val args = Bundle().apply { putBoolean(EXTRA_PASSIVE, true) }
+            return runCatching { s.showSession(args, VoiceInteractionSession.SHOW_WITH_ASSIST) }.isSuccess
+        }
+
         internal const val EXTRA_TRIGGER = "trigger"
+        internal const val EXTRA_PASSIVE = "passive"
     }
 }
 
@@ -112,7 +123,7 @@ class JarvisSession(context: Context) : VoiceInteractionSession(context) {
         if (closing || !shown) return
         val now = SystemClock.elapsedRealtime()
         val s = Hud.state
-        if (s.phase() != Phase.IDLE) return
+        if (s.phase() != Phase.IDLE || s.followUpPending) return
         val wait = if (s.alert(now)) (s.alertUntil - now) + lingerMs else lingerMs
         main.postDelayed(autoDismiss, wait.coerceAtLeast(50L))
     }
@@ -120,14 +131,14 @@ class JarvisSession(context: Context) : VoiceInteractionSession(context) {
     /** 사용자가 자막을 스크롤·터치하면 자동 닫기 시계를 여유 있게 미룬다. */
     private fun extendDismiss() {
         if (closing || !shown) return
-        if (Hud.state.phase() == Phase.IDLE) scheduleDismiss(INTERACT_LINGER_MS)
+        if (Hud.state.phase() == Phase.IDLE && !Hud.state.followUpPending) scheduleDismiss(INTERACT_LINGER_MS)
     }
 
     private fun checkDismiss() {
         if (closing || !shown) return
         val now = SystemClock.elapsedRealtime()
         val s = Hud.state
-        if (s.phase() != Phase.IDLE) return
+        if (s.phase() != Phase.IDLE || s.followUpPending) return
         if (s.alert(now)) main.postDelayed(autoDismiss, (s.alertUntil - now) + LINGER_MS)
         else dismiss()
     }
@@ -234,11 +245,15 @@ class JarvisSession(context: Context) : VoiceInteractionSession(context) {
         closing = false
         setUiEnabled(true)
         configureWindow()
-        Diagnostics.log(context, "· assistant session shown (flags $showFlags)")
+        val passive = args?.getBoolean(JarvisInteractionService.EXTRA_PASSIVE, false) == true
+        val passiveTag = if (passive) ", passive" else ""
+        Diagnostics.log(context, "· assistant session shown (flags $showFlags$passiveTag)")
         Conversation.setOverlayVisible(context, true)
-        val trigger = args?.getString(JarvisInteractionService.EXTRA_TRIGGER) ?: "assist"
-        // 떠 있는 동안 다시 불러도 여기로 온다: 뜻은 측면 버튼과 같다([Conversation.trigger]).
-        Conversation.trigger(context, trigger)
+        if (!passive) {
+            val trigger = args?.getString(JarvisInteractionService.EXTRA_TRIGGER) ?: "assist"
+            // 떠 있는 동안 다시 불러도 여기로 온다: 뜻은 측면 버튼과 같다([Conversation.trigger]).
+            Conversation.trigger(context, trigger)
+        }
         Hud.watch(changed)
         captions?.render(SystemClock.elapsedRealtime())
         core?.invalidate()

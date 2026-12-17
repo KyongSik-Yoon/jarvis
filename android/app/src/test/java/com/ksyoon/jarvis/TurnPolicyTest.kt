@@ -822,4 +822,52 @@ class TurnPolicyTest {
             ),
         )
     }
+
+    @Test
+    fun 내장_스피커와_화면_켜짐_잠금해제_상태의_질문_보고는_수동_오버레이_표시_대상이다() {
+        assertTrue(
+            TurnPolicy.shouldShowPassiveOverlayForAnnouncement(
+                candidateFollowUp = true,
+                uiVisible = false,
+                bluetoothAudioConnected = false,
+                screenInteractiveUnlocked = true,
+            ),
+        )
+        // 이미 HUD 나 오버레이가 보이면 중복으로 띄우지 않는다.
+        assertFalse(
+            TurnPolicy.shouldShowPassiveOverlayForAnnouncement(
+                candidateFollowUp = true,
+                uiVisible = true,
+                bluetoothAudioConnected = false,
+                screenInteractiveUnlocked = true,
+            ),
+        )
+        // 블루투스 연결 상태는 핸즈프리 경로를 타므로 오버레이를 띄우지 않는다.
+        assertFalse(
+            TurnPolicy.shouldShowPassiveOverlayForAnnouncement(
+                candidateFollowUp = true,
+                uiVisible = false,
+                bluetoothAudioConnected = true,
+                screenInteractiveUnlocked = true,
+            ),
+        )
+        // 화면이 꺼져 있거나 잠겨 있으면 내장 스피커에서 오버레이·이어 듣기를 열지 않는다.
+        assertFalse(
+            TurnPolicy.shouldShowPassiveOverlayForAnnouncement(
+                candidateFollowUp = true,
+                uiVisible = false,
+                bluetoothAudioConnected = false,
+                screenInteractiveUnlocked = false,
+            ),
+        )
+        // 일반 비질문 보고는 띄우지 않는다.
+        assertFalse(
+            TurnPolicy.shouldShowPassiveOverlayForAnnouncement(
+                candidateFollowUp = false,
+                uiVisible = false,
+                bluetoothAudioConnected = false,
+                screenInteractiveUnlocked = true,
+            ),
+        )
+    }
 }

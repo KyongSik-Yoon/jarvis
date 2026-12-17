@@ -1,5 +1,6 @@
 package com.ksyoon.jarvis
 
+import android.app.KeyguardManager
 import android.content.Context
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
@@ -292,10 +293,10 @@ object Conversation {
         }
     }
 
-    /** 오버레이 카드가 보이거나 내려갔다. 내려갈 때 화면 기반 자동 이어 듣기가 있으면 조용히 접는다. */
+    /** 오버레이 카드가 보이거나 내려갔다. 둘 다 보이지 않으면 화면 기반 자동 이어 듣기를 조용히 접는다. */
     fun setOverlayVisible(ctx: Context, visible: Boolean) {
         overlayVisible = visible
-        if (!visible) cancelScreenAutoListen(ctx)
+        if (!visible && !uiVisible) cancelScreenAutoListen(ctx)
     }
 
     /** 앱 첫 화면(HUD)이 보이거나 가려졌다. 둘 다 보이지 않으면 화면 기반 자동 이어 듣기를 조용히 접는다. */
@@ -339,6 +340,34 @@ object Conversation {
             }
         }
     }.getOrDefault(false)
+
+    /** 폰 화면이 켜져 있고 잠금이 풀려 사용자가 화면을 보고 있는 상태인지. */
+    private fun screenInteractiveUnlocked(app: Context): Boolean = runCatching {
+        val pm = app.getSystemService(PowerManager::class.java) ?: return false
+        if (!pm.isInteractive) return false
+        val km = app.getSystemService(KeyguardManager::class.java)
+        km?.isKeyguardLocked != true
+    }.getOrDefault(false)
+
+    /**
+     * 질문형·확인 대기 보고 알림을 읽을 때 이어 듣기 경로를 준비하고 `handsFree` 플래그를 돌려준다.
+     * - 블루투스 오디오 연결 시: 핸즈프리(`true`)로 바로 허용.
+     * - 내장 스피커 + 화면 켜짐·잠금 해제 + HUD/오버레이 미표시 시: 수동 오버레이를 띄워
+     *   사용자에게 마이크 준비를 시각적으로 알리고 화면 기반(`uiVisible`)으로 이어 듣기를 연다.
+     *   어시스턴트 서비스가 없어 오버레이를 못 띄웠을 때만 `handsFree=true`로 폴백 허용한다.
+     */
+    private fun prepareAnnouncementFollowUpHandsFree(app: Context, candidateFollowUp: Boolean): Boolean {
+        if (!candidateFollowUp) return false
+        val btAudio = bluetoothAudioConnected(app)
+        if (btAudio) return true
+        val screenUnlocked = screenInteractiveUnlocked(app)
+        if (TurnPolicy.shouldShowPassiveOverlayForAnnouncement(candidateFollowUp, uiVisible, btAudio, screenUnlocked)) {
+            val shown = JarvisInteractionService.showPassiveOverlay()
+            Diagnostics.log(app, if (shown) "· 보고 알림용 오버레이 표시 요청" else "· 보고 알림용 오버레이 미지원 — 화면 켜짐 이어 듣기 허용")
+            return !shown
+        }
+        return false
+    }
 
     /** 속삭이 받아쓴 말이 왔다. */
     fun heard(ctx: Context, text: String) {
@@ -583,16 +612,21 @@ object Conversation {
             return
         }
         val rawDetail = next.detail
-        val needSummary = next.kind == Notice.Kind.DONE &&
-            !next.jarvis &&
+        val isBlocked = next.kind == Notice.Kind.BLOCKED
+        val needSummary = !next.jarvis &&
             !silent &&
-            Watch.summary(app) &&
+            (isBlocked || Watch.summary(app)) &&
             !rawDetail.isNullOrBlank() &&
             next.summary == null
         if (needSummary) {
-            val direct = NoticeSummary.shortDirectSummary(rawDetail!!)
+            val direct = NoticeSummary.shortDirectSummary(rawDetail!!, isBlocked = isBlocked)
             if (direct != null) {
                 speakAnnouncement(app, next.copy(summary = direct), silent = false)
+                return
+            }
+            if (isBlocked && !Watch.summary(app)) {
+                val excerpt = NoticeSummary.fallbackBlockedExcerpt(rawDetail).orEmpty()
+                speakAnnouncement(app, next.copy(summary = excerpt), silent = false)
                 return
             }
             val gen = ++announceGen
@@ -602,9 +636,10 @@ object Conversation {
             val startedAt = SystemClock.elapsedRealtime()
             thread(name = "jarvis-watch-summary") {
                 val result = runCatching {
-                    NoticeSummary.summarize(rawDetail, GeminiVoice.availableCredentials(app))
+                    NoticeSummary.summarize(rawDetail, GeminiVoice.availableCredentials(app), isBlocked = isBlocked)
                 }.getOrElse {
-                    NoticeSummary.Result(NoticeSummary.fallbackExcerpt(rawDetail), NoticeSummary.Source.FALLBACK, note = it.javaClass.simpleName)
+                    val fb = if (isBlocked) NoticeSummary.fallbackBlockedExcerpt(rawDetail) else NoticeSummary.fallbackExcerpt(rawDetail)
+                    NoticeSummary.Result(fb, NoticeSummary.Source.FALLBACK, note = it.javaClass.simpleName)
                 }
                 val elapsedMs = SystemClock.elapsedRealtime() - startedAt
                 main.post {
@@ -676,23 +711,23 @@ object Conversation {
         val gen = ++readSessionGen
         summarizingSessionRead = false
         val isBlocked = session.status == HudSession.Status.BLOCKED || !session.waitingFor.isNullOrBlank()
-        val rawReply = session.lastReply?.trim()?.ifBlank { null }
+        val rawDetail = if (isBlocked) session.waitingFor?.trim()?.ifBlank { null } else session.lastReply?.trim()?.ifBlank { null }
+        val kind = if (isBlocked) Notice.Kind.BLOCKED else Notice.Kind.DONE
         Diagnostics.log(app, "▶ 세션 터치 읽기: ${session.id.ifBlank { session.name }} (${session.status})")
-        if (isBlocked) {
+        if (rawDetail == null) {
             val text = Announcer.sessionReadPhrase(session)
-            speakTappedSession(app, text, kind = Notice.Kind.BLOCKED, rawDetail = session.waitingFor)
+            if (isBlocked) {
+                speakTappedSession(app, text, kind = Notice.Kind.BLOCKED, rawDetail = null)
+            } else {
+                say(app, text, silent = false, lead = null, followUp = false, allowDuplicate = true)
+                keepAwake(app)
+            }
             return
         }
-        if (rawReply == null) {
-            val text = Announcer.sessionReadPhrase(session)
-            say(app, text, silent = false, lead = null, followUp = false, allowDuplicate = true)
-            keepAwake(app)
-            return
-        }
-        val direct = NoticeSummary.shortDirectSummary(rawReply)
+        val direct = NoticeSummary.shortDirectSummary(rawDetail, isBlocked = isBlocked)
         if (direct != null) {
             val text = Announcer.sessionReadPhrase(session, direct)
-            speakTappedSession(app, text, kind = Notice.Kind.DONE, rawDetail = rawReply)
+            speakTappedSession(app, text, kind = kind, rawDetail = rawDetail)
             return
         }
         summarizingSessionRead = true
@@ -700,9 +735,10 @@ object Conversation {
         val startedAt = SystemClock.elapsedRealtime()
         thread(name = "jarvis-session-read-summary") {
             val result = runCatching {
-                NoticeSummary.summarize(rawReply, GeminiVoice.availableCredentials(app))
+                NoticeSummary.summarize(rawDetail, GeminiVoice.availableCredentials(app), isBlocked = isBlocked)
             }.getOrElse {
-                NoticeSummary.Result(NoticeSummary.fallbackExcerpt(rawReply), NoticeSummary.Source.FALLBACK, note = it.javaClass.simpleName)
+                val fb = if (isBlocked) NoticeSummary.fallbackBlockedExcerpt(rawDetail) else NoticeSummary.fallbackExcerpt(rawDetail)
+                NoticeSummary.Result(fb, NoticeSummary.Source.FALLBACK, note = it.javaClass.simpleName)
             }
             val elapsedMs = SystemClock.elapsedRealtime() - startedAt
             main.post {
@@ -723,7 +759,7 @@ object Conversation {
                 }
                 Diagnostics.log(app, "· 세션 터치 요약 ${session.id.ifBlank { "-" }} ($tag)")
                 val text = Announcer.sessionReadPhrase(session, result.text)
-                speakTappedSession(app, text, kind = Notice.Kind.DONE, rawDetail = rawReply)
+                speakTappedSession(app, text, kind = kind, rawDetail = rawDetail)
             }
         }
     }
@@ -782,13 +818,14 @@ object Conversation {
                 spokenText = text,
                 rawDetail = next.detail,
             )
+            val handsFree = prepareAnnouncementFollowUpHandsFree(app, candidateFollowUp)
             say(
                 app,
                 text,
                 silent = false,
                 lead = null,
                 followUp = candidateFollowUp,
-                handsFree = candidateFollowUp && bluetoothAudioConnected(app),
+                handsFree = handsFree,
                 fromAnnouncement = true,
                 isQuestion = candidateFollowUp,
                 deferOnFocusBusy = true,
@@ -893,7 +930,7 @@ object Conversation {
                 text,
                 silent = silent,
                 followUp = askFollowUp,
-                handsFree = askFollowUp && bluetoothAudioConnected(app),
+                handsFree = prepareAnnouncementFollowUpHandsFree(app, askFollowUp),
                 closing = parsed.closing,
                 fromAnnouncement = askFollowUp,
                 isQuestion = askFollowUp,

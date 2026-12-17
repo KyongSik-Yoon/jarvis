@@ -266,4 +266,56 @@ class AnnouncerTest {
         assertEquals(listOf("wE0:p1 DONE"), kinds(straightIdle.notices))
         assertTrue(straightIdle.invalidatedIds.isEmpty())
     }
+
+    @Test
+    fun BLOCKED_질문의_선택지와_추가_질문_건수를_함께_추출하고_요약을_우선_읽는다() {
+        val a = Announcer()
+        a.feed("snapshot", snapshot(agent("a", "working"), agent("b", "working")))
+        val options = JSONArray()
+            .put(JSONObject().put("label", "테일넷 전용"))
+            .put(JSONObject().put("label", "전체 공개"))
+        val claudeAsk = agent("a", "blocked").put(
+            "pending",
+            JSONObject().put("tool", "AskUserQuestion").put("asksUser", true).put(
+                "questions",
+                JSONArray()
+                    .put(JSONObject().put("question", "공개 범위를 어떻게 설정할까요?").put("options", options))
+                    .put(JSONObject().put("question", "포트 번호는 몇 번으로 할까요?")),
+            ),
+        )
+        val agyAsk = agent("b", "blocked").put(
+            "ask",
+            JSONObject().put("card", 1).put(
+                "questions",
+                JSONArray().put(
+                    JSONObject().put("question", "어느 방식으로 진행할까요?").put("options", options),
+                ),
+            ),
+        )
+        val notices = a.feed("patch", patch(listOf("a", "b"), claudeAsk, agyAsk))
+        assertEquals(
+            "공개 범위를 어떻게 설정할까요? 선택지는 1번 테일넷 전용, 2번 전체 공개입니다. 외 질문 1건이 더 있습니다.",
+            notices[0].detail,
+        )
+        assertEquals(
+            "어느 방식으로 진행할까요? 선택지는 1번 테일넷 전용, 2번 전체 공개입니다.",
+            notices[1].detail,
+        )
+
+        // 준비된 요약이 있으면 BLOCKED 도 요약을 우선 사용한다.
+        val summarized = notices[0].copy(summary = "공개 범위를 정할까요? 1번 테일넷 전용, 2번 전체 공개입니다.")
+        assertEquals(
+            "agent-world의 claude-1, 확인을 기다립니다. 공개 범위를 정할까요? 1번 테일넷 전용, 2번 전체 공개입니다.",
+            Announcer.phrase(listOf(summarized)),
+        )
+
+        // 요약 없이 긴 원문으로 phrase 를 직접 불러도 이하 생략 대신 끝 질문과 선택지를 보존한다.
+        val longDetail = "현재 CI 러너 2번 서버의 디스크가 3일 만에 43GB가 새로 쌓여 가득 찼고 크론탭은 일요일마다 정상 동작 중입니다. " +
+            "캐시 정리 정책을 어떤 방향으로 수정할까요? 선택지는 1번 주기 단축, 2번 대상 축소입니다."
+        val spoken = Announcer.phrase(listOf(blocked("jarvis", "worker-1", longDetail, title = "릴리즈 배포 영문화")))
+        assertTrue(!spoken.contains("이하 생략"))
+        assertTrue(spoken.contains("어떤 방향으로 수정할까요?"))
+        assertTrue(spoken.contains("1번 주기 단축"))
+        assertTrue(spoken.contains("2번 대상 축소"))
+    }
 }
