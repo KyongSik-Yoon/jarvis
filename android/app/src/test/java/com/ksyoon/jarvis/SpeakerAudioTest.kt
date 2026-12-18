@@ -123,18 +123,12 @@ class SpeakerAudioTest {
         assertEquals(A2dpSettleProfile.CAR, SpeakerAudio.settleProfileFor(isCarUiMode = false, bluetoothDeviceNames = listOf("EV6")))
         assertEquals(A2dpSettleProfile.CAR, SpeakerAudio.settleProfileFor(isCarUiMode = false, bluetoothDeviceNames = listOf("KIA MOTORS")))
         assertEquals(A2dpSettleProfile.CAR, SpeakerAudio.settleProfileFor(isCarUiMode = false, bluetoothDeviceNames = listOf("My Car")))
-        assertEquals(A2dpSettleProfile.CAR, SpeakerAudio.settleProfileFor(isCarUiMode = false, bluetoothDeviceNames = listOf("쏘렌토 하이브리드")))
-        assertEquals(A2dpSettleProfile.CAR, SpeakerAudio.settleProfileFor(isCarUiMode = false, bluetoothDeviceNames = listOf("제네시스 GV80")))
-        assertEquals(A2dpSettleProfile.CAR, SpeakerAudio.settleProfileFor(isCarUiMode = false, bluetoothDeviceNames = listOf("내 차량 블루투스")))
-        assertEquals(A2dpSettleProfile.CAR, SpeakerAudio.settleProfileFor(isCarUiMode = false, bluetoothDeviceNames = listOf("Carlinkit-4A12")))
-        assertEquals(A2dpSettleProfile.CAR, SpeakerAudio.settleProfileFor(isCarUiMode = false, bluetoothDeviceNames = listOf("Model Y")))
         assertEquals(A2dpSettleProfile.CAR, SpeakerAudio.settleProfileFor(isCarUiMode = true, bluetoothDeviceNames = listOf("Unknown BT")))
 
         // 일반 이어폰 및 "car" 부분 문자열이 들어간 이름은 오탐하지 않고 HEADSET 프로필을 쓴다.
         assertEquals(A2dpSettleProfile.HEADSET, SpeakerAudio.settleProfileFor(isCarUiMode = false, bluetoothDeviceNames = listOf("soundcore C50i")))
         assertEquals(A2dpSettleProfile.HEADSET, SpeakerAudio.settleProfileFor(isCarUiMode = false, bluetoothDeviceNames = listOf("Galaxy Buds3 Pro")))
         assertEquals(A2dpSettleProfile.HEADSET, SpeakerAudio.settleProfileFor(isCarUiMode = false, bluetoothDeviceNames = listOf("Oscar Buds")))
-        assertEquals(A2dpSettleProfile.HEADSET, SpeakerAudio.settleProfileFor(isCarUiMode = false, bluetoothDeviceNames = listOf("AirPods Pro")))
 
         // HEADSET 프로필은 A2DP 확인 후 120ms & 전체 220ms 만에 즉시 READY (차량의 900ms 를 기다리지 않는다).
         val a2dpRestored = AudioRouteSnapshot(

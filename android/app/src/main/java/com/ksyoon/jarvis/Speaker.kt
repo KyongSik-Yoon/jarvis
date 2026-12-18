@@ -47,8 +47,8 @@ enum class A2dpSettleProfile(
     val postA2dpMs: Long,
     val maxWaitMs: Long,
 ) {
-    /** 일반 블루투스 이어폰·헤드셋: 전환이 빠르되 HFP→A2DP 지연 시 무음 시작을 막을 상한(1.2초)을 둔다. */
-    HEADSET("이어폰", minTotalMs = 220L, postA2dpMs = 120L, maxWaitMs = 1_200L),
+    /** 일반 블루투스 이어폰·헤드셋: 전환이 빨라 최소한의 안정화만 기다린다. */
+    HEADSET("이어폰", minTotalMs = 220L, postA2dpMs = 120L, maxWaitMs = 650L),
     /** 차량 헤드유닛(HFP→A2DP 전환 및 앰프 언뮤트가 느림): 넉넉한 안정화 여유를 둔다. */
     CAR("차량", minTotalMs = 900L, postA2dpMs = 650L, maxWaitMs = 2_000L),
 }
@@ -92,20 +92,15 @@ object SpeakerAudio {
     const val SCO_SETTLE_POST_A2DP_MS: Long = 650L
     const val SCO_SETTLE_MAX_MS: Long = 2_000L
 
-    /** 차량 블루투스 헤드유닛 영문 이름 판별 패턴(단어 경계 기준, 이어폰 오탐 방지). */
+    /** 차량 블루투스 헤드유닛 이름 판별 패턴(단어 경계 기준, 이어폰 오탐 방지). */
     private val CAR_DEVICE_REGEX = Regex(
-        """(?i)(?:^|[\s\-_/])(?:kia|ev\d|hyundai|genesis|gv\d{2}|g\d{2}|ioniq|staria|palisade|sorento|sportage|carnival|santafe|tucson|avante|sonata|grandeur|casper|k[35789]|niro|kona|ray|morning|seltos|qm\d|sm\d|xm\d|torres|tivoli|rexton|korando|spark|malibu|trax|trailblazer|car|mycar|auto|carplay|handsfree|handsfreelink|bluelink|uvo|carlinkit|aawireless|ottocast|mstick|bmw|benz|mercedes|audi|volvo|tesla|model\s*[3syx]|cybertruck|porsche|taycan|cayenne|macan|panamera|lexus|toyota|honda|ford|chevrolet|renault|kgm|ssangyong|volkswagen|vw|mini|jeep|subaru|mazda|nissan|polestar)(?:$|[\s\-_/])""",
-    )
-
-    /** 차량 블루투스 헤드유닛 한글 이름 판별 패턴. */
-    private val CAR_DEVICE_KO_REGEX = Regex(
-        """현대|기아|제네시스|아반떼|소나타|쏘나타|그랜저|싼타페|쏘렌토|투싼|스포티지|카니발|팰리세이드|아이오닉|스타리아|코나|니로|셀토스|캐스퍼|모닝|레이|토레스|티볼리|렉스턴|코란도|테슬라|벤츠|메르세데스|아우디|볼보|포르쉐|렉서스|폭스바겐|쌍용|르노|쉐보레|차량|자동차|블루링크|유보""",
+        """(?i)(?:^|[\s\-_/])(?:kia|ev\d|hyundai|genesis|gv\d{2}|g\d{2}|ioniq|palisade|sorento|sportage|carnival|santafe|tucson|avante|sonata|grandeur|casper|k[35789]|niro|kona|ray|morning|seltos|car|auto|carplay|handsfree|handsfreelink|bmw|benz|mercedes|audi|volvo|tesla|porsche|lexus|toyota|honda|ford|chevrolet|renault|kgm|ssangyong|volkswagen|vw|mini|jeep|subaru|mazda|nissan|polestar)(?:$|[\s\-_/])""",
     )
 
     fun isCarAudioDeviceName(name: String?): Boolean {
         val trimmed = name?.trim().orEmpty()
         if (trimmed.isEmpty()) return false
-        return CAR_DEVICE_REGEX.containsMatchIn(trimmed) || CAR_DEVICE_KO_REGEX.containsMatchIn(trimmed)
+        return CAR_DEVICE_REGEX.containsMatchIn(trimmed)
     }
 
     /** 차량 UI 모드이거나 연결된 블루투스 오디오 기기 이름이 차량 헤드유닛이면 [A2dpSettleProfile.CAR], 아니면 [A2dpSettleProfile.HEADSET]. */
@@ -280,15 +275,12 @@ object Speaker {
         return AudioRouteSnapshot(mode, commType, hasA2dp, mediaTargets)
     }
 
-    /** 현재 기기가 차량 UI 모드(Android Auto·차량 도크 등)인지 확인한다. */
-    internal fun isCarUiMode(ctx: Context): Boolean = runCatching {
-        ctx.applicationContext.getSystemService(UiModeManager::class.java)?.currentModeType == Configuration.UI_MODE_TYPE_CAR
-    }.getOrDefault(false)
-
     /** 현재 연결된 블루투스 출력 기기 이름과 차량 UI 모드로 안정화 프로필(차량 vs 이어폰)을 고른다. */
     private fun currentSettleProfile(ctx: Context): A2dpSettleProfile {
         val app = ctx.applicationContext
-        val isCarUi = isCarUiMode(app)
+        val isCarUi = runCatching {
+            app.getSystemService(UiModeManager::class.java)?.currentModeType == Configuration.UI_MODE_TYPE_CAR
+        }.getOrDefault(false)
         val btNames = runCatching {
             val am = app.getSystemService(AudioManager::class.java) ?: return@runCatching emptyList()
             am.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
@@ -535,7 +527,6 @@ object Speaker {
             if (e == Earcon.THINKING) Diagnostics.log(ctx, "· earcon ${e.name} (소리 없이)")
             return
         }
-        WakeWordService.suspendMicNow()
         val pcm = pcm.getOrPut(e) { Earcons.render(e) }
         runCatching {
             val track = AudioTrack.Builder()

@@ -165,7 +165,6 @@ class DiagnosticsActivity : Activity() {
             }}\n호출어: ${when {
                 !WakeWordService.running -> "꺼짐"
                 WakeWordService.micPaused -> "일시중지"
-                WakeWordService.routedDeviceLabel.isNotEmpty() -> "대기 중 (${WakeWordService.routedDeviceLabel}, 기준 ${"%.2f".format(WakeWordService.effectiveThreshold)})"
                 else -> "대기 중"
             }}   이어듣기: ${if (Conversation.followUp(this@DiagnosticsActivity)) "켜짐" else "꺼짐"}   되읽기: ${if (Conversation.readBack(this@DiagnosticsActivity)) "켜짐" else "꺼짐"}")
         }

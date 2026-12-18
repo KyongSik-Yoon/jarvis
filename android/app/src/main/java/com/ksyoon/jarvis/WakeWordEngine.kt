@@ -1,8 +1,5 @@
 package com.ksyoon.jarvis
 
-import android.media.AudioDeviceInfo
-import android.media.AudioManager
-import android.media.MediaRecorder
 import org.tensorflow.lite.DataType
 import org.tensorflow.lite.Interpreter
 import java.nio.ByteBuffer
@@ -40,30 +37,6 @@ object WakeWordPolicy {
         return excludedTokens.any { token -> token.isNotEmpty() && name.contains(token, ignoreCase = true) }
     }
 
-    /**
-     * 차량 블루투스 헤드유닛이나 차량 UI 모드인지 판별한다.
-     * 차량에서 HFP/SCO 통신 모드를 상시 점유하면 차량 A2DP 미디어 출력이 뮤트·충돌하므로 자동 제외하고 폰 내장 마이크를 유지한다.
-     */
-    fun isCarBluetoothAutoExcluded(
-        productName: String?,
-        isCarUiMode: Boolean = false,
-        carOutputConnected: Boolean = false,
-    ): Boolean {
-        if (isCarUiMode) return true
-        if (SpeakerAudio.isCarAudioDeviceName(productName)) return true
-        // 입력 장치 productName 이 비어 있는 일부 차량 헤드유닛은 연결된 차량 A2DP 출력 존재 여부로 보완 판정한다.
-        return productName.isNullOrBlank() && carOutputConnected
-    }
-
-    /** 수동 제외 목록 또는 차량 블루투스 자동 제외 대상이면 true. */
-    fun shouldExcludeBluetoothDevice(
-        productName: String?,
-        excludedTokens: Set<String>,
-        isCarUiMode: Boolean = false,
-        carOutputConnected: Boolean = false,
-    ): Boolean = isCarBluetoothAutoExcluded(productName, isCarUiMode, carOutputConnected) ||
-        isBluetoothDeviceExcluded(productName, excludedTokens)
-
     /** 제외 기기 문자열에 새 기기 이름을 중복 없이 덧붙인다. */
     fun appendExcludedBluetoothDevice(raw: String?, productName: String): String {
         val clean = productName.trim()
@@ -73,7 +46,7 @@ object WakeWordPolicy {
         return (existing + clean).joinToString(", ")
     }
 
-    /** 블루투스 이어폰 마이크로 호출어를 대기할 조건(옵션 켬 + 권한 보유 + 쿨다운 아님 + 이어폰 연결 + 음악/통화 아님 + 대화 비활성). */
+    /** 블루투스 이어폰 마이크로 호출어를 대기할 조건(옵션 켬 + 이어폰 연결 + 음악/통화 아님 + 대화 비활성). */
     fun shouldUseBluetoothMic(
         bluetoothOption: Boolean,
         bluetoothConnected: Boolean,
@@ -82,12 +55,8 @@ object WakeWordPolicy {
         hudIdle: Boolean,
         listening: Boolean,
         speakerBusy: Boolean,
-        hasBluetoothPermission: Boolean = true,
-        btCommCoolingDown: Boolean = false,
-        conversationBusy: Boolean = false,
-    ): Boolean = bluetoothOption && hasBluetoothPermission && !btCommCoolingDown &&
-        bluetoothConnected && !mediaActive && !inCall &&
-        hudIdle && !listening && !speakerBusy && !conversationBusy
+    ): Boolean = bluetoothOption && bluetoothConnected && !mediaActive && !inCall &&
+        hudIdle && !listening && !speakerBusy
 
     fun shouldListenMic(
         mode: WakeWordMode,
@@ -97,9 +66,8 @@ object WakeWordPolicy {
         listening: Boolean,
         speakerBusy: Boolean,
         bluetoothWakeActive: Boolean = false,
-        conversationBusy: Boolean = false,
     ): Boolean {
-        if (!hudIdle || listening || speakerBusy || conversationBusy) return false
+        if (!hudIdle || listening || speakerBusy) return false
         if (bluetoothWakeActive) return true
         return when (mode) {
             WakeWordMode.ALWAYS -> true
@@ -121,92 +89,6 @@ object WakeWordPolicy {
             WakeWordMode.CHARGING_ONLY -> charging
         }
     )
-
-    /** AudioDeviceInfo 타입이 블루투스(SCO/BLE) 마이크인지 판별한다. */
-    fun isBluetoothInputType(type: Int): Boolean =
-        type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO || type == AudioDeviceInfo.TYPE_BLE_HEADSET
-
-    /** AudioDeviceInfo 타입이 유선·USB-C 헤드셋 마이크인지 판별한다(통신 모드 전환·음질 저하 없음). */
-    fun isWiredExternalInputType(type: Int): Boolean =
-        type == AudioDeviceInfo.TYPE_USB_HEADSET ||
-            type == AudioDeviceInfo.TYPE_USB_DEVICE ||
-            type == AudioDeviceInfo.TYPE_WIRED_HEADSET
-
-    /** AudioDeviceInfo 타입이 블루투스·USB·유선 등 외부 마이크인지 판별한다. */
-    fun isExternalInputType(type: Int): Boolean =
-        isBluetoothInputType(type) ||
-            isWiredExternalInputType(type) ||
-            type == AudioDeviceInfo.TYPE_LINE_ANALOG ||
-            type == AudioDeviceInfo.TYPE_LINE_DIGITAL
-
-    /**
-     * 외부 마이크 라우팅 시 사용할 [MediaRecorder.AudioSource]를 선택한다(openWispr 검증 규칙).
-     * 블루투스 SCO/BLE는 `MODE_IN_COMMUNICATION` + `setCommunicationDevice()`와 짝을 이루는
-     * `VOICE_COMMUNICATION`이어야 헤드셋 마이크로 라우팅된다.
-     */
-    fun audioSourceForInput(deviceType: Int?, btCommActive: Boolean): Int =
-        if (btCommActive && deviceType != null && isBluetoothInputType(deviceType)) {
-            MediaRecorder.AudioSource.VOICE_COMMUNICATION
-        } else {
-            MediaRecorder.AudioSource.VOICE_RECOGNITION
-        }
-
-    /**
-     * 블루투스 통신 세션 종료 시 복구할 [AudioManager] 모드를 결정한다.
-     * 실제 전화 통화 중이 아니라면 진입 시 이미 `MODE_IN_COMMUNICATION`이었더라도 `MODE_NORMAL`로 복구해 고착을 막는다.
-     */
-    fun restoreAudioModeFor(savedMode: Int?): Int? = when (savedMode) {
-        AudioManager.MODE_IN_CALL,
-        AudioManager.MODE_RINGTONE,
-        AudioManager.MODE_CALL_SCREENING,
-        -> null
-        else -> AudioManager.MODE_NORMAL
-    }
-
-    /**
-     * 블루투스 SCO/BLE 협대역(8/16 kHz)·저음량 경로에서 `microWakeWord v2` 호출어 감지 임계값을 보정한다.
-     * 풀밴드(내장·유선/USB)는 설정값 그대로 쓰고, 블루투스 라우팅 시 [BT_THRESHOLD_RELAX] 만큼 완화한다.
-     */
-    fun effectiveThreshold(baseThreshold: Float, bluetoothRouted: Boolean): Float {
-        val clamped = baseThreshold.coerceIn(WakeWordDetector.MIN_THRESHOLD, WakeWordDetector.MAX_THRESHOLD)
-        if (!bluetoothRouted) return clamped
-        return (clamped - BT_THRESHOLD_RELAX).coerceIn(WakeWordDetector.MIN_THRESHOLD, WakeWordDetector.MAX_THRESHOLD)
-    }
-
-    /** 블루투스 SCO/BLE 협대역 경로에서 `vad.tflite` 컷오프를 완화해 실제 음성이 잘리지 않게 한다. */
-    fun effectiveVadCutoff(baseVadCutoff: Float, bluetoothRouted: Boolean): Float =
-        if (bluetoothRouted) minOf(baseVadCutoff, BT_VAD_CUTOFF) else baseVadCutoff
-
-    /** 블루투스 이어폰 마이크의 낮은 입력 레벨을 감안해 에너지 게이트 기준을 조정한다. */
-    fun effectiveSilencePeak(bluetoothRouted: Boolean): Int =
-        if (bluetoothRouted) BT_SILENCE_PEAK else WakeWordEngine.SILENCE_PEAK
-
-    /** AudioDeviceInfo 타입과 이름을 진단 로그·UI용 한 줄 문자열로 변환한다. */
-    fun formatDevice(type: Int?, productName: String?): String {
-        val typeName = when (type) {
-            null -> "unknown"
-            AudioDeviceInfo.TYPE_BUILTIN_MIC -> "builtin_mic"
-            AudioDeviceInfo.TYPE_WIRED_HEADSET -> "wired_headset"
-            AudioDeviceInfo.TYPE_BLUETOOTH_SCO -> "bt_sco"
-            AudioDeviceInfo.TYPE_BLE_HEADSET -> "ble_headset"
-            AudioDeviceInfo.TYPE_USB_DEVICE -> "usb_device"
-            AudioDeviceInfo.TYPE_USB_HEADSET -> "usb_headset"
-            AudioDeviceInfo.TYPE_LINE_ANALOG -> "line_analog"
-            AudioDeviceInfo.TYPE_LINE_DIGITAL -> "line_digital"
-            else -> "type_$type"
-        }
-        val name = productName?.trim().orEmpty()
-        return if (name.isNotEmpty() && type != AudioDeviceInfo.TYPE_BUILTIN_MIC) "$typeName($name)" else typeName
-    }
-
-    /** 블루투스 SCO/BLE 협대역 보정치(기본 0.97 → 0.85). */
-    const val BT_THRESHOLD_RELAX = 0.12f
-
-    /** 블루투스 SCO/BLE 협대역 VAD 컷오프(기본 0.50 → 0.35). */
-    const val BT_VAD_CUTOFF = 0.35f
-
-    /** 블루투스 SCO/BLE 저음량 입력용 무음 피크 기준(약 -55 dBFS, 기본 120). */
-    const val BT_SILENCE_PEAK = 60
 }
 
 /**
@@ -249,18 +131,13 @@ class WakeWordDetector(
 
     /**
      * 새 추론 결과([score], 0..1)와 VAD 통과 여부([vadPassed])를 넣는다.
-     * 워밍업이 끝났고 쿨다운 밖에서 VAD 통과 + [score] >= [effectiveThreshold] 이면 true.
+     * 워밍업이 끝났고 쿨다운 밖에서 VAD 통과 + [score] >= [threshold] 이면 true.
      */
-    fun feed(
-        score: Float,
-        nowMs: Long,
-        vadPassed: Boolean = true,
-        effectiveThreshold: Float = threshold,
-    ): Boolean {
+    fun feed(score: Float, nowMs: Long, vadPassed: Boolean = true): Boolean {
         updates++
         if (updates < warmupUpdates) return false
         if (lastTriggerAt != Long.MIN_VALUE && nowMs - lastTriggerAt < cooldownMs) return false
-        if (vadPassed && score >= effectiveThreshold) {
+        if (vadPassed && score >= threshold) {
             lastTriggerAt = nowMs
             updates = 0
             return true
@@ -356,13 +233,12 @@ class LiteRtStreamingModel(modelBytes: ByteArray) : StreamingTfliteModel {
             put(modelBytes)
             rewind()
         }
-    private var interpreter: Interpreter
+    private var interpreter: Interpreter = createInterpreter()
     override val stride: Int
     private val inputBuffer: ByteBuffer
     private val outputBuffer: ByteBuffer = ByteBuffer.allocateDirect(1).order(ByteOrder.nativeOrder())
 
     init {
-        interpreter = createInterpreter()
         val inTensor = interpreter.getInputTensor(0)
         val inShape = inTensor.shape()
         require(inShape.size == 3 && inShape[0] == 1 && inShape[2] == WakeWordEngine.FEATURE_SIZE) {
@@ -385,13 +261,12 @@ class LiteRtStreamingModel(modelBytes: ByteArray) : StreamingTfliteModel {
     }
 
     private fun createInterpreter(): Interpreter {
-        modelBuffer.rewind()
         val opts = Interpreter.Options().apply {
             // 상시 대기 시 멀티코어 스핀을 막기 위해 싱글 스레드 + XNNPACK 으로 고정한다.
             setNumThreads(1)
             setUseXNNPACK(true)
         }
-        return Interpreter(modelBuffer, opts)
+        return Interpreter(modelBuffer.duplicate().apply { rewind() }, opts)
     }
 
     override fun invoke(inputInt8: ByteArray): Int {
@@ -405,9 +280,9 @@ class LiteRtStreamingModel(modelBytes: ByteArray) : StreamingTfliteModel {
     }
 
     /**
-     * microWakeWord v2 스트리밍 상태 텐서(VarHandle)는 `CALL_ONCE` 서브그래프가 INT8 zero-point(-128)로 초기화한다.
-     * `resetVariableTensors()`는 0x00(0)으로 덮어써 무음에서 score=1.00 오감지를 유발하므로,
-     * 이미 메모리에 있는 초소형 모델 버퍼(34~52 KB)에서 인터프리터를 재생성해 `CALL_ONCE`를 다시 실행시킨다.
+     * microWakeWord v2 모델의 스트리밍 상태 텐서(INT8) 초기값은 0 이 아니라 -128(zero_point)이다.
+     * `resetVariableTensors()`는 모든 바이트를 0x00(0)으로 덮어써 무음에서 1.00 오감지를 유발하므로,
+     * 메모리 버퍼(34~52 KB)에서 인터프리터를 재생성해 모델의 `CALL_ONCE` 초기값(-128)을 정확히 복원한다.
      */
     override fun reset() {
         val old = interpreter
@@ -435,9 +310,8 @@ class WakeWordEngine(
     private val wakeModel: StreamingTfliteModel,
     private val vadModel: StreamingTfliteModel? = null,
     private val energyGate: Boolean = true,
-    @Volatile var vadCutoff: Float = WakeWordDetector.VAD_THRESHOLD,
+    private val vadCutoff: Float = WakeWordDetector.VAD_THRESHOLD,
     slidingWindowSize: Int = WakeWordDetector.SLIDING_WINDOW_SIZE,
-    @Volatile var silencePeak: Int = SILENCE_PEAK,
 ) : AutoCloseable {
     constructor(
         wakeModelBytes: ByteArray,
@@ -470,10 +344,6 @@ class WakeWordEngine(
     var inferenceUpdated: Boolean = false
         private set
 
-    /** 최신 청크의 16비트 PCM 절대 피크값(진단용). */
-    var lastInputPeak: Int = 0
-        private set
-
     /** 최신 슬라이딩 윈도우 VAD 평균 확률(0..1, VAD 모델이 없으면 1.0). */
     var lastVadScore: Float = if (vadModel == null) 1f else 0f
         private set
@@ -487,7 +357,6 @@ class WakeWordEngine(
         gatedStateCleared = false
         skippedByGate = false
         inferenceUpdated = false
-        lastInputPeak = 0
         resetStreamingState()
     }
 
@@ -508,14 +377,13 @@ class WakeWordEngine(
     fun process(pcm: ShortArray): Float {
         require(pcm.size == CHUNK_SAMPLES) { "expected $CHUNK_SAMPLES samples, got ${pcm.size}" }
 
-        var peak = 0
-        for (i in 0 until CHUNK_SAMPLES) {
-            val a = abs(pcm[i].toInt())
-            if (a > peak) peak = a
-        }
-        lastInputPeak = peak
         if (energyGate) {
-            if (peak < silencePeak) {
+            var peak = 0
+            for (i in 0 until CHUNK_SAMPLES) {
+                val a = abs(pcm[i].toInt())
+                if (a > peak) peak = a
+            }
+            if (peak < SILENCE_PEAK) {
                 silentChunks++
                 if (silentChunks > SILENT_GRACE_CHUNKS) {
                     if (!gatedStateCleared) {

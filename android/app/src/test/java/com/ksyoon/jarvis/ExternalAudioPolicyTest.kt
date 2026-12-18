@@ -17,11 +17,6 @@ class ExternalAudioPolicyTest {
         assertEquals("다른 앱 마이크 사용 중", ExternalAudioPolicy.busyReason(AudioManager.MODE_NORMAL, hasExternalRecording = true))
         // 일반 미디어 재생(음악·팟캐스트 등)은 MODE_NORMAL + 외부 마이크 미사용이므로 덕킹 재생을 허용한다.
         assertNull(ExternalAudioPolicy.busyReason(AudioManager.MODE_NORMAL, hasExternalRecording = false))
-        // 자비스 호출어 대기가 스스로 MODE_IN_COMMUNICATION 을 잡은 상태는 외부 점유로 오판하지 않는다.
-        assertNull(ExternalAudioPolicy.busyReason(AudioManager.MODE_IN_COMMUNICATION, hasExternalRecording = false, ownCommunicationMode = true))
-        // 단, 자비스 통신 모드 중에도 실제 통화나 타 앱 녹음이 있으면 여전히 보류한다.
-        assertEquals("전화 통화 중", ExternalAudioPolicy.busyReason(AudioManager.MODE_IN_CALL, hasExternalRecording = false, ownCommunicationMode = true))
-        assertEquals("다른 앱 마이크 사용 중", ExternalAudioPolicy.busyReason(AudioManager.MODE_IN_COMMUNICATION, hasExternalRecording = true, ownCommunicationMode = true))
     }
 
     @Test
@@ -48,23 +43,6 @@ class ExternalAudioPolicyTest {
         val externalOnly = listOf(ExternalAudioPolicy.RecordingEntry(sessionId = 105, silenced = false))
         assertTrue(ExternalAudioPolicy.hasExternalRecording(externalOnly, ownSessionId = AudioManager.AUDIO_SESSION_ID_GENERATE))
         assertFalse(ExternalAudioPolicy.hasExternalRecording(emptyList(), ownSessionId = AudioManager.AUDIO_SESSION_ID_GENERATE))
-
-        // 호출어 대기 해제 직후 유예 구간에는 방금 닫은 자비스 세션 ID(recentOwnSessionId)를 타 앱 녹음으로 오탐하지 않는다.
-        assertFalse(
-            ExternalAudioPolicy.hasExternalRecording(
-                ownOnly,
-                ownSessionId = AudioManager.AUDIO_SESSION_ID_GENERATE,
-                recentOwnSessionId = ownId,
-            ),
-        )
-        // 단, 유예 중이라도 다른 앱의 녹음 세션은 여전히 감지한다.
-        assertTrue(
-            ExternalAudioPolicy.hasExternalRecording(
-                activeExternal,
-                ownSessionId = AudioManager.AUDIO_SESSION_ID_GENERATE,
-                recentOwnSessionId = ownId,
-            ),
-        )
     }
 
     @Test
