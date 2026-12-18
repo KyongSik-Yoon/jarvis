@@ -6,25 +6,129 @@ import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Test
 import java.io.File
-import java.util.Random
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 
 class WakeWordTest {
     @Test
-    fun 워밍업과_임계값과_쿨다운을_지켜_호출어를_판정한다() {
-        val d = WakeWordDetector(threshold = 0.5f, warmupChunks = 4, cooldownMs = 2_500L)
-        // 워밍업 3청크 동안은 점수가 높아도 무시한다.
-        assertFalse(d.feed(0.95f, 100L))
-        assertFalse(d.feed(0.95f, 200L))
-        assertFalse(d.feed(0.95f, 300L))
-        // 4번째 청크부터 임계값 미만은 무시, 이상이면 감지.
-        assertFalse(d.feed(0.49f, 400L))
-        assertTrue(d.feed(0.55f, 500L))
+    fun 워밍업과_VAD와_임계값과_쿨다운을_지켜_호출어를_판정한다() {
+        val d = WakeWordDetector(threshold = 0.97f, warmupUpdates = 4, cooldownMs = 2_500L)
+        // 워밍업 3회 동안은 점수가 높아도 무시한다.
+        assertFalse(d.feed(0.99f, 100L, vadPassed = true))
+        assertFalse(d.feed(0.99f, 200L, vadPassed = true))
+        assertFalse(d.feed(0.99f, 300L, vadPassed = true))
+        // 4번째부터 VAD 미통과 또는 임계값 미만은 무시한다.
+        assertFalse(d.feed(0.99f, 400L, vadPassed = false))
+        assertFalse(d.feed(0.96f, 430L, vadPassed = true))
+        // VAD 통과 + 임계값 이상이면 감지한다.
+        assertTrue(d.feed(0.97f, 500L, vadPassed = true))
         // 감지 직후에는 리셋 + 쿨다운으로 중복 트리거를 막는다.
         for (i in 1..10) {
-            assertFalse(d.feed(0.99f, 500L + i * 100L))
+            assertFalse(d.feed(1.0f, 500L + i * 100L, vadPassed = true))
         }
         // 쿨다운(2500ms)과 워밍업이 지나면 다시 감지할 수 있다.
-        assertTrue(d.feed(0.75f, 3_500L))
+        assertTrue(d.feed(0.98f, 3_500L, vadPassed = true))
+    }
+
+    @Test
+    fun 슬라이딩_윈도우_확률은_최근_5프레임_uint8_평균과_리셋을_정확히_계산한다() {
+        val w = SlidingWindowProbability(5)
+        assertEquals(0f, w.average(), 1e-6f)
+        assertEquals(0.2f, w.push(255), 1e-5f)
+        assertEquals(0.4f, w.push(255), 1e-5f)
+        assertEquals(0.6f, w.push(255), 1e-5f)
+        assertEquals(0.8f, w.push(255), 1e-5f)
+        assertEquals(1.0f, w.push(255), 1e-5f)
+        assertEquals(0.8f, w.push(0), 1e-5f)
+        w.reset()
+        assertEquals(0f, w.average(), 1e-6f)
+    }
+
+    @Test
+    fun 스트리밍_엔진은_stride_누적과_VAD_게이팅과_에너지_게이트_초기화를_정확히_수행한다() {
+        class FakeFrontend(var framesPerCall: Int = 3) : FeatureFrontend {
+            var processCalls = 0
+            var resetCalls = 0
+            override fun process(pcm: ShortArray, length: Int, outFeatures: ByteArray): Int {
+                processCalls++
+                for (i in 0 until framesPerCall * WakeWordEngine.FEATURE_SIZE) {
+                    outFeatures[i] = (i % 127).toByte()
+                }
+                return framesPerCall
+            }
+            override fun reset() { resetCalls++ }
+            override fun close() {}
+        }
+
+        class FakeModel(override val stride: Int = 3, var nextProb: Int = 0) : StreamingTfliteModel {
+            var invokeCalls = 0
+            var resetCalls = 0
+            override fun invoke(inputInt8: ByteArray): Int {
+                assertEquals(stride * WakeWordEngine.FEATURE_SIZE, inputInt8.size)
+                invokeCalls++
+                return nextProb
+            }
+            override fun reset() { resetCalls++ }
+            override fun close() {}
+        }
+
+        val fe = FakeFrontend(framesPerCall = 1)
+        val wake = FakeModel(stride = 3, nextProb = 255)
+        val vad = FakeModel(stride = 3, nextProb = 0)
+        val loud = ShortArray(WakeWordEngine.CHUNK_SAMPLES) { 2_000 }
+        val silence = ShortArray(WakeWordEngine.CHUNK_SAMPLES)
+
+        WakeWordEngine(fe, wake, vad, energyGate = true, vadCutoff = 0.50f, slidingWindowSize = 5).use { eng ->
+            // 1) stride=3 누적: 프레임 1, 2에서는 추론하지 않고 3번째에 정확히 1회 추론한다.
+            eng.process(loud)
+            assertFalse(eng.inferenceUpdated)
+            assertEquals(0, wake.invokeCalls)
+
+            eng.process(loud)
+            assertFalse(eng.inferenceUpdated)
+            assertEquals(0, wake.invokeCalls)
+
+            val s1 = eng.process(loud)
+            assertTrue(eng.inferenceUpdated)
+            assertEquals(1, wake.invokeCalls)
+            assertEquals(1, vad.invokeCalls)
+            assertEquals(0.2f, s1, 1e-5f)
+            assertFalse("VAD 점수가 0 이므로 통과하면 안 된다", eng.vadPassed)
+
+            // 2) 정상 3프레임/청크(30ms) + VAD 고확률: 슬라이딩 5회 후 평균 1.0, VAD 통과.
+            fe.framesPerCall = 3
+            vad.nextProb = 255
+            var score = 0f
+            repeat(5) { score = eng.process(loud) }
+            assertEquals(1.0f, score, 1e-5f)
+            assertTrue("VAD 평균이 0.50 을 넘었으므로 통과해야 한다", eng.vadPassed)
+
+            // 3) 에너지 게이트: 무음이 SILENT_GRACE_CHUNKS 넘게 지속되면 추론을 건너뛰고 상태를 1회 초기화한다.
+            val prevResets = wake.resetCalls
+            repeat(WakeWordEngine.SILENT_GRACE_CHUNKS) {
+                eng.process(silence)
+                assertFalse(eng.skippedByGate)
+            }
+            val invokesBeforeGate = wake.invokeCalls
+            val gatedScore = eng.process(silence)
+            assertTrue(eng.skippedByGate)
+            assertFalse(eng.inferenceUpdated)
+            assertEquals(0f, gatedScore, 1e-6f)
+            assertEquals("게이트 진입 시 모델 상태를 1회 초기화해야 한다", prevResets + 1, wake.resetCalls)
+            assertEquals(invokesBeforeGate, wake.invokeCalls)
+
+            // 추가 무음 청크에서도 중복 reset 없이 계속 건너뛴다.
+            eng.process(silence)
+            assertTrue(eng.skippedByGate)
+            assertEquals(prevResets + 1, wake.resetCalls)
+            assertEquals(invokesBeforeGate, wake.invokeCalls)
+
+            // 소리가 다시 들어오면 즉시 게이트가 열리고 추론을 재개한다.
+            eng.process(loud)
+            assertFalse(eng.skippedByGate)
+            assertTrue(eng.inferenceUpdated)
+            assertEquals(invokesBeforeGate + 1, wake.invokeCalls)
+        }
     }
 
     @Test
@@ -101,44 +205,66 @@ class WakeWordTest {
     }
 
     @Test
-    fun 실제_openWakeWord_ONNX_모델_3종이_무음과_잡음에서_정상_동작한다() {
+    fun 다운로드된_microWakeWord_v2_모델_2종이_TFLite_INT8_스트리밍_규격과_일치한다() {
         val dir = File("src/main/assets/wakeword")
-        val melFile = File(dir, "melspectrogram.onnx")
-        val embedFile = File(dir, "embedding_model.onnx")
-        val modelFile = File(dir, "hey_jarvis_v0.1.onnx")
+        val wakeFile = File(dir, "hey_jarvis.tflite")
+        val vadFile = File(dir, "vad.tflite")
         assumeTrue(
-            "호출어 ONNX 모델이 없습니다. 저장소 루트에서 ./scripts/download-wakeword-models.sh 를 먼저 실행하세요.",
-            melFile.isFile && embedFile.isFile && modelFile.isFile,
+            "호출어 TFLite 모델이 없습니다. 저장소 루트에서 ./scripts/download-wakeword-models.sh 를 먼저 실행하세요.",
+            wakeFile.isFile && vadFile.isFile,
         )
-        val mel = melFile.readBytes()
-        val embed = embedFile.readBytes()
-        val model = modelFile.readBytes()
-
-        // 1) 에너지 게이트: 무음이 20청크(1.6초) 넘으면 ONNX 추론을 건너뛴다.
-        WakeWordEngine(mel, embed, model, energyGate = true).use { engine ->
-            val silence = ShortArray(WakeWordEngine.CHUNK_SAMPLES)
-            repeat(WakeWordEngine.SILENT_GRACE_CHUNKS) {
-                val s = engine.process(silence)
-                assertFalse(engine.skippedByGate)
-                assertTrue("유효 확률 범위: $s", s in 0f..1f)
-            }
-            val gated = engine.process(silence)
-            assertTrue("무음 지속 시 에너지 게이트가 추론을 건너뛰어야 한다", engine.skippedByGate)
-            assertTrue(gated == 0f)
+        for (f in listOf(wakeFile, vadFile)) {
+            val bytes = f.readBytes()
+            assertTrue("${f.name} 크기가 비정상입니다", bytes.size > 10_000)
+            // TFLite FlatBuffer 매직 식별자 "TFL3" 확인(오프셋 4..7).
+            assertEquals("TFL3", String(bytes, 4, 4, Charsets.US_ASCII))
+            val spec = parseTfliteIoSpec(bytes)
+            assertEquals("${f.name} 입력 형상", listOf(1, 3, 40), spec.inputShape)
+            assertEquals("${f.name} 입력 타입(INT8=9)", 9, spec.inputType)
+            assertEquals("${f.name} 출력 형상", listOf(1, 1), spec.outputShape)
+            assertEquals("${f.name} 출력 타입(UINT8=3)", 3, spec.outputType)
         }
+    }
 
-        // 2) 게이트 OFF + 백색 잡음 30청크(2.4초): 3단계 텐서 형상이 맞고 오탐이 없어야 한다.
-        WakeWordEngine(mel, embed, model, energyGate = false).use { engine ->
-            val rng = Random(42)
-            val noise = ShortArray(WakeWordEngine.CHUNK_SAMPLES)
-            var maxScore = 0f
-            repeat(30) {
-                for (i in noise.indices) noise[i] = (rng.nextInt(4000) - 2000).toShort()
-                val score = engine.process(noise)
-                assertTrue("유효 확률 범위: $score", score in 0f..1f)
-                if (score > maxScore) maxScore = score
-            }
-            assertTrue("백색 잡음에서 오탐 없어야 함 (max=$maxScore)", maxScore < WakeWordDetector.DEFAULT_THRESHOLD)
+    private data class TfliteIoSpec(
+        val inputShape: List<Int>,
+        val inputType: Int,
+        val outputShape: List<Int>,
+        val outputType: Int,
+    )
+
+    /** 외부 의존성 없이 TFLite FlatBuffer 서브그래프 0 의 입출력 텐서 형상·타입을 해석한다. */
+    private fun parseTfliteIoSpec(data: ByteArray): TfliteIoSpec {
+        val bb = ByteBuffer.wrap(data).order(ByteOrder.LITTLE_ENDIAN)
+        fun fieldOff(tbl: Int, idx: Int): Int {
+            val voff = tbl - bb.getInt(tbl)
+            val vlen = bb.getShort(voff).toInt() and 0xFFFF
+            val pos = 4 + idx * 2
+            if (pos >= vlen) return 0
+            val off = bb.getShort(voff + pos).toInt() and 0xFFFF
+            return if (off == 0) 0 else tbl + off
         }
+        fun vecBase(off: Int): Pair<Int, Int> {
+            val vec = off + bb.getInt(off)
+            return (vec + 4) to bb.getInt(vec)
+        }
+        val root = bb.getInt(0)
+        val (sgBase, _) = vecBase(fieldOff(root, 2))
+        val sg0 = sgBase + bb.getInt(sgBase)
+        val (tBase, _) = vecBase(fieldOff(sg0, 0))
+        val (inBase, _) = vecBase(fieldOff(sg0, 1))
+        val (outBase, _) = vecBase(fieldOff(sg0, 2))
+        fun tensorSpec(tid: Int): Pair<List<Int>, Int> {
+            val to = tBase + tid * 4
+            val t = to + bb.getInt(to)
+            val (shBase, shN) = vecBase(fieldOff(t, 0))
+            val shape = (0 until shN).map { bb.getInt(shBase + it * 4) }
+            val tpOff = fieldOff(t, 1)
+            val tp = if (tpOff == 0) 0 else (bb.get(tpOff).toInt() and 0xFF)
+            return shape to tp
+        }
+        val (inShape, inType) = tensorSpec(bb.getInt(inBase))
+        val (outShape, outType) = tensorSpec(bb.getInt(outBase))
+        return TfliteIoSpec(inShape, inType, outShape, outType)
     }
 }

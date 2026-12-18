@@ -23,7 +23,23 @@ android {
             val abiProp = providers.gradleProperty("abi").orNull
             abiFilters += if (abiProp == "arm64") listOf("arm64-v8a") else listOf("arm64-v8a", "x86_64")
         }
+        externalNativeBuild {
+            cmake {
+                arguments += "-DCMAKE_BUILD_TYPE=Release"
+                // NDK r25 는 기본 4 KB ELF 정렬로 링크하므로 Android 16 의 16 KB 페이지 요건을 맞추기 위해 명시한다.
+                arguments += "-DCMAKE_SHARED_LINKER_FLAGS=-Wl,-z,max-page-size=16384"
+            }
+        }
     }
+
+    externalNativeBuild {
+        cmake {
+            path = file("src/main/cpp/micro_frontend/CMakeLists.txt")
+            version = "3.22.1"
+        }
+    }
+
+    ndkVersion = "25.1.8937393"
 
     // CI Release 빌드는 저장소 밖의 고정 키스토어(JARVIS_KEYSTORE_BASE64 시크릿)로 서명해 매 빌드가 덮어 설치되게 한다.
     val jarvisKeystore = System.getenv("JARVIS_KEYSTORE_FILE")
@@ -50,7 +66,7 @@ android {
 
     packaging {
         jniLibs {
-            // ONNX Runtime 네이티브(.so)를 APK 안에 압축 저장해 설치 파일 용량을 절반 이하로 줄인다.
+            // 네이티브(.so)를 APK 안에 압축 저장해 설치 파일 용량을 줄인다.
             useLegacyPackaging = true
         }
     }
@@ -67,10 +83,10 @@ android {
 }
 
 dependencies {
-    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.32.0")
+    // microWakeWord v2 INT8 .tflite 추론(16 KB 페이지 정렬 지원).
+    implementation("com.google.ai.edge.litert:litert:1.4.2")
+    implementation("com.google.ai.edge.litert:litert-api:1.4.2")
     testImplementation("junit:junit:4.13.2")
     // android.jar 의 org.json 은 JVM 테스트에서 빈 껍데기다. 진짜 구현으로 스냅샷 해석을 시험한다.
     testImplementation("org.json:json:20240303")
-    // JVM 단위 테스트에서 실제 openWakeWord ONNX 모델 3종을 직접 돌려 입출력 형상과 점수를 검증한다.
-    testImplementation("com.microsoft.onnxruntime:onnxruntime:1.32.0")
 }

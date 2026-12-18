@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
-# openWakeWord ONNX 모델 3종을 공식 GitHub 릴리스(v0.5.1)에서 내려받아 SHA-256을 검증한다.
+# ESPHome microWakeWord v2 공식 사전학습 모델(hey_jarvis + vad)을 내려받아 SHA-256을 검증한다.
 # 라이선스:
-#   - melspectrogram.onnx / embedding_model.onnx : Apache 2.0
-#   - hey_jarvis_v0.1.onnx                       : CC BY-NC-SA 4.0 (비상업적 용도)
+#   - hey_jarvis.tflite / vad.tflite : Apache License 2.0 (Open Home Foundation)
 # 자세한 고지는 저장소 루트의 THIRD_PARTY_NOTICES.md 를 참조한다.
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TARGET_DIR="$ROOT_DIR/android/app/src/main/assets/wakeword"
-BASE_URL="https://github.com/dscripka/openWakeWord/releases/download/v0.5.1"
+COMMIT="40ff33f57f8fc6ad71a75ef085abbf742495b225"
+BASE_URL="https://raw.githubusercontent.com/esphome/micro-wake-word-models/${COMMIT}/models/v2"
 
 mkdir -p "$TARGET_DIR"
 
@@ -49,10 +49,12 @@ download_model() {
     echo "완료 및 검증됨: $name"
 }
 
-download_model "melspectrogram.onnx"  "ba2b0e0f8b7b875369a2c89cb13360ff53bac436f2895cced9f479fa65eb176f"
-download_model "embedding_model.onnx" "70d164290c1d095d1d4ee149bc5e00543250a7316b59f31d056cff7bd3075c1f"
-download_model "hey_jarvis_v0.1.onnx" "94a13cfe60075b132f6a472e7e462e8123ee70861bc3fb58434a73712ee0d2cb"
+# 이전 openWakeWord ONNX 잔여 파일이 있으면 정리한다.
+rm -f "$TARGET_DIR"/melspectrogram.onnx "$TARGET_DIR"/embedding_model.onnx "$TARGET_DIR"/hey_jarvis_v0.1.onnx
+
+download_model "hey_jarvis.tflite" "21a7976add39ee24ec96c63d96b7aaa18e24d1d9824b963e451da8feb4b78b77"
+download_model "vad.tflite"        "7aa4db6d5fb7c5358609f6931e7847d303c16a43d178638bc14104f50d7eff5f"
 
 echo ""
-echo "호출어 모델 3종 준비 완료: $TARGET_DIR"
-echo "안내: hey_jarvis_v0.1.onnx 는 openWakeWord 공식 모델이며 CC BY-NC-SA 4.0(비상업적 용도)이 적용됩니다."
+echo "호출어 모델 2종 준비 완료: $TARGET_DIR"
+echo "안내: hey_jarvis.tflite 및 vad.tflite 는 Open Home Foundation microWakeWord v2 공식 모델(Apache 2.0)입니다."

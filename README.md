@@ -10,7 +10,7 @@
 
 [![Latest APK](https://img.shields.io/github/v/release/KyongSik-Yoon/jarvis?label=Download%20APK&color=1B8CA8&style=flat-square)](https://github.com/KyongSik-Yoon/jarvis/releases/latest)
 [![Android](https://img.shields.io/badge/Android-12%2B%20(arm64)-0C2C3A?style=flat-square)](https://github.com/KyongSik-Yoon/jarvis/releases/latest)
-[![Wake Word](https://img.shields.io/badge/Wake%20Word-openWakeWord-0E5E75?style=flat-square)](#features)
+[![Wake Word](https://img.shields.io/badge/Wake%20Word-microWakeWord%20v2-0E5E75?style=flat-square)](#features)
 [![TTS](https://img.shields.io/badge/TTS-Gemini%20Streaming-25A894?style=flat-square)](#real-time-streaming-tts--dsp)
 [![Homepage](https://img.shields.io/badge/Homepage-jarvis.ksyoon.com-0A495C?style=flat-square)](https://jarvis.ksyoon.com/)
 [![License: MIT](https://img.shields.io/github/license/KyongSik-Yoon/jarvis?color=25A894&style=flat-square)](LICENSE)
@@ -44,7 +44,7 @@ Jarvis : "Yes, Boss."  ← context-aware closing ends follow-up cleanly (no awkw
 ## Features
 
 ### Hands-Free Invocation & HUD Core
-- **On-device wake word (`openWakeWord`)** — Listens locally for *"Hey Jarvis"* with configurable power modes (screen-on, charging, always-on), Bluetooth earbud mic support, and a per-device **Bluetooth exclusion list** so car head units don't get forced into call mode.
+- **On-device wake word (`microWakeWord v2`)** — Listens locally for *"Hey Jarvis"* using ultra-light INT8 LiteRT models (`hey_jarvis` + `vad`) and native C++ `micro_frontend`, with configurable power modes (screen-on, charging, always-on), Bluetooth earbud mic support, and a per-device **Bluetooth exclusion list** so car head units don't get forced into call mode.
 - **Multiple entry points** — Android Digital Assistant (`VoiceInteractionService`), Bluetooth earbud voice button (`ACTION_VOICE_COMMAND` / `ACTION_VOICE_SEARCH_HANDS_FREE`), and launcher **App Shortcuts** (long-press the app icon to toggle **Watch** and **Wake** on/off with live state in the label).
 - **Safe cancel & delivery confirmation** — Speaks *"Yes, Boss."* on wake, gives a 2-second grace window before sending (tap the HUD core again or say *"cancel"* / *"stop"* to abort), confirms when Agent World receives your prompt, and announces delays or network failures verbally.
 
@@ -95,11 +95,11 @@ Every push to `main` builds a signed `arm64-v8a` Release APK via GitHub Actions 
 
 ### Requirements
 - JDK 25 (or JDK 17+ compatible with Gradle 9.9.0 / AGP 9.5.1)
-- Android SDK Platform 36 (`sdk.dir=...` in `android/local.properties`)
+- Android SDK Platform 36, NDK `25.1.8937393`, CMake `3.22.1` (`sdk.dir=...` in `android/local.properties`)
 
-### 1. Download openWakeWord ONNX Models (one-time)
+### 1. Download microWakeWord v2 TFLite Models (one-time)
 
-Wake-word ONNX binaries are excluded from Git for clean license separation (`hey_jarvis_v0.1.onnx` is CC BY-NC-SA 4.0). Fetch and SHA-256 verify them before building:
+Pretrained `microWakeWord v2` INT8 binaries (`hey_jarvis.tflite`, `vad.tflite`, Apache 2.0) are excluded from Git. Fetch and SHA-256 verify them before building:
 
 ```bash
 ./scripts/download-wakeword-models.sh
@@ -111,7 +111,7 @@ Wake-word ONNX binaries are excluded from Git for clean license separation (`hey
 env -C android ./gradlew :app:assembleRelease :app:testReleaseUnitTest -Pabi=arm64 --no-daemon
 ```
 
-> If the 3 ONNX models are not downloaded locally, `WakeWordTest` automatically skips only the live ONNX inference test while running the rest of the unit test suite.
+> If the 2 TFLite models are not downloaded locally, `WakeWordTest` automatically skips only the model file spec check while running the rest of the unit test suite.
 
 ## Project Structure
 
@@ -122,13 +122,13 @@ env -C android ./gradlew :app:assembleRelease :app:testReleaseUnitTest -Pabi=arm
 ├── docs/                              # GitHub Pages interactive HUD showcase (jarvis.ksyoon.com)
 ├── resident/CLAUDE.md                 # System prompt template for the PC resident jarvis session
 ├── scripts/
-│   ├── download-wakeword-models.sh    # Downloads & SHA-256 verifies openWakeWord ONNX models
+│   ├── download-wakeword-models.sh    # Downloads & SHA-256 verifies microWakeWord v2 TFLite models
 │   └── pair-qr.sh                     # Prints Tailscale pairing QR code for quick phone setup
 ├── LICENSE                            # MIT License (source code)
-└── THIRD_PARTY_NOTICES.md             # Third-party libraries & openWakeWord model licenses
+└── THIRD_PARTY_NOTICES.md             # Third-party libraries & microWakeWord v2 licenses
 ```
 
 ## License
 
 - Source code in this repository is licensed under the [MIT License](LICENSE).
-- Third-party libraries and the separately downloaded `openWakeWord` models (including `hey_jarvis_v0.1.onnx`, licensed under **CC BY-NC-SA 4.0 — non-commercial**) are documented in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+- Third-party libraries, vendored `micro_frontend` C++ sources, and the separately downloaded `microWakeWord v2` models (Apache 2.0) are documented in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

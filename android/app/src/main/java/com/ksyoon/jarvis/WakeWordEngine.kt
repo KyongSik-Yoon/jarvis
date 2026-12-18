@@ -1,9 +1,9 @@
 package com.ksyoon.jarvis
 
-import ai.onnxruntime.OnnxTensor
-import ai.onnxruntime.OrtEnvironment
-import ai.onnxruntime.OrtSession
-import java.nio.FloatBuffer
+import org.tensorflow.lite.DataType
+import org.tensorflow.lite.Interpreter
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import kotlin.math.abs
 
 /** 호출어 대기 절전 조건. */
@@ -92,206 +92,351 @@ object WakeWordPolicy {
 }
 
 /**
- * 호출어 감지 상태 판정(순수 로직): 워밍업 구간, 임계값, 쿨다운을 관리한다.
+ * microWakeWord v2 슬라이딩 윈도우 평균 확률(uint8 0..255 누적, ESPHome 공식 판정과 동일).
+ */
+class SlidingWindowProbability(val windowSize: Int = WakeWordDetector.SLIDING_WINDOW_SIZE) {
+    private val ring = IntArray(windowSize.coerceAtLeast(1))
+    private var cursor = 0
+    private var sum = 0
+
+    /** 새 uint8 확률(0..255)을 넣고 최신 슬라이딩 평균(0..1)을 반환한다. */
+    fun push(probUint8: Int): Float {
+        val clamped = probUint8.coerceIn(0, 255)
+        sum -= ring[cursor]
+        ring[cursor] = clamped
+        sum += clamped
+        cursor = (cursor + 1) % ring.size
+        return average()
+    }
+
+    fun average(): Float = sum.toFloat() / (ring.size * 255f)
+
+    fun reset() {
+        ring.fill(0)
+        cursor = 0
+        sum = 0
+    }
+}
+
+/**
+ * 호출어 감지 상태 판정(순수 로직): 워밍업 구간, VAD 통과 여부, 임계값, 쿨다운을 관리한다.
  */
 class WakeWordDetector(
     @Volatile var threshold: Float = DEFAULT_THRESHOLD,
-    private val warmupChunks: Int = FEATURE_FRAMES,
+    private val warmupUpdates: Int = WARMUP_UPDATES,
     private val cooldownMs: Long = DEFAULT_COOLDOWN_MS,
 ) {
-    private var chunks = 0
+    private var updates = 0
     private var lastTriggerAt = Long.MIN_VALUE
 
-    /** 새 청크의 [score] 를 넣는다. 워밍업이 끝났고 쿨다운 밖에서 [threshold] 이상이면 true. */
-    fun feed(score: Float, nowMs: Long): Boolean {
-        chunks++
-        if (chunks < warmupChunks) return false
+    /**
+     * 새 추론 결과([score], 0..1)와 VAD 통과 여부([vadPassed])를 넣는다.
+     * 워밍업이 끝났고 쿨다운 밖에서 VAD 통과 + [score] >= [threshold] 이면 true.
+     */
+    fun feed(score: Float, nowMs: Long, vadPassed: Boolean = true): Boolean {
+        updates++
+        if (updates < warmupUpdates) return false
         if (lastTriggerAt != Long.MIN_VALUE && nowMs - lastTriggerAt < cooldownMs) return false
-        if (score >= threshold) {
+        if (vadPassed && score >= threshold) {
             lastTriggerAt = nowMs
-            chunks = 0
+            updates = 0
             return true
         }
         return false
     }
 
     fun reset() {
-        chunks = 0
+        updates = 0
     }
 
     companion object {
-        const val DEFAULT_THRESHOLD = 0.5f
-        const val MIN_THRESHOLD = 0.25f
-        const val MAX_THRESHOLD = 0.80f
-        const val THRESHOLD_STEP = 0.05f
+        // 공식 esphome/micro-wake-word-models v2/hey_jarvis.json 기준: probability_cutoff=0.97, sliding_window_size=5
+        const val DEFAULT_THRESHOLD = 0.97f
+        const val MIN_THRESHOLD = 0.50f
+        const val MAX_THRESHOLD = 0.99f
+        const val THRESHOLD_STEP = 0.01f
+        const val VAD_THRESHOLD = 0.50f
+        const val SLIDING_WINDOW_SIZE = 5
+        const val WARMUP_UPDATES = SLIDING_WINDOW_SIZE
         const val DEFAULT_COOLDOWN_MS = 2_500L
-        const val FEATURE_FRAMES = 16
+    }
+}
+
+/** 16kHz PCM 에서 40-bin INT8 로그멜 피처 프레임을 추출하는 전처리기 인터페이스. */
+interface FeatureFrontend : AutoCloseable {
+    /** [pcm] 의 앞 [length] 샘플을 처리해 [outFeatures] 에 40바이트씩 채우고 생성된 프레임 수를 반환한다. */
+    fun process(pcm: ShortArray, length: Int, outFeatures: ByteArray): Int
+    fun reset()
+}
+
+/** TFLite Micro `micro_frontend` C++ NDK/JNI 바인딩. */
+class NativeMicroFrontend : FeatureFrontend {
+    private var handle: Long = nativeCreate()
+
+    init {
+        check(handle != 0L) { "micro_frontend 네이티브 초기화 실패" }
+    }
+
+    override fun process(pcm: ShortArray, length: Int, outFeatures: ByteArray): Int {
+        val h = handle
+        if (h == 0L) return 0
+        return nativeProcessChunk(h, pcm, length, outFeatures)
+    }
+
+    override fun reset() {
+        val h = handle
+        if (h != 0L) nativeReset(h)
+    }
+
+    override fun close() {
+        val h = handle
+        if (h != 0L) {
+            handle = 0L
+            nativeDestroy(h)
+        }
+    }
+
+    companion object {
+        init {
+            System.loadLibrary("micro_frontend")
+        }
+
+        @JvmStatic private external fun nativeCreate(): Long
+        @JvmStatic private external fun nativeReset(handle: Long)
+        @JvmStatic private external fun nativeDestroy(handle: Long)
+        @JvmStatic private external fun nativeProcessChunk(
+            handle: Long,
+            pcm: ShortArray,
+            length: Int,
+            outFeatures: ByteArray,
+        ): Int
+    }
+}
+
+/** 스트리밍 INT8 microWakeWord v2 모델 실행 인터페이스(단위 테스트 교체 가능). */
+interface StreamingTfliteModel : AutoCloseable {
+    /** 입력 텐서의 시간 축 stride 프레임 수(공식 v2 hey_jarvis/vad 모두 3). */
+    val stride: Int
+
+    /** `[1, stride, 40]` INT8 입력([stride] * 40 바이트)을 추론하고 uint8 확률(0..255)을 반환한다. */
+    fun invoke(inputInt8: ByteArray): Int
+
+    /** 모델 내부 스트리밍 상태(VarHandle 변수 텐서)를 초기화한다. */
+    fun reset()
+}
+
+/** Google LiteRT(TFLite) 기반 microWakeWord v2 스트리밍 모델 실행기(추론당 힙 할당 0). */
+class LiteRtStreamingModel(modelBytes: ByteArray) : StreamingTfliteModel {
+    private val modelBuffer: ByteBuffer = ByteBuffer.allocateDirect(modelBytes.size)
+        .order(ByteOrder.nativeOrder())
+        .apply {
+            put(modelBytes)
+            rewind()
+        }
+    private val interpreter: Interpreter
+    override val stride: Int
+    private val inputBuffer: ByteBuffer
+    private val outputBuffer: ByteBuffer = ByteBuffer.allocateDirect(1).order(ByteOrder.nativeOrder())
+
+    init {
+        val opts = Interpreter.Options().apply {
+            // 상시 대기 시 멀티코어 스핀을 막기 위해 싱글 스레드 + XNNPACK 으로 고정한다.
+            setNumThreads(1)
+            setUseXNNPACK(true)
+        }
+        interpreter = Interpreter(modelBuffer, opts)
+        val inTensor = interpreter.getInputTensor(0)
+        val inShape = inTensor.shape()
+        require(inShape.size == 3 && inShape[0] == 1 && inShape[2] == WakeWordEngine.FEATURE_SIZE) {
+            "지원하지 않는 microWakeWord 입력 형상: ${inShape.contentToString()}"
+        }
+        require(inTensor.dataType() == DataType.INT8) {
+            "microWakeWord 입력은 INT8 이어야 합니다: ${inTensor.dataType()}"
+        }
+        val outTensor = interpreter.getOutputTensor(0)
+        val outShape = outTensor.shape()
+        require(outShape.size == 2 && outShape[0] == 1 && outShape[1] == 1) {
+            "지원하지 않는 microWakeWord 출력 형상: ${outShape.contentToString()}"
+        }
+        require(outTensor.dataType() == DataType.UINT8) {
+            "microWakeWord 출력은 UINT8 이어야 합니다: ${outTensor.dataType()}"
+        }
+        stride = inShape[1]
+        inputBuffer = ByteBuffer.allocateDirect(stride * WakeWordEngine.FEATURE_SIZE)
+            .order(ByteOrder.nativeOrder())
+    }
+
+    override fun invoke(inputInt8: ByteArray): Int {
+        inputBuffer.clear()
+        inputBuffer.put(inputInt8, 0, stride * WakeWordEngine.FEATURE_SIZE)
+        inputBuffer.rewind()
+        outputBuffer.clear()
+        interpreter.run(inputBuffer, outputBuffer)
+        outputBuffer.rewind()
+        return outputBuffer.get().toInt() and 0xFF
+    }
+
+    override fun reset() {
+        interpreter.resetVariableTensors()
+    }
+
+    override fun close() {
+        runCatching { interpreter.close() }
     }
 }
 
 /**
- * openWakeWord 온디바이스 3단계 ONNX 추론 파이프라인(안드로이드 의존 없음).
+ * microWakeWord v2 온디바이스 스트리밍 추론 파이프라인(LiteRT + C++ micro_frontend).
  *
- * 16kHz 모노 16비트 PCM 을 1280샘플(80ms) 단위로 받는다:
- * 1. `melspectrogram.onnx`: 직전 480샘플 + 새 1280샘플([1, 1760], raw int16 범위 float32) → 8개 멜 프레임([8, 32]), `x / 10 + 2` 변환
- * 2. `embedding_model.onnx`: 누적 76개 멜 프레임([1, 76, 32, 1]) → 96차원 임베딩 1개
- * 3. `hey_jarvis_v0.1.onnx`: 누적 16개 임베딩([1, 16, 96]) → 호출어 확률(0~1)
+ * 16kHz 모노 16비트 PCM 을 480샘플(30ms) 단위로 받는다:
+ * 1. `micro_frontend`(C++ JNI): 30ms 윈도우 / 10ms 스텝으로 40차원 INT8 피처 프레임 추출(통상 3프레임/30ms).
+ * 2. `hey_jarvis.tflite` (51 KB INT8): 누적 [stride](3)프레임(`[1, 3, 40]`) → uint8 확률(0..255) → 슬라이딩 평균(5).
+ * 3. `vad.tflite` (34 KB INT8, 선택): 동일 피처 공유 → uint8 음성 확률 → 슬라이딩 평균(5) > 0.50 일 때만 감지 허용.
  *
- * 모든 내부 버퍼를 미리 할당해 재사용하고, 무음이 [SILENT_GRACE_CHUNKS] 이상 이어지면 ONNX 추론을 건너뛰어 CPU/배터리를 아낀다.
+ * 무음이 [SILENT_GRACE_CHUNKS] 이상 이어지면 전처리·추론을 모두 건너뛰고 내부 상태를 1회 초기화해 CPU/배터리를 아낀다.
  */
 class WakeWordEngine(
-    melBytes: ByteArray,
-    embedBytes: ByteArray,
-    modelBytes: ByteArray,
+    private val frontend: FeatureFrontend,
+    private val wakeModel: StreamingTfliteModel,
+    private val vadModel: StreamingTfliteModel? = null,
     private val energyGate: Boolean = true,
+    private val vadCutoff: Float = WakeWordDetector.VAD_THRESHOLD,
+    slidingWindowSize: Int = WakeWordDetector.SLIDING_WINDOW_SIZE,
 ) : AutoCloseable {
-    private val env: OrtEnvironment = OrtEnvironment.getEnvironment()
-    private val options = OrtSession.SessionOptions().apply {
-        // 상시 대기 시 멀티코어 스핀과 배터리 소모를 막기 위해 싱글 스레드로 제한한다.
-        setIntraOpNumThreads(1)
-        setInterOpNumThreads(1)
-        setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
-    }
-    private val melSession: OrtSession = env.createSession(melBytes, options)
-    private val embedSession: OrtSession = env.createSession(embedBytes, options)
-    private val modelSession: OrtSession = env.createSession(modelBytes, options)
+    constructor(
+        wakeModelBytes: ByteArray,
+        vadModelBytes: ByteArray? = null,
+        energyGate: Boolean = true,
+    ) : this(
+        frontend = NativeMicroFrontend(),
+        wakeModel = LiteRtStreamingModel(wakeModelBytes),
+        vadModel = vadModelBytes?.let { LiteRtStreamingModel(it) },
+        energyGate = energyGate,
+    )
 
-    private val melInputName: String = melSession.inputNames.first()
-    private val embedInputName: String = embedSession.inputNames.first()
-    private val modelInputName: String = modelSession.inputNames.first()
+    private val featureOutBuf = ByteArray(MAX_FRAMES_PER_CHUNK * FEATURE_SIZE)
+    private val wakeStrideBuf = ByteArray(wakeModel.stride * FEATURE_SIZE)
+    private var wakeStrideStep = 0
+    private val vadStrideBuf = vadModel?.let { ByteArray(it.stride * FEATURE_SIZE) }
+    private var vadStrideStep = 0
 
-    // 매 80ms 청크마다 재사용하는 고정 버퍼(할당 최소화).
-    private val prevTail = FloatArray(OVERLAP_SAMPLES)
-    private val melInput = FloatArray(OVERLAP_SAMPLES + CHUNK_SAMPLES)
-    private val melBuffer = FloatArray(MEL_WINDOW * MEL_BINS) { 1f }
-    private val featureBuffer = FloatArray(FEATURE_FRAMES * EMBEDDING_DIM)
+    private val wakeWindow = SlidingWindowProbability(slidingWindowSize)
+    private val vadWindow = SlidingWindowProbability(slidingWindowSize)
+
     private var silentChunks = 0
+    private var gatedStateCleared = false
 
-    /** 직전 청크에서 에너지 게이트로 ONNX 추론을 건너뛰었는지. */
+    /** 직전 청크에서 에너지 게이트로 추론을 건너뛰었는지. */
     var skippedByGate: Boolean = false
         private set
 
+    /** 직전 청크에서 호출어 모델 새 추론이 수행됐는지. */
+    var inferenceUpdated: Boolean = false
+        private set
+
+    /** 최신 슬라이딩 윈도우 VAD 평균 확률(0..1, VAD 모델이 없으면 1.0). */
+    var lastVadScore: Float = if (vadModel == null) 1f else 0f
+        private set
+
+    /** 현재 VAD 통과 여부(VAD 모델이 없으면 항상 true). */
+    val vadPassed: Boolean
+        get() = vadModel == null || lastVadScore > vadCutoff
+
     fun reset() {
-        prevTail.fill(0f)
-        melInput.fill(0f)
-        melBuffer.fill(1f)
-        featureBuffer.fill(0f)
         silentChunks = 0
+        gatedStateCleared = false
         skippedByGate = false
+        inferenceUpdated = false
+        resetStreamingState()
     }
 
-    /** 1280샘플(80ms, 16kHz 16-bit PCM) 청크 하나를 처리하고 호출어 확률(0~1)을 돌려준다. */
+    private fun resetStreamingState() {
+        wakeStrideStep = 0
+        vadStrideStep = 0
+        wakeStrideBuf.fill(0)
+        vadStrideBuf?.fill(0)
+        wakeWindow.reset()
+        vadWindow.reset()
+        lastVadScore = if (vadModel == null) 1f else 0f
+        frontend.reset()
+        wakeModel.reset()
+        vadModel?.reset()
+    }
+
+    /** 480샘플(30ms, 16kHz 16-bit PCM) 청크 하나를 처리하고 최신 슬라이딩 평균 호출어 확률(0..1)을 반환한다. */
     fun process(pcm: ShortArray): Float {
         require(pcm.size == CHUNK_SAMPLES) { "expected $CHUNK_SAMPLES samples, got ${pcm.size}" }
 
-        var peak = 0
-        for (i in 0 until CHUNK_SAMPLES) {
-            val a = abs(pcm[i].toInt())
-            if (a > peak) peak = a
-        }
-
-        // 직전 480샘플 + 새 1280샘플 조합(openWakeWord 공식 스트리밍 규칙: raw int16 값 그대로 float32).
-        System.arraycopy(prevTail, 0, melInput, 0, OVERLAP_SAMPLES)
-        for (i in 0 until CHUNK_SAMPLES) {
-            melInput[OVERLAP_SAMPLES + i] = pcm[i].toFloat()
-        }
-        System.arraycopy(melInput, CHUNK_SAMPLES, prevTail, 0, OVERLAP_SAMPLES)
-
         if (energyGate) {
+            var peak = 0
+            for (i in 0 until CHUNK_SAMPLES) {
+                val a = abs(pcm[i].toInt())
+                if (a > peak) peak = a
+            }
             if (peak < SILENCE_PEAK) {
                 silentChunks++
                 if (silentChunks > SILENT_GRACE_CHUNKS) {
+                    if (!gatedStateCleared) {
+                        resetStreamingState()
+                        gatedStateCleared = true
+                    }
                     skippedByGate = true
+                    inferenceUpdated = false
                     return 0f
                 }
             } else {
                 silentChunks = 0
+                gatedStateCleared = false
             }
         }
         skippedByGate = false
+        inferenceUpdated = false
 
-        // 1단계: melspectrogram.onnx ([1, 1760] -> [1, 1, F, 32])
-        val melFrames = runMel()
-        val take = minOf(melFrames.size / MEL_BINS, MEL_STEP)
-        if (take > 0) {
-            val shift = take * MEL_BINS
-            System.arraycopy(melBuffer, shift, melBuffer, 0, melBuffer.size - shift)
-            val srcOffset = melFrames.size - shift
-            val dstOffset = melBuffer.size - shift
-            for (i in 0 until shift) {
-                melBuffer[dstOffset + i] = melFrames[srcOffset + i] / 10f + 2f
+        val frames = frontend.process(pcm, CHUNK_SAMPLES, featureOutBuf)
+        for (f in 0 until frames) {
+            val srcOff = f * FEATURE_SIZE
+            // 호출어 모델 누적 및 stride 단위 스트리밍 추론
+            System.arraycopy(featureOutBuf, srcOff, wakeStrideBuf, wakeStrideStep * FEATURE_SIZE, FEATURE_SIZE)
+            wakeStrideStep++
+            if (wakeStrideStep >= wakeModel.stride) {
+                wakeStrideStep = 0
+                val rawProb = wakeModel.invoke(wakeStrideBuf)
+                wakeWindow.push(rawProb)
+                inferenceUpdated = true
+            }
+
+            // VAD 모델 누적 및 stride 단위 스트리밍 추론(동일 피처 공유)
+            val vad = vadModel
+            val vadBuf = vadStrideBuf
+            if (vad != null && vadBuf != null) {
+                System.arraycopy(featureOutBuf, srcOff, vadBuf, vadStrideStep * FEATURE_SIZE, FEATURE_SIZE)
+                vadStrideStep++
+                if (vadStrideStep >= vad.stride) {
+                    vadStrideStep = 0
+                    val rawVad = vad.invoke(vadBuf)
+                    lastVadScore = vadWindow.push(rawVad)
+                }
             }
         }
 
-        // 2단계: embedding_model.onnx ([1, 76, 32, 1] -> [1, 1, 1, 96])
-        val embedding = runEmbed()
-        System.arraycopy(featureBuffer, EMBEDDING_DIM, featureBuffer, 0, featureBuffer.size - EMBEDDING_DIM)
-        System.arraycopy(embedding, 0, featureBuffer, featureBuffer.size - EMBEDDING_DIM, EMBEDDING_DIM)
-
-        // 3단계: hey_jarvis_v0.1.onnx ([1, 16, 96] -> [1, 1])
-        return runModel()
-    }
-
-    private fun runMel(): FloatArray {
-        val tensor = OnnxTensor.createTensor(env, FloatBuffer.wrap(melInput), MEL_INPUT_SHAPE)
-        return tensor.use { t ->
-            melSession.run(mapOf(melInputName to t)).use { res ->
-                val out = res[0] as OnnxTensor
-                val fb = out.floatBuffer
-                val arr = FloatArray(fb.remaining())
-                fb.get(arr)
-                arr
-            }
-        }
-    }
-
-    private fun runEmbed(): FloatArray {
-        val tensor = OnnxTensor.createTensor(env, FloatBuffer.wrap(melBuffer), EMBED_INPUT_SHAPE)
-        return tensor.use { t ->
-            embedSession.run(mapOf(embedInputName to t)).use { res ->
-                val out = res[0] as OnnxTensor
-                val fb = out.floatBuffer
-                val arr = FloatArray(EMBEDDING_DIM)
-                fb.get(arr, 0, minOf(EMBEDDING_DIM, fb.remaining()))
-                arr
-            }
-        }
-    }
-
-    private fun runModel(): Float {
-        val tensor = OnnxTensor.createTensor(env, FloatBuffer.wrap(featureBuffer), MODEL_INPUT_SHAPE)
-        return tensor.use { t ->
-            modelSession.run(mapOf(modelInputName to t)).use { res ->
-                val out = res[0] as OnnxTensor
-                val fb = out.floatBuffer
-                if (fb.hasRemaining()) fb.get() else 0f
-            }
-        }
+        return wakeWindow.average()
     }
 
     override fun close() {
-        runCatching { modelSession.close() }
-        runCatching { embedSession.close() }
-        runCatching { melSession.close() }
-        runCatching { options.close() }
+        runCatching { vadModel?.close() }
+        runCatching { wakeModel.close() }
+        runCatching { frontend.close() }
     }
 
     companion object {
         const val SAMPLE_RATE = 16_000
-        const val CHUNK_SAMPLES = 1_280 // 80ms @ 16kHz
-        const val OVERLAP_SAMPLES = 480 // 160 * 3 (공식 스트리밍 컨텍스트)
-        const val MEL_BINS = 32
-        const val MEL_WINDOW = 76
-        const val MEL_STEP = 8
-        const val EMBEDDING_DIM = 96
-        const val FEATURE_FRAMES = 16
+        const val FEATURE_SIZE = 40
+        const val FEATURE_STEP_SAMPLES = 160 // 10ms @ 16kHz
+        const val CHUNK_SAMPLES = 480        // 30ms @ 16kHz (stride=3 기준 1회 추론 단위)
+        private const val MAX_FRAMES_PER_CHUNK = 8
 
-        /** 16비트 PCM 무음 기준(약 -48 dBFS). 이 아래가 1.6초 넘게 이어지면 ONNX 추론을 쉰다. */
+        /** 16비트 PCM 무음 기준(약 -48 dBFS). 이 아래가 1.5초 넘게 이어지면 전처리·추론을 쉰다. */
         const val SILENCE_PEAK = 120
-        const val SILENT_GRACE_CHUNKS = 20
-
-        private val MEL_INPUT_SHAPE = longArrayOf(1, (OVERLAP_SAMPLES + CHUNK_SAMPLES).toLong())
-        private val EMBED_INPUT_SHAPE = longArrayOf(1, MEL_WINDOW.toLong(), MEL_BINS.toLong(), 1)
-        private val MODEL_INPUT_SHAPE = longArrayOf(1, FEATURE_FRAMES.toLong(), EMBEDDING_DIM.toLong())
+        const val SILENT_GRACE_CHUNKS = 50
     }
 }

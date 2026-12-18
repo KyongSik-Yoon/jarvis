@@ -1,5 +1,6 @@
 .gradle/
 build/
+.cxx/
 local.properties
 *.iml
 .idea/
@@ -20,5 +21,6 @@ keystore.properties
 google-services.json
 *.log
 
-# openWakeWord 사전학습 모델 (별도 라이선스 — ./scripts/download-wakeword-models.sh 로 내려받음)
+# microWakeWord v2 사전학습 모델 (./scripts/download-wakeword-models.sh 로 내려받음)
+android/app/src/main/assets/wakeword/*.tflite
 android/app/src/main/assets/wakeword/*.onnx

@@ -28,13 +28,13 @@ import android.os.PowerManager
 import android.os.SystemClock
 
 /**
- * "헤이 자비스" 호출어 상시 감지 서비스(openWakeWord).
+ * "헤이 자비스" 호출어 상시 감지 서비스(microWakeWord v2).
  *
  * - 사용자가 설정에서 켰을 때만 마이크 포그라운드 서비스로 동작한다(알림창에서 즉시 끌 수 있다).
  * - 대기 모드([WakeWordMode])에 따라 화면 꺼짐·배터리 상태에서 AudioRecord 와 WakeLock 을 즉시 놓아 대기 소모를 0 으로 줄인다.
  * - 호출어를 감지하거나 다른 경로로 듣기·말하기가 시작되면 AudioRecord 를 즉시 해제해 속삭과 마이크 경합을 막고,
  *   대화가 끝나 대기 상태가 되면 자동으로 복귀한다.
- * - 끌 때는 ONNX 세션 3개를 즉시 close() 해 네이티브 메모리를 0으로 돌려놓는다.
+ * - 끌 때는 LiteRT 인터프리터와 C++ micro_frontend 핸들을 즉시 close() 해 네이티브 메모리를 0으로 돌려놓는다.
  */
 class WakeWordService : Service() {
     private val main = Handler(Looper.getMainLooper())
@@ -310,7 +310,7 @@ class WakeWordService : Service() {
         }
         Diagnostics.log(
             this,
-            "· 호출어 대기 시작 (openWakeWord: hey_jarvis, 모드=${mode.label}, 임계값=${"%.2f".format(detector.threshold)}, 이어폰=${if (bluetoothOption) "켬" else "끔"})",
+            "· 호출어 대기 시작 (microWakeWord v2: hey_jarvis+vad, 모드=${mode.label}, 임계값=${"%.2f".format(detector.threshold)}, 이어폰=${if (bluetoothOption) "켬" else "끔"})",
         )
         worker = Thread({ loop() }, "jarvis-wakeword").apply {
             isDaemon = true
@@ -399,10 +399,11 @@ class WakeWordService : Service() {
     private fun loop() {
         val app = applicationContext
         val eng = try {
+            val wakeBytes = assets.open("wakeword/hey_jarvis.tflite").use { it.readBytes() }
+            val vadBytes = runCatching { assets.open("wakeword/vad.tflite").use { it.readBytes() } }.getOrNull()
             WakeWordEngine(
-                melBytes = assets.open("wakeword/melspectrogram.onnx").use { it.readBytes() },
-                embedBytes = assets.open("wakeword/embedding_model.onnx").use { it.readBytes() },
-                modelBytes = assets.open("wakeword/hey_jarvis_v0.1.onnx").use { it.readBytes() },
+                wakeModelBytes = wakeBytes,
+                vadModelBytes = vadBytes,
             )
         } catch (e: Exception) {
             Diagnostics.log(app, "· 호출어 모델 로드 실패: ${e.javaClass.simpleName}: ${e.message}")
@@ -479,11 +480,11 @@ class WakeWordService : Service() {
                     if (read <= 0) break
                     val score = eng.process(buf)
                     WakeWord.emitScore(score)
-                    if (detector.feed(score, SystemClock.elapsedRealtime())) {
+                    if (eng.inferenceUpdated && detector.feed(score, SystemClock.elapsedRealtime(), eng.vadPassed)) {
                         val fromBt = activeBluetoothRoute
                         Diagnostics.log(
                             app,
-                            "▶ 호출어 감지 (hey_jarvis, score=${"%.2f".format(score)}, 임계값=${"%.2f".format(detector.threshold)}, mic=${if (fromBt) "bt" else "builtin"})",
+                            "▶ 호출어 감지 (hey_jarvis, score=${"%.2f".format(score)}, vad=${"%.2f".format(eng.lastVadScore)}, 임계값=${"%.2f".format(detector.threshold)}, mic=${if (fromBt) "bt" else "builtin"})",
                         )
                         // 속삭과 마이크·블루투스 통신 장치가 겹치지 않게 AudioRecord 와 SCO 를 먼저 완전히 해제한다.
                         paused = true
@@ -573,7 +574,7 @@ class WakeWordService : Service() {
         }
     }.getOrNull()
 
-    /** 정확히 1280샘플(80ms)이 찰 때까지 읽는다. 오류나 중단이면 <= 0. */
+    /** 정확히 480샘플(30ms)이 찰 때까지 읽는다. 오류나 중단이면 <= 0. */
     private fun readFull(rec: AudioRecord, dst: ShortArray): Int {
         var got = 0
         while (got < dst.size && active && !paused) {
@@ -695,7 +696,7 @@ class WakeWordService : Service() {
     }
 }
 
-/** 호출어 대기 설정(기본 끔, 기본 대기 조건: 화면·충전, 기본 임계값: 0.50) 및 실시간 점수 관찰. */
+/** 호출어 대기 설정(기본 끔, 기본 대기 조건: 화면·충전, 기본 임계값: 0.97) 및 실시간 점수 관찰. */
 object WakeWord {
     private const val PREFS = "wakeword"
     private val main = Handler(Looper.getMainLooper())
@@ -747,13 +748,14 @@ object WakeWord {
         dev?.productName?.toString()?.trim()?.takeIf { it.isNotEmpty() }
     }.getOrNull()
 
+    // 구 openWakeWord 임계값("threshold", 0.50)과 분리해 microWakeWord v2 기본값(0.97)이 깨지지 않게 한다.
     fun threshold(ctx: Context): Float =
-        prefs(ctx).getFloat("threshold", WakeWordDetector.DEFAULT_THRESHOLD)
+        prefs(ctx).getFloat("mww_threshold", WakeWordDetector.DEFAULT_THRESHOLD)
             .coerceIn(WakeWordDetector.MIN_THRESHOLD, WakeWordDetector.MAX_THRESHOLD)
 
     fun setThreshold(ctx: Context, v: Float) {
         val clamped = v.coerceIn(WakeWordDetector.MIN_THRESHOLD, WakeWordDetector.MAX_THRESHOLD)
-        prefs(ctx).edit().putFloat("threshold", clamped).apply()
+        prefs(ctx).edit().putFloat("mww_threshold", clamped).apply()
         WakeWordService.applySettings(ctx)
     }
 

@@ -200,7 +200,7 @@ class SettingsActivity : Activity() {
             render()
         }.also(listenCard::addView)
         listenCard.addView(note().apply {
-            text = "앱 밖에서도 “헤이 자비스”라고 부르면 자동으로 깨어납니다(온디바이스 openWakeWord). " +
+            text = "앱 밖에서도 “헤이 자비스”라고 부르면 자동으로 깨어납니다(온디바이스 microWakeWord v2). " +
                 "켜 둔 동안 알림창에 표시되며 거기서 바로 끌 수 있습니다."
         })
         // 대기 조건 3단 선택(화면·충전 / 충전 중만 / 항상)
@@ -251,7 +251,7 @@ class SettingsActivity : Activity() {
             LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = px(2) },
         )
 
-        // 민감도 슬라이더 (0.25 ~ 0.80, 낮을수록 예민)
+        // 민감도 슬라이더 (0.50 ~ 0.99, 낮을수록 예민, 공식 기본값 0.97)
         val steps = ((WakeWordDetector.MAX_THRESHOLD - WakeWordDetector.MIN_THRESHOLD) / WakeWordDetector.THRESHOLD_STEP).roundToInt()
         wakeThresholdLabel = TextView(this).apply {
             textSize = 12f

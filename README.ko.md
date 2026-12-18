@@ -10,7 +10,7 @@
 
 [![최신 APK](https://img.shields.io/github/v/release/KyongSik-Yoon/jarvis?label=APK%20%EB%8B%A4%EC%9A%B4%EB%A1%9C%EB%93%9C&color=1B8CA8&style=flat-square)](https://github.com/KyongSik-Yoon/jarvis/releases/latest)
 [![Android](https://img.shields.io/badge/Android-12%2B%20(arm64)-0C2C3A?style=flat-square)](https://github.com/KyongSik-Yoon/jarvis/releases/latest)
-[![호출어](https://img.shields.io/badge/%ED%98%B8%EC%B6%9C%EC%96%B4-openWakeWord-0E5E75?style=flat-square)](#무엇을-할-수-있나)
+[![호출어](https://img.shields.io/badge/%ED%98%B8%EC%B6%9C%EC%96%B4-microWakeWord%20v2-0E5E75?style=flat-square)](#무엇을-할-수-있나)
 [![음성합성](https://img.shields.io/badge/TTS-Gemini%20%EC%8B%A4%EC%8B%9C%EA%B0%84%20%EC%8A%A4%ED%8A%B8%EB%A6%AC%EB%B0%8D-25A894?style=flat-square)](#실시간-스트리밍-tts--dsp)
 [![홈페이지](https://img.shields.io/badge/%ED%99%88%ED%8E%98%EC%9D%B4%EC%A7%80-jarvis.ksyoon.com-0A495C?style=flat-square)](https://jarvis.ksyoon.com/)
 [![라이선스: MIT](https://img.shields.io/github/license/KyongSik-Yoon/jarvis?color=25A894&style=flat-square)](LICENSE)
@@ -44,7 +44,7 @@
 ## 무엇을 할 수 있나
 
 ### 핸즈프리 호출 & HUD 코어
-- **온디바이스 호출어 대기 (`openWakeWord`)**: 폰 안에서 *"헤이 자비스"*를 직접 감지합니다. 화면·충전·항상 절전 조건과 블루투스 이어폰 마이크 대기를 지원하며, **블루투스 제외 기기 목록**에 차량을 넣어 두면 차량 통화 모드(HFP) 전환을 원천 차단할 수 있습니다.
+- **온디바이스 호출어 대기 (`microWakeWord v2`)**: LiteRT INT8(`hey_jarvis` + `vad`)과 C++ `micro_frontend`로 폰 안에서 *"헤이 자비스"*를 초저전력으로 감지합니다. 화면·충전·항상 절전 조건과 블루투스 이어폰 마이크 대기를 지원하며, **블루투스 제외 기기 목록**에 차량을 넣어 두면 차량 통화 모드(HFP) 전환을 원천 차단할 수 있습니다.
 - **다양한 호출 진입점**: Android 디지털 어시스턴트(`VoiceInteractionService`), 블루투스 이어폰 버튼(`ACTION_VOICE_COMMAND` / `ACTION_VOICE_SEARCH_HANDS_FREE`), 홈 화면 아이콘 길게 누르기 **App Shortcuts**(`보고 (켜짐/꺼짐)`, `호출 대기 (켜짐/꺼짐)`)를 지원합니다.
 - **안전한 취소와 전송 확인**: 호출 시 `"네, 보스."`로 응답하고, 2초 전송 유예 동안 HUD 코어를 한 번 더 터치하거나 `"취소"`·`"멈춰"`라고 말하면 즉시 중단합니다. Agent World 서버가 프롬프트를 받으면 `"전달했습니다."`로 확인해 주고, 지연·실패도 말로 안내합니다.
 
@@ -95,11 +95,11 @@ Jarvis는 아래 세 로컬 프로젝트가 하나로 맞물려 동작합니다.
 
 ### 요구사항
 - JDK 25 (Gradle 9.9.0 / AGP 9.5.1, Gradle Wrapper 포함)
-- Android SDK Platform 36 (`android/local.properties`에 `sdk.dir=...` 설정)
+- Android SDK Platform 36, NDK `25.1.8937393`, CMake `3.22.1` (`android/local.properties`에 `sdk.dir=...` 설정)
 
-### 1. 호출어 ONNX 모델 내려받기 (최초 1회)
+### 1. 호출어 TFLite 모델 내려받기 (최초 1회)
 
-`openWakeWord` 모델은 라이선스 분리(`hey_jarvis_v0.1.onnx`는 CC BY-NC-SA 4.0)를 위해 저장소에 포함하지 않았습니다. 빌드 전 공식 릴리스에서 내려받고 SHA-256을 검증하세요.
+`microWakeWord v2` 공식 모델(`hey_jarvis.tflite`, `vad.tflite`, Apache 2.0)은 바이너리 분리를 위해 저장소에 포함하지 않았습니다. 빌드 전 내려받고 SHA-256을 검증하세요.
 
 ```bash
 ./scripts/download-wakeword-models.sh
@@ -111,7 +111,7 @@ Jarvis는 아래 세 로컬 프로젝트가 하나로 맞물려 동작합니다.
 env -C android ./gradlew :app:assembleRelease :app:testReleaseUnitTest -Pabi=arm64 --no-daemon
 ```
 
-> ONNX 모델 3종을 내려받지 않은 상태에서는 `WakeWordTest`의 실제 ONNX 추론 테스트만 자동으로 건너뛰고 나머지 단위 테스트를 모두 실행합니다.
+> TFLite 모델 2종을 내려받지 않은 상태에서는 `WakeWordTest`의 모델 파일 규격 검증만 자동으로 건너뛰고 나머지 단위 테스트를 모두 실행합니다.
 
 ## 프로젝트 구조
 
@@ -122,13 +122,13 @@ env -C android ./gradlew :app:assembleRelease :app:testReleaseUnitTest -Pabi=arm
 ├── docs/                              # GitHub Pages 인터랙티브 HUD 홈페이지 (jarvis.ksyoon.com)
 ├── resident/CLAUDE.md                 # PC 상주 음성 관제 세션(jarvis)용 시스템 프롬프트 템플릿
 ├── scripts/
-│   ├── download-wakeword-models.sh    # openWakeWord ONNX 모델 다운로드 및 SHA-256 검증
+│   ├── download-wakeword-models.sh    # microWakeWord v2 TFLite 모델 다운로드 및 SHA-256 검증
 │   └── pair-qr.sh                     # Tailscale 연결 QR 생성 스크립트
 ├── LICENSE                            # MIT License (소스 코드)
-└── THIRD_PARTY_NOTICES.md             # 외부 라이브러리 및 openWakeWord 모델 라이선스 고지
+└── THIRD_PARTY_NOTICES.md             # 외부 라이브러리 및 microWakeWord v2 라이선스 고지
 ```
 
 ## 라이선스
 
 - 본 저장소의 소스 코드는 [MIT License](LICENSE)를 따릅니다.
-- 외부 라이브러리 및 별도 다운로드하는 `openWakeWord` 모델(`hey_jarvis_v0.1.onnx`는 **CC BY-NC-SA 4.0 비상업적 용도**)의 라이선스는 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)를 확인하세요.
+- 외부 라이브러리, 벤더링된 `micro_frontend` 소스 및 별도 다운로드하는 `microWakeWord v2` 모델(Apache 2.0)의 라이선스는 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)를 확인하세요.
