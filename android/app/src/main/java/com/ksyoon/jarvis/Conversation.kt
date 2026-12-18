@@ -105,6 +105,20 @@ object Conversation {
     /** 폰이 보낸 말의 답을 기다리거나 지금 전송 중인 턴이 있는지. */
     val waitingForReply: Boolean get() = awaiting > 0 || mine == Mine.SENDING
     private val held = ArrayList<Line>()
+    /** 다른 스레드(WakeWordService)에서 안전하게 참조할 보류 답 존재 여부. */
+    @Volatile private var hasHeldReplies = false
+
+    private fun enqueueHeld(line: Line) {
+        held += line
+        hasHeldReplies = true
+    }
+
+    private fun drainHeld(): List<Line> {
+        val waiting = held.toList()
+        held.clear()
+        hasHeldReplies = false
+        return waiting
+    }
     /** 이어 듣기·사용자 차례·답 읽기 중에 도착한 보고 알림 큐(세션 id 기준 최신 1건 유지). */
     private val pendingAnnouncements = NoticeQueue()
 
@@ -165,10 +179,12 @@ object Conversation {
     @Volatile private var ackPending = false
 
     /**
-     * 호출어 대기 서비스가 마이크/SCO 를 다시 열지 말아야 하는 대화 전이 구간인지.
-     * ("네, 보스." ↔ 속삭 듣기 사이 120ms, 답 종료 ↔ 이어 듣기 사이 350ms 틈새 재진입 차단.)
+     * 호출어 대기 서비스가 마이크/SCO 를 다시 열지 말아야 하는 대화 전이·보류 구간인지.
+     * ("네, 보스." ↔ 속삭 듣기 사이 120ms, 답 종료 ↔ 이어 듣기 사이 350ms,
+     * 외부 오디오 해제 대기·보류 답 재개 전 틈새 재진입 차단.)
      */
-    val busyForWakeWord: Boolean get() = ackPending || followUpPending
+    val busyForWakeWord: Boolean
+        get() = ackPending || followUpPending || hasHeldReplies || ExternalAudio.watching
 
     /** 대화 화면(오버레이 카드 또는 앱 HUD)이 지금 보이는지. 보일 때만 답 뒤 자동 이어 듣기를 연다. */
     @Volatile private var overlayVisible = false
@@ -905,8 +921,7 @@ object Conversation {
                 return
             }
         }
-        val waiting = held.toList()
-        held.clear()
+        val waiting = drainHeld()
         Diagnostics.log(app, "· 붙잡아 둔 답 ${waiting.size}개를 읽음")
         waiting.forEach { line ->
             say(
@@ -921,7 +936,7 @@ object Conversation {
                 line.isQuestion,
                 deferOnFocusBusy = !line.silent && line.lead != Earcon.ERROR,
                 onFocusDeferred = { delayedReq ->
-                    held += line
+                    enqueueHeld(line)
                     val tag = when {
                         delayedReq != null -> "오디오 포커스 지연"
                         else -> ExternalAudio.busyReason(app)?.let { "외부 오디오: $it" } ?: "오디오 포커스 거절"
@@ -1220,13 +1235,13 @@ object Conversation {
     ) {
         val line = Line(text, silent, lead, followUp, handsFree, closing, fromAnnouncement, isQuestion)
         if (Listener.listening || mine != Mine.NONE || ackPending || followUpPending) {
-            held += line
+            enqueueHeld(line)
             Diagnostics.log(app, "· 사용자 차례라 답을 붙잡아 둠 (${if (Listener.listening) "듣는 중" else if (ackPending) "호출 응답" else if (followUpPending) "이어 듣기 대기" else mine.name})")
             return
         }
         val extReason = if (!silent && lead != Earcon.ERROR) ExternalAudio.busyReason(app) else null
         if (extReason != null) {
-            held += line
+            enqueueHeld(line)
             Diagnostics.log(app, "· 답 보류 (외부 오디오: $extReason, 대기 ${held.size}건)")
             ExternalAudio.watchUntilClear(app) { flushExternalDeferred(app) }
             keepAwake(app)
@@ -1244,7 +1259,7 @@ object Conversation {
             isQuestion,
             deferOnFocusBusy = !silent && lead != Earcon.ERROR,
             onFocusDeferred = { delayedReq ->
-                held += line
+                enqueueHeld(line)
                 val tag = when {
                     delayedReq != null -> "오디오 포커스 지연"
                     else -> ExternalAudio.busyReason(app)?.let { "외부 오디오: $it" } ?: "오디오 포커스 거절"

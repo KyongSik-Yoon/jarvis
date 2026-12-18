@@ -40,6 +40,30 @@ object WakeWordPolicy {
         return excludedTokens.any { token -> token.isNotEmpty() && name.contains(token, ignoreCase = true) }
     }
 
+    /**
+     * 차량 블루투스 헤드유닛이나 차량 UI 모드인지 판별한다.
+     * 차량에서 HFP/SCO 통신 모드를 상시 점유하면 차량 A2DP 미디어 출력이 뮤트·충돌하므로 자동 제외하고 폰 내장 마이크를 유지한다.
+     */
+    fun isCarBluetoothAutoExcluded(
+        productName: String?,
+        isCarUiMode: Boolean = false,
+        carOutputConnected: Boolean = false,
+    ): Boolean {
+        if (isCarUiMode) return true
+        if (SpeakerAudio.isCarAudioDeviceName(productName)) return true
+        // 입력 장치 productName 이 비어 있는 일부 차량 헤드유닛은 연결된 차량 A2DP 출력 존재 여부로 보완 판정한다.
+        return productName.isNullOrBlank() && carOutputConnected
+    }
+
+    /** 수동 제외 목록 또는 차량 블루투스 자동 제외 대상이면 true. */
+    fun shouldExcludeBluetoothDevice(
+        productName: String?,
+        excludedTokens: Set<String>,
+        isCarUiMode: Boolean = false,
+        carOutputConnected: Boolean = false,
+    ): Boolean = isCarBluetoothAutoExcluded(productName, isCarUiMode, carOutputConnected) ||
+        isBluetoothDeviceExcluded(productName, excludedTokens)
+
     /** 제외 기기 문자열에 새 기기 이름을 중복 없이 덧붙인다. */
     fun appendExcludedBluetoothDevice(raw: String?, productName: String): String {
         val clean = productName.trim()

@@ -48,6 +48,23 @@ class ExternalAudioPolicyTest {
         val externalOnly = listOf(ExternalAudioPolicy.RecordingEntry(sessionId = 105, silenced = false))
         assertTrue(ExternalAudioPolicy.hasExternalRecording(externalOnly, ownSessionId = AudioManager.AUDIO_SESSION_ID_GENERATE))
         assertFalse(ExternalAudioPolicy.hasExternalRecording(emptyList(), ownSessionId = AudioManager.AUDIO_SESSION_ID_GENERATE))
+
+        // 호출어 대기 해제 직후 유예 구간에는 방금 닫은 자비스 세션 ID(recentOwnSessionId)를 타 앱 녹음으로 오탐하지 않는다.
+        assertFalse(
+            ExternalAudioPolicy.hasExternalRecording(
+                ownOnly,
+                ownSessionId = AudioManager.AUDIO_SESSION_ID_GENERATE,
+                recentOwnSessionId = ownId,
+            ),
+        )
+        // 단, 유예 중이라도 다른 앱의 녹음 세션은 여전히 감지한다.
+        assertTrue(
+            ExternalAudioPolicy.hasExternalRecording(
+                activeExternal,
+                ownSessionId = AudioManager.AUDIO_SESSION_ID_GENERATE,
+                recentOwnSessionId = ownId,
+            ),
+        )
     }
 
     @Test

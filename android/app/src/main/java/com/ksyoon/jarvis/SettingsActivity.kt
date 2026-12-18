@@ -560,9 +560,9 @@ class SettingsActivity : Activity() {
         wakeBluetooth.isChecked = WakeWord.bluetoothMic(this)
         val excluded = WakeWord.bluetoothExcludedDeviceSet(this)
         wakeBtExcludeStatus.text = if (excluded.isEmpty()) {
-            "호출어 블루투스 제외 기기: 없음 (차량 블루투스 등을 추가하면 SCO 마이크를 잡지 않습니다)"
+            "호출어 블루투스 제외 기기: 없음 (차량 블루투스는 자동 제외 · 추가 기기 지정 가능)"
         } else {
-            "호출어 블루투스 제외 기기 (${excluded.size}개): ${excluded.joinToString(", ")}"
+            "호출어 블루투스 제외 기기 (${excluded.size}개, 차량 자동 제외): ${excluded.joinToString(", ")}"
         }
         val curMode = WakeWord.mode(this)
         modeButtons.forEach { (m, tab) ->
@@ -611,7 +611,7 @@ class SettingsActivity : Activity() {
         }
         val builder = AlertDialog.Builder(this)
             .setTitle("호출어 블루투스 제외 기기")
-            .setMessage("여기에 넣은 이름(부분 일치)과 맞는 블루투스 기기는 이어폰 호출어 대기 중 마이크(SCO)를 잡지 않습니다.")
+            .setMessage("차량 블루투스는 A2DP 음성 충돌을 막기 위해 자동으로 제외됩니다. 추가로 마이크(SCO)를 잡지 않을 기기 이름(부분 일치)을 넣을 수 있습니다.")
             .setView(wrap)
             .setPositiveButton("저장") { _, _ ->
                 WakeWord.setBluetoothExcludedDevices(this, input.text.toString())

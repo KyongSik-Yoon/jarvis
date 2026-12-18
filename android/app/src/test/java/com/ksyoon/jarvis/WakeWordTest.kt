@@ -214,6 +214,27 @@ class WakeWordTest {
     }
 
     @Test
+    fun 차량_블루투스와_차량_UI_모드는_수동_제외_없이도_호출어_SCO에서_자동_제외한다() {
+        // 영문·한글 차량 블루투스는 수동 제외 목록이 비어 있어도 자동 제외한다.
+        assertTrue(WakeWordPolicy.shouldExcludeBluetoothDevice("KIA EV6", emptySet()))
+        assertTrue(WakeWordPolicy.shouldExcludeBluetoothDevice("쏘렌토", emptySet()))
+        assertTrue(WakeWordPolicy.shouldExcludeBluetoothDevice("아반떼 CN7", emptySet()))
+        assertTrue(WakeWordPolicy.shouldExcludeBluetoothDevice("Model 3", emptySet()))
+        // 차량 UI 모드(Android Auto 등)에서는 기기 이름과 무관하게 자동 제외한다.
+        assertTrue(WakeWordPolicy.shouldExcludeBluetoothDevice("BT-Audio-1234", emptySet(), isCarUiMode = true))
+        // 입력 이름이 비어 있어도 차량 A2DP 출력이 연결돼 있으면 자동 제외한다.
+        assertTrue(WakeWordPolicy.shouldExcludeBluetoothDevice("", emptySet(), carOutputConnected = true))
+        assertTrue(WakeWordPolicy.shouldExcludeBluetoothDevice(null, emptySet(), carOutputConnected = true))
+
+        // 일반 이어폰은 차량 출력이 같이 연결돼 있더라도 이름이 이어폰이면 허용한다(차량 UI 모드가 아닐 때).
+        assertFalse(WakeWordPolicy.shouldExcludeBluetoothDevice("soundcore C50i", emptySet(), carOutputConnected = true))
+        assertFalse(WakeWordPolicy.shouldExcludeBluetoothDevice("Galaxy Buds3 Pro", emptySet()))
+        assertFalse(WakeWordPolicy.shouldExcludeBluetoothDevice("Oscar Buds", emptySet()))
+        // 수동 제외 목록에 넣은 이어폰은 계속 제외한다.
+        assertTrue(WakeWordPolicy.shouldExcludeBluetoothDevice("soundcore C50i", setOf("C50i")))
+    }
+
+    @Test
     fun 외부_마이크_분류와_오디오소스_및_모드복구_정책이_openWispr_규칙과_일치한다() {
         assertTrue(WakeWordPolicy.isBluetoothInputType(AudioDeviceInfo.TYPE_BLUETOOTH_SCO))
         assertTrue(WakeWordPolicy.isBluetoothInputType(AudioDeviceInfo.TYPE_BLE_HEADSET))

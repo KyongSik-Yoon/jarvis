@@ -50,6 +50,7 @@ class WakeWordService : Service() {
     @Volatile private var bluetoothOption = false
     @Volatile private var excludedBluetoothDevices: Set<String> = emptySet()
     @Volatile private var bluetoothConnected = false
+    @Volatile private var carAudioExcluded = false
     @Volatile private var wiredExternalDeviceId = -1
     @Volatile private var mediaActive = false
     @Volatile private var activeBluetoothRoute = false
@@ -418,6 +419,7 @@ class WakeWordService : Service() {
     private fun releaseCommPlatform(hadComm: Boolean, prevMode: Int?) {
         // MODE_IN_COMMUNICATION 또는 통신 장치 어느 쪽이든 해제되면 A2DP 복귀 대기를 반드시 알린다.
         if (hadComm || prevMode != null) {
+            lastCommReleasedAtMs = SystemClock.elapsedRealtime()
             Speaker.noteBluetoothScoReleased("wakeword-sco")
         }
         if (hadComm) {
@@ -447,6 +449,11 @@ class WakeWordService : Service() {
             holdingCommMode = false
         }
         if (r != null) {
+            val prevSessionId = activeRecorderSessionId
+            if (prevSessionId > 0) {
+                lastReleasedSessionId = prevSessionId
+                lastReleasedAtMs = SystemClock.elapsedRealtime()
+            }
             activeRecorderSessionId = AudioManager.AUDIO_SESSION_ID_GENERATE
             runCatching { r.stop() }
             runCatching { r.release() }
@@ -560,6 +567,7 @@ class WakeWordService : Service() {
                 val btSkipTag = if (!routedBt && bluetoothOption) {
                     val why = when {
                         !WakeWord.hasBluetoothConnectPermission(this) -> "no-bt-perm"
+                        !bluetoothConnected && carAudioExcluded -> "car-audio"
                         !bluetoothConnected -> "no-bt"
                         mediaActive -> "media-playing"
                         isInCall(audioManager) -> "in-call"
@@ -629,12 +637,38 @@ class WakeWordService : Service() {
         val btCommRequested: Boolean,
     )
 
+    private fun hasCarBluetoothOutput(am: AudioManager): Boolean = runCatching {
+        am.getDevices(AudioManager.GET_DEVICES_OUTPUTS).any { d ->
+            (d.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
+                d.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+                d.type == AudioDeviceInfo.TYPE_BLE_HEADSET) &&
+                SpeakerAudio.isCarAudioDeviceName(d.productName?.toString())
+        }
+    }.getOrDefault(false)
+
     private fun findBluetoothInput(am: AudioManager): AudioDeviceInfo? {
-        val inputs = runCatching { am.getDevices(AudioManager.GET_DEVICES_INPUTS) }.getOrNull() ?: return null
+        val inputs = runCatching { am.getDevices(AudioManager.GET_DEVICES_INPUTS) }.getOrNull() ?: run {
+            carAudioExcluded = false
+            return null
+        }
         val excluded = excludedBluetoothDevices
-        val allowed = inputs.filter { d ->
-            WakeWordPolicy.isBluetoothInputType(d.type) &&
-                !WakeWordPolicy.isBluetoothDeviceExcluded(d.productName?.toString(), excluded)
+        val isCarUi = Speaker.isCarUiMode(this)
+        val carOutput = hasCarBluetoothOutput(am)
+        val btInputs = inputs.filter { WakeWordPolicy.isBluetoothInputType(it.type) }
+        val allowed = btInputs.filter { d ->
+            !WakeWordPolicy.shouldExcludeBluetoothDevice(
+                productName = d.productName?.toString(),
+                excludedTokens = excluded,
+                isCarUiMode = isCarUi,
+                carOutputConnected = carOutput,
+            )
+        }
+        carAudioExcluded = allowed.isEmpty() && btInputs.any { d ->
+            WakeWordPolicy.isCarBluetoothAutoExcluded(
+                productName = d.productName?.toString(),
+                isCarUiMode = isCarUi,
+                carOutputConnected = carOutput,
+            )
         }
         return allowed.firstOrNull { it.type == AudioDeviceInfo.TYPE_BLE_HEADSET }
             ?: allowed.firstOrNull { it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO }
@@ -903,6 +937,17 @@ class WakeWordService : Service() {
 
         /** 현재 호출어 감지용 AudioRecord 의 오디오 세션 ID(타 앱 마이크 녹음 판별 시 자비스 자신을 제외). */
         @Volatile var activeRecorderSessionId: Int = AudioManager.AUDIO_SESSION_ID_GENERATE
+            private set
+
+        /** 방금 해제한 호출어 감지용 AudioRecord 세션 ID와 해제 시각(OS 비동기 정리 중 타 앱 오탐 방지). */
+        @Volatile var lastReleasedSessionId: Int = AudioManager.AUDIO_SESSION_ID_GENERATE
+            private set
+
+        @Volatile var lastReleasedAtMs: Long = 0L
+            private set
+
+        /** 방금 호출어 대기가 `MODE_IN_COMMUNICATION`/SCO 를 해제한 시각(OS 모드 원복 직후 타 앱 오탐 방지). */
+        @Volatile var lastCommReleasedAtMs: Long = 0L
             private set
 
         @Volatile var mediaYielding = false

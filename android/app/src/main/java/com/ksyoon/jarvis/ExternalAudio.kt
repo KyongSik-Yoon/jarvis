@@ -6,6 +6,7 @@ import android.media.AudioManager
 import android.media.AudioRecordingConfiguration
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 
 /** 타 앱의 통화·마이크·오디오 포커스 점유 여부를 판정하는 순수 정책(JVM 단위 테스트 가능). */
 object ExternalAudioPolicy {
@@ -13,11 +14,19 @@ object ExternalAudioPolicy {
     data class RecordingEntry(val sessionId: Int, val silenced: Boolean)
 
     /**
-     * [entries] 중 자비스 자신([ownSessionId])이 아닌 비묵음 녹음 세션이 하나라도 있으면 true.
+     * [entries] 중 자비스 자신([ownSessionId] 및 방금 해제한 유예 구간 내 [recentOwnSessionId])이 아닌
+     * 비묵음 녹음 세션이 하나라도 있으면 true.
      * 시스템이 백그라운드로 묵음 처리한(`silenced=true`) 유령 세션은 무시한다.
      */
-    fun hasExternalRecording(entries: List<RecordingEntry>, ownSessionId: Int): Boolean =
-        entries.any { !it.silenced && (ownSessionId <= 0 || it.sessionId != ownSessionId) }
+    fun hasExternalRecording(
+        entries: List<RecordingEntry>,
+        ownSessionId: Int,
+        recentOwnSessionId: Int = AudioManager.AUDIO_SESSION_ID_GENERATE,
+    ): Boolean = entries.any { entry ->
+        !entry.silenced &&
+            (ownSessionId <= 0 || entry.sessionId != ownSessionId) &&
+            (recentOwnSessionId <= 0 || entry.sessionId != recentOwnSessionId)
+    }
 
     /**
      * 현재 다른 앱이 통화·음성 통신·마이크를 점유해 자비스 낭독을 미뤄야 하면 사유 문구를, 바로 말해도 되면 null 을 돌려준다.
@@ -62,6 +71,9 @@ object ExternalAudio {
     /** 포커스 FAILED 처럼 시스템 콜백이 오지 않을 수 있는 보류 상황을 위한 안전망 재확인 주기. */
     private const val RETRY_POLL_MS = 5_000L
 
+    /** 호출어 대기 해제 직후 Android AudioManager 가 이전 세션·통신 모드를 비동기로 정리하는 짧은 유예 창. */
+    private const val POST_WAKEWORD_RELEASE_GRACE_MS = 400L
+
     private val main = Handler(Looper.getMainLooper())
     private var watchingApp: Context? = null
     private var onReadyCallback: (() -> Unit)? = null
@@ -83,15 +95,27 @@ object ExternalAudio {
     fun busyReason(ctx: Context): String? {
         val am = runCatching { ctx.applicationContext.getSystemService(AudioManager::class.java) }.getOrNull() ?: return null
         val mode = runCatching { am.mode }.getOrDefault(AudioManager.MODE_NORMAL)
+        val now = SystemClock.elapsedRealtime()
         val ownSessionId = WakeWordService.activeRecorderSessionId
+        val recentOwnSessionId = if (
+            WakeWordService.lastReleasedAtMs > 0L &&
+            ExternalAudioPolicy.isWithinPostListenGrace(now - WakeWordService.lastReleasedAtMs, POST_WAKEWORD_RELEASE_GRACE_MS)
+        ) {
+            WakeWordService.lastReleasedSessionId
+        } else {
+            AudioManager.AUDIO_SESSION_ID_GENERATE
+        }
         val entries = runCatching { am.activeRecordingConfigurations }.getOrDefault(emptyList()).map { cfg ->
             ExternalAudioPolicy.RecordingEntry(
                 sessionId = cfg.clientAudioSessionId,
                 silenced = cfg.isClientSilenced,
             )
         }
-        val externalRec = ExternalAudioPolicy.hasExternalRecording(entries, ownSessionId)
-        val ownComm = WakeWordService.holdingCommMode
+        val externalRec = ExternalAudioPolicy.hasExternalRecording(entries, ownSessionId, recentOwnSessionId)
+        val ownComm = WakeWordService.holdingCommMode || (
+            WakeWordService.lastCommReleasedAtMs > 0L &&
+                ExternalAudioPolicy.isWithinPostListenGrace(now - WakeWordService.lastCommReleasedAtMs, POST_WAKEWORD_RELEASE_GRACE_MS)
+            )
         return ExternalAudioPolicy.busyReason(mode, externalRec, ownCommunicationMode = ownComm)
     }
 
