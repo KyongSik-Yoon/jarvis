@@ -231,7 +231,13 @@ class SettingsActivity : Activity() {
         listenCard.addView(modeRow)
 
         // 블루투스 이어폰 호출어 대기(옵션, 기본 끔)
-        wakeBluetooth = switch("이어폰 마이크로 호출어 대기") { on ->
+        wakeBluetooth = switch("블루투스 이어폰 마이크로 호출어 대기") { on ->
+            if (on && !WakeWord.hasBluetoothConnectPermission(this)) {
+                Diagnostics.log(this, "· 이어폰 호출어 대기: 근처 기기(BLUETOOTH_CONNECT) 권한 요청")
+                Readiness.askBluetoothConnect(this)
+                render()
+                return@switch
+            }
             WakeWord.setBluetoothMic(this, on)
             Diagnostics.log(this, "· 이어폰 호출어 대기: ${if (on) "켬" else "끔"}")
             render()
@@ -239,8 +245,7 @@ class SettingsActivity : Activity() {
             listenCard.addView(sw, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = px(12) })
         }
         listenCard.addView(note().apply {
-            text = "블루투스 이어폰이 연결되고 음악·영상이 꺼져 있을 때만 이어폰 마이크로 “헤이 자비스”를 기다립니다. " +
-                "음악을 틀면 즉시 일반 음질로 돌려주며, 통화 프로파일 특성상 이어폰 배터리가 더 닳을 수 있습니다."
+            text = "유선·USB-C 이어폰 마이크는 자동으로 사용합니다. 블루투스 이어폰은 음악·영상이 꺼져 있을 때만 이 옵션(근처 기기 권한 필요)으로 대기하며, 협대역 음질에 맞춰 감지 기준을 자동 보정합니다."
         })
         wakeBtExcludeStatus = note(color = HudColors.DIM, size = 12f).apply {
             setPadding(0, px(8), 0, px(4))
@@ -434,6 +439,10 @@ class SettingsActivity : Activity() {
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == Readiness.BLUETOOTH_PERMISSION_REQUEST && WakeWord.hasBluetoothConnectPermission(this)) {
+            WakeWord.setBluetoothMic(this, true)
+            Diagnostics.log(this, "· 이어폰 호출어 대기: 권한 허용됨 → 켬")
+        }
         render()
     }
 
@@ -820,15 +829,17 @@ class SettingsActivity : Activity() {
 
     private fun updateScoreMeter(score: Float) {
         if (score > peakScore) peakScore = score
-        val th = WakeWord.threshold(this)
+        val th = WakeWordPolicy.effectiveThreshold(WakeWord.threshold(this), WakeWordService.bluetoothActive)
+        val routed = WakeWordService.routedDeviceLabel
         val stateTag = when {
             !WakeWordService.running -> "시작 중…"
-            WakeWordService.bluetoothActive -> "이어폰 대기"
             WakeWordService.micPaused && WakeWordService.mediaYielding -> "음악 재생 중"
             WakeWordService.micPaused -> "일시중지"
+            routed.isNotEmpty() -> routed
+            WakeWordService.bluetoothActive -> "이어폰 대기"
             else -> "대기 중"
         }
-        wakeMeterLabel.text = "[$stateTag]  점수 ${"%.2f".format(score)}  (최고 ${"%.2f".format(peakScore)})"
+        wakeMeterLabel.text = "[$stateTag]  점수 ${"%.2f".format(score)} / 기준 ${"%.2f".format(th)}  (최고 ${"%.2f".format(peakScore)})"
         wakeMeterLabel.setTextColor(if (score >= th) HudColors.CYAN else HudColors.DIM)
         val track = wakeMeterFill.parent as? android.view.View ?: return
         val full = track.width

@@ -1,7 +1,11 @@
 package com.ksyoon.jarvis
 
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
+import android.media.MediaRecorder
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Test
@@ -202,6 +206,92 @@ class WakeWordTest {
         assertEquals("EV6", WakeWordPolicy.appendExcludedBluetoothDevice("", "EV6"))
         assertEquals("EV6", WakeWordPolicy.appendExcludedBluetoothDevice("EV6", "KIA EV6"))
         assertEquals("EV6, Car BT", WakeWordPolicy.appendExcludedBluetoothDevice("EV6", "Car BT"))
+    }
+
+    @Test
+    fun 외부_마이크_분류와_오디오소스_및_모드복구_정책이_openWispr_규칙과_일치한다() {
+        assertTrue(WakeWordPolicy.isBluetoothInputType(AudioDeviceInfo.TYPE_BLUETOOTH_SCO))
+        assertTrue(WakeWordPolicy.isBluetoothInputType(AudioDeviceInfo.TYPE_BLE_HEADSET))
+        assertFalse(WakeWordPolicy.isBluetoothInputType(AudioDeviceInfo.TYPE_USB_HEADSET))
+
+        assertTrue(WakeWordPolicy.isWiredExternalInputType(AudioDeviceInfo.TYPE_USB_HEADSET))
+        assertTrue(WakeWordPolicy.isWiredExternalInputType(AudioDeviceInfo.TYPE_USB_DEVICE))
+        assertTrue(WakeWordPolicy.isWiredExternalInputType(AudioDeviceInfo.TYPE_WIRED_HEADSET))
+        assertFalse(WakeWordPolicy.isWiredExternalInputType(AudioDeviceInfo.TYPE_BUILTIN_MIC))
+
+        // 블루투스 통신 활성 상태에서만 VOICE_COMMUNICATION, 유선/USB/내장은 VOICE_RECOGNITION.
+        assertEquals(
+            MediaRecorder.AudioSource.VOICE_COMMUNICATION,
+            WakeWordPolicy.audioSourceForInput(AudioDeviceInfo.TYPE_BLUETOOTH_SCO, btCommActive = true),
+        )
+        assertEquals(
+            MediaRecorder.AudioSource.VOICE_COMMUNICATION,
+            WakeWordPolicy.audioSourceForInput(AudioDeviceInfo.TYPE_BLE_HEADSET, btCommActive = true),
+        )
+        assertEquals(
+            MediaRecorder.AudioSource.VOICE_RECOGNITION,
+            WakeWordPolicy.audioSourceForInput(AudioDeviceInfo.TYPE_BLUETOOTH_SCO, btCommActive = false),
+        )
+        assertEquals(
+            MediaRecorder.AudioSource.VOICE_RECOGNITION,
+            WakeWordPolicy.audioSourceForInput(AudioDeviceInfo.TYPE_USB_HEADSET, btCommActive = false),
+        )
+        assertEquals(
+            MediaRecorder.AudioSource.VOICE_RECOGNITION,
+            WakeWordPolicy.audioSourceForInput(null, btCommActive = false),
+        )
+
+        // 전화 통화·벨소리·통화확인은 모드를 건드리지 않고, 일반·통신 모드는 MODE_NORMAL 로 원복한다.
+        assertNull(WakeWordPolicy.restoreAudioModeFor(AudioManager.MODE_IN_CALL))
+        assertNull(WakeWordPolicy.restoreAudioModeFor(AudioManager.MODE_RINGTONE))
+        assertNull(WakeWordPolicy.restoreAudioModeFor(AudioManager.MODE_CALL_SCREENING))
+        assertEquals(AudioManager.MODE_NORMAL, WakeWordPolicy.restoreAudioModeFor(AudioManager.MODE_NORMAL))
+        assertEquals(AudioManager.MODE_NORMAL, WakeWordPolicy.restoreAudioModeFor(AudioManager.MODE_IN_COMMUNICATION))
+
+        assertEquals("bt_sco(Anker C50i)", WakeWordPolicy.formatDevice(AudioDeviceInfo.TYPE_BLUETOOTH_SCO, "Anker C50i"))
+        assertEquals("usb_headset(USB DAC)", WakeWordPolicy.formatDevice(AudioDeviceInfo.TYPE_USB_HEADSET, "USB DAC"))
+        assertEquals("builtin_mic", WakeWordPolicy.formatDevice(AudioDeviceInfo.TYPE_BUILTIN_MIC, "SM-S948N"))
+    }
+
+    @Test
+    fun 블루투스_SCO_경로에서는_임계값과_VAD_및_무음피크를_협대역_기준으로_완화한다() {
+        // 기본 0.97 -> 내장/유선은 0.97 유지, 블루투스 SCO 는 0.85 로 완화.
+        assertEquals(0.97f, WakeWordPolicy.effectiveThreshold(0.97f, bluetoothRouted = false), 1e-5f)
+        assertEquals(0.85f, WakeWordPolicy.effectiveThreshold(0.97f, bluetoothRouted = true), 1e-5f)
+        // 하한(MIN_THRESHOLD=0.50) 아래로 내려가지 않는다.
+        assertEquals(WakeWordDetector.MIN_THRESHOLD, WakeWordPolicy.effectiveThreshold(0.55f, bluetoothRouted = true), 1e-5f)
+
+        assertEquals(0.50f, WakeWordPolicy.effectiveVadCutoff(0.50f, bluetoothRouted = false), 1e-5f)
+        assertEquals(0.35f, WakeWordPolicy.effectiveVadCutoff(0.50f, bluetoothRouted = true), 1e-5f)
+        assertEquals(WakeWordEngine.SILENCE_PEAK, WakeWordPolicy.effectiveSilencePeak(bluetoothRouted = false))
+        assertEquals(WakeWordPolicy.BT_SILENCE_PEAK, WakeWordPolicy.effectiveSilencePeak(bluetoothRouted = true))
+
+        // WakeWordDetector 가 effectiveThreshold 를 반영해 블루투스 완화 기준(0.85)에서 감지하는지 확인.
+        val d = WakeWordDetector(threshold = 0.97f, warmupUpdates = 1, cooldownMs = 2_500L)
+        assertFalse(d.feed(0.88f, 1_000L, vadPassed = true, effectiveThreshold = 0.97f))
+        assertTrue(d.feed(0.88f, 1_030L, vadPassed = true, effectiveThreshold = 0.85f))
+
+        // 블루투스 저음량(peak=80)은 내장 기본(120)에서는 게이트 스킵되지만, 블루투스(60)에서는 통과한다.
+        val quietBt = ShortArray(WakeWordEngine.CHUNK_SAMPLES) { 80 }
+        class StubFe : FeatureFrontend {
+            override fun process(pcm: ShortArray, length: Int, outFeatures: ByteArray): Int = 3
+            override fun reset() {}
+            override fun close() {}
+        }
+        class StubModel(val prob: Int) : StreamingTfliteModel {
+            override val stride: Int = 3
+            override fun invoke(inputInt8: ByteArray): Int = prob
+            override fun reset() {}
+            override fun close() {}
+        }
+        WakeWordEngine(StubFe(), StubModel(230), StubModel(102), energyGate = true).use { eng ->
+            // 102/255 = 0.40: 내장 기준(0.50) 미달, 블루투스 기준(0.35) 통과.
+            eng.vadCutoff = WakeWordPolicy.effectiveVadCutoff(WakeWordDetector.VAD_THRESHOLD, bluetoothRouted = true)
+            eng.silencePeak = WakeWordPolicy.effectiveSilencePeak(bluetoothRouted = true)
+            repeat(WakeWordEngine.SILENT_GRACE_CHUNKS + 5) { eng.process(quietBt) }
+            assertFalse("블루투스 저음량(80)이 무음 게이트에 막히면 안 된다", eng.skippedByGate)
+            assertTrue("블루투스 VAD(0.40 > 0.35)는 통과해야 한다", eng.vadPassed)
+        }
     }
 
     @Test

@@ -26,6 +26,8 @@ import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 /**
  * "헤이 자비스" 호출어 상시 감지 서비스(microWakeWord v2).
@@ -48,9 +50,14 @@ class WakeWordService : Service() {
     @Volatile private var bluetoothOption = false
     @Volatile private var excludedBluetoothDevices: Set<String> = emptySet()
     @Volatile private var bluetoothConnected = false
+    @Volatile private var wiredExternalDeviceId = -1
     @Volatile private var mediaActive = false
     @Volatile private var activeBluetoothRoute = false
+    @Volatile private var activeRoutedBt = false
+    @Volatile private var activeWiredDeviceId = -1
     @Volatile private var commDeviceHeld = false
+    @Volatile private var previousAudioMode: Int? = null
+    @Volatile private var btPermWarned = false
     @Volatile private var recorder: AudioRecord? = null
     private var audioManager: AudioManager? = null
     private var detector = WakeWordDetector()
@@ -167,6 +174,7 @@ class WakeWordService : Service() {
     private fun refreshAudioState() {
         val am = audioManager ?: return
         bluetoothConnected = findBluetoothInput(am) != null
+        wiredExternalDeviceId = findWiredExternalInput(am)?.id ?: -1
         val playing = isMediaPlaying(am, runCatching { am.activePlaybackConfigurations }.getOrNull())
         mediaActive = playing
         main.removeCallbacks(mediaIdleTask)
@@ -180,7 +188,7 @@ class WakeWordService : Service() {
         val m = am.mode
         return m == AudioManager.MODE_IN_CALL ||
             m == AudioManager.MODE_RINGTONE ||
-            (!commDeviceHeld && m == AudioManager.MODE_IN_COMMUNICATION)
+            (!holdingCommMode && !commDeviceHeld && m == AudioManager.MODE_IN_COMMUNICATION)
     }
 
     private fun isMediaPlaying(am: AudioManager, configs: List<AudioPlaybackConfiguration>?): Boolean {
@@ -232,7 +240,8 @@ class WakeWordService : Service() {
         if (!listen) {
             setPaused(true)
         } else {
-            val needReroute = !paused && activeBluetoothRoute != btWant
+            val wantWiredId = if (btWant) -1 else wiredExternalDeviceId
+            val needReroute = !paused && (activeBluetoothRoute != btWant || activeWiredDeviceId != wantWiredId)
             if (needReroute) {
                 releaseRecorder()
                 synchronized(gateLock) { gateLock.notifyAll() }
@@ -326,8 +335,17 @@ class WakeWordService : Service() {
 
     private fun buildNotification(): Notification {
         val bt = bluetoothActive
-        val title = if (bt) "자비스 호출어 대기 (이어폰)" else "자비스 호출어 대기 (${mode.label})"
-        val sub = if (bt) "“헤이 자비스” · 음악이 시작되면 자동으로 일반 음질로 돌아갑니다" else "“헤이 자비스” · ${mode.note}"
+        val wired = !bt && activeWiredDeviceId >= 0
+        val title = when {
+            bt -> "자비스 호출어 대기 (블루투스 이어폰)"
+            wired -> "자비스 호출어 대기 (유선 이어폰)"
+            else -> "자비스 호출어 대기 (${mode.label})"
+        }
+        val sub = when {
+            bt -> "“헤이 자비스” · 음악이 시작되면 자동으로 일반 음질로 돌아갑니다"
+            wired -> "“헤이 자비스” · ${routedDeviceLabel.ifEmpty { "유선 이어폰" }}"
+            else -> "“헤이 자비스” · ${mode.note}"
+        }
         return Notification.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.ic_stat_jarvis)
             .setContentTitle(title)
@@ -363,37 +381,52 @@ class WakeWordService : Service() {
     }
 
     private fun clearCommDevice() {
-        val had = synchronized(recorderLock) {
-            val prev = commDeviceHeld
+        val hadComm: Boolean
+        val prevMode: Int?
+        synchronized(recorderLock) {
+            hadComm = commDeviceHeld
             commDeviceHeld = false
-            prev
+            prevMode = previousAudioMode
+            previousAudioMode = null
+            holdingCommMode = false
         }
-        if (had) {
+        releaseCommPlatform(hadComm, prevMode)
+    }
+
+    private fun releaseCommPlatform(hadComm: Boolean, prevMode: Int?) {
+        if (hadComm) {
             Speaker.noteBluetoothScoReleased("wakeword-sco")
             runCatching { audioManager?.clearCommunicationDevice() }
+        }
+        if (prevMode != null) {
+            runCatching { audioManager?.mode = prevMode }
         }
     }
 
     private fun releaseRecorder() {
         val r: AudioRecord?
         val hadComm: Boolean
+        val prevMode: Int?
         synchronized(recorderLock) {
             r = recorder
             recorder = null
             activeBluetoothRoute = false
+            activeRoutedBt = false
+            activeWiredDeviceId = -1
             bluetoothActive = false
+            routedDeviceLabel = ""
             hadComm = commDeviceHeld
             commDeviceHeld = false
+            prevMode = previousAudioMode
+            previousAudioMode = null
+            holdingCommMode = false
         }
         if (r != null) {
             activeRecorderSessionId = AudioManager.AUDIO_SESSION_ID_GENERATE
             runCatching { r.stop() }
             runCatching { r.release() }
         }
-        if (hadComm) {
-            Speaker.noteBluetoothScoReleased("wakeword-sco")
-            runCatching { audioManager?.clearCommunicationDevice() }
-        }
+        releaseCommPlatform(hadComm, prevMode)
     }
 
     private fun loop() {
@@ -440,8 +473,8 @@ class WakeWordService : Service() {
             }
 
             val wantBt = shouldUseBluetooth()
-            val rec = openRecorder(minBuf, wantBt)
-            if (rec == null) {
+            val opened = openRecorder(minBuf, wantBt)
+            if (opened == null) {
                 // 다른 앱(통화·카메라·녹음)이 마이크를 쓰고 있을 수 있다: 잠깐 양보하고 다시 시도.
                 synchronized(gateLock) {
                     try {
@@ -452,6 +485,7 @@ class WakeWordService : Service() {
                 }
                 continue
             }
+            val rec = opened.record
             val accepted = synchronized(recorderLock) {
                 if (!active || paused || !shouldListen()) {
                     false
@@ -466,25 +500,50 @@ class WakeWordService : Service() {
                 clearCommDevice()
                 synchronized(recorderLock) {
                     activeBluetoothRoute = false
+                    activeRoutedBt = false
+                    activeWiredDeviceId = -1
                     bluetoothActive = false
+                    routedDeviceLabel = ""
                 }
                 continue
             }
             eng.reset()
             detector.reset()
-            if (running) main.post { if (running) updateNotification() }
             try {
                 rec.startRecording()
+                val routedDev = awaitRoutedDevice(rec, expectExternal = opened.expectedExternal)
+                val routedLabel = WakeWordPolicy.formatDevice(routedDev?.type, routedDev?.productName?.toString())
+                val routedBt = routedDev != null && WakeWordPolicy.isBluetoothInputType(routedDev.type)
+                val effVad = WakeWordPolicy.effectiveVadCutoff(WakeWordDetector.VAD_THRESHOLD, routedBt)
+                val effPeak = WakeWordPolicy.effectiveSilencePeak(routedBt)
+                val effTh = WakeWordPolicy.effectiveThreshold(detector.threshold, routedBt)
+                activeRoutedBt = routedBt
+                bluetoothActive = routedBt
+                routedDeviceLabel = routedLabel
+                effectiveThreshold = effTh
+                eng.vadCutoff = effVad
+                eng.silencePeak = effPeak
+                if (running) main.post { if (running) updateNotification() }
+                val srcTag = if (opened.audioSource == MediaRecorder.AudioSource.VOICE_COMMUNICATION) "VOICE_COMMUNICATION" else "VOICE_RECOGNITION"
+                val fallbackWarn = if (opened.btCommRequested && !routedBt) " — 주의: 블루투스 요청했으나 내장 폴백" else ""
+                Diagnostics.log(
+                    app,
+                    "· 호출어 입력 라우팅: $routedLabel (source=$srcTag, 기준=${"%.2f".format(effTh)}, vad=${"%.2f".format(effVad)}, peak=$effPeak)$fallbackWarn",
+                )
                 while (active && !paused && shouldListen() && shouldUseBluetooth() == activeBluetoothRoute) {
+                    val curWiredWant = if (activeBluetoothRoute) -1 else wiredExternalDeviceId
+                    if (activeWiredDeviceId != curWiredWant) break
                     val read = readFull(rec, buf)
                     if (read <= 0) break
                     val score = eng.process(buf)
+                    val curEffTh = WakeWordPolicy.effectiveThreshold(detector.threshold, activeRoutedBt)
+                    effectiveThreshold = curEffTh
                     WakeWord.emitScore(score)
-                    if (eng.inferenceUpdated && detector.feed(score, SystemClock.elapsedRealtime(), eng.vadPassed)) {
-                        val fromBt = activeBluetoothRoute
+                    if (eng.inferenceUpdated && detector.feed(score, SystemClock.elapsedRealtime(), eng.vadPassed, effectiveThreshold = curEffTh)) {
+                        val fromBt = activeRoutedBt
                         Diagnostics.log(
                             app,
-                            "▶ 호출어 감지 (hey_jarvis, score=${"%.2f".format(score)}, vad=${"%.2f".format(eng.lastVadScore)}, 임계값=${"%.2f".format(detector.threshold)}, mic=${if (fromBt) "bt" else "builtin"})",
+                            "▶ 호출어 감지 (hey_jarvis, score=${"%.2f".format(score)}, vad=${"%.2f".format(eng.lastVadScore)}, 기준=${"%.2f".format(curEffTh)}, peak=${eng.lastInputPeak}, mic=${routedDeviceLabel.ifEmpty { if (fromBt) "bt" else "builtin" }})",
                         )
                         // 속삭과 마이크·블루투스 통신 장치가 겹치지 않게 AudioRecord 와 SCO 를 먼저 완전히 해제한다.
                         paused = true
@@ -520,55 +579,180 @@ class WakeWordService : Service() {
         Conversation.trigger(app, "wake-word")
     }
 
+    private data class OpenedRecorder(
+        val record: AudioRecord,
+        val audioSource: Int,
+        val expectedExternal: Boolean,
+        val btCommRequested: Boolean,
+    )
+
     private fun findBluetoothInput(am: AudioManager): AudioDeviceInfo? {
         val inputs = runCatching { am.getDevices(AudioManager.GET_DEVICES_INPUTS) }.getOrNull() ?: return null
         val excluded = excludedBluetoothDevices
         val allowed = inputs.filter { d ->
-            (d.type == AudioDeviceInfo.TYPE_BLE_HEADSET || d.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO) &&
+            WakeWordPolicy.isBluetoothInputType(d.type) &&
                 !WakeWordPolicy.isBluetoothDeviceExcluded(d.productName?.toString(), excluded)
         }
         return allowed.firstOrNull { it.type == AudioDeviceInfo.TYPE_BLE_HEADSET }
             ?: allowed.firstOrNull { it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO }
     }
 
-    private fun openRecorder(bufferBytes: Int, useBluetooth: Boolean): AudioRecord? = runCatching {
-        val am = audioManager
-        var btInput: AudioDeviceInfo? = null
-        var btRouted = false
-        if (useBluetooth && am != null) {
-            btInput = findBluetoothInput(am)
-            if (btInput != null) {
-                val commTarget = runCatching {
-                    am.availableCommunicationDevices.firstOrNull {
-                        it.type == btInput.type && (btInput.address.isEmpty() || it.address == btInput.address)
-                    } ?: am.availableCommunicationDevices.firstOrNull { it.type == btInput.type }
-                }.getOrNull()
-                if (commTarget != null && runCatching { am.setCommunicationDevice(commTarget) }.getOrDefault(false)) {
-                    commDeviceHeld = true
-                    btRouted = true
+    /** USB-C·유선 헤드셋 입력 장치를 찾는다(통신 모드 전환 없이 바로 라우팅 가능). */
+    private fun findWiredExternalInput(am: AudioManager): AudioDeviceInfo? {
+        val inputs = runCatching { am.getDevices(AudioManager.GET_DEVICES_INPUTS) }.getOrNull() ?: return null
+        val excluded = excludedBluetoothDevices
+        val allowed = inputs.filter { d ->
+            WakeWordPolicy.isWiredExternalInputType(d.type) &&
+                !WakeWordPolicy.isBluetoothDeviceExcluded(d.productName?.toString(), excluded)
+        }
+        return allowed.firstOrNull { it.type == AudioDeviceInfo.TYPE_USB_HEADSET }
+            ?: allowed.firstOrNull { it.type == AudioDeviceInfo.TYPE_USB_DEVICE }
+            ?: allowed.firstOrNull { it.type == AudioDeviceInfo.TYPE_WIRED_HEADSET }
+    }
+
+    /**
+     * 블루투스(SCO/BLE) 통신 모드와 통신 장치를 열고 실제 링크 성립까지 최대 [BT_COMM_CONNECT_TIMEOUT_MS] 대기한다(openWispr 패턴).
+     */
+    private fun prepareBluetoothComm(am: AudioManager, btInput: AudioDeviceInfo): Boolean {
+        if (!WakeWord.hasBluetoothConnectPermission(this)) {
+            if (!btPermWarned) {
+                btPermWarned = true
+                Diagnostics.log(this, "· 블루투스 호출어 대기: 근처 기기(BLUETOOTH_CONNECT) 권한 없음 — 설정에서 이어폰 옵션을 다시 켜 허용하세요")
+            }
+            return false
+        }
+        btPermWarned = false
+        val savedMode = runCatching { am.mode }.getOrNull()
+        val restoreMode = WakeWordPolicy.restoreAudioModeFor(savedMode)
+        var touchedMode = false
+        var commSet = false
+        try {
+            if (restoreMode != null) {
+                if (savedMode != AudioManager.MODE_IN_COMMUNICATION) {
+                    am.mode = AudioManager.MODE_IN_COMMUNICATION
                 }
+                touchedMode = true
+                synchronized(recorderLock) {
+                    previousAudioMode = restoreMode
+                    holdingCommMode = true
+                }
+            }
+            val commTarget = runCatching {
+                am.availableCommunicationDevices.firstOrNull {
+                    it.type == btInput.type && (btInput.address.isEmpty() || it.address == btInput.address)
+                } ?: am.availableCommunicationDevices.firstOrNull { it.type == btInput.type }
+            }.getOrNull()
+            if (commTarget == null) {
+                Diagnostics.log(this, "· 블루투스 통신 장치 없음: ${WakeWordPolicy.formatDevice(btInput.type, btInput.productName?.toString())}")
+                clearCommDevice()
+                return false
+            }
+            val latch = CountDownLatch(1)
+            val listener = AudioManager.OnCommunicationDeviceChangedListener { activeDev ->
+                if (activeDev != null && activeDev.type == commTarget.type) {
+                    latch.countDown()
+                }
+            }
+            am.addOnCommunicationDeviceChangedListener(Runnable::run, listener)
+            try {
+                val accepted = am.setCommunicationDevice(commTarget)
+                if (!accepted) {
+                    Diagnostics.log(this, "· 블루투스 통신 장치 지정 거절: ${WakeWordPolicy.formatDevice(commTarget.type, commTarget.productName?.toString())}")
+                    clearCommDevice()
+                    return false
+                }
+                commSet = true
+                synchronized(recorderLock) { commDeviceHeld = true }
+                if (am.communicationDevice?.type != commTarget.type) {
+                    latch.await(BT_COMM_CONNECT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+                }
+            } finally {
+                runCatching { am.removeOnCommunicationDeviceChangedListener(listener) }
+            }
+            val activeType = runCatching { am.communicationDevice?.type }.getOrNull()
+            if (activeType != commTarget.type) {
+                Diagnostics.log(this, "· 블루투스 링크 성립 시간 초과(${BT_COMM_CONNECT_TIMEOUT_MS}ms, active=$activeType, want=${commTarget.type})")
+                clearCommDevice()
+                return false
+            }
+            return true
+        } catch (e: Exception) {
+            Diagnostics.log(this, "· 블루투스 통신 장치 준비 실패: ${e.javaClass.simpleName}: ${e.message}")
+            if (commSet || touchedMode) clearCommDevice()
+            return false
+        }
+    }
+
+    /** `startRecording()` 직후 OS 의 실제 입력 라우팅 장치를 확인한다(블루투스 링크 직후 짧은 반영 지연 흡수). */
+    private fun awaitRoutedDevice(rec: AudioRecord, expectExternal: Boolean): AudioDeviceInfo? {
+        var dev = runCatching { rec.routedDevice }.getOrNull()
+        if (!expectExternal || (dev != null && WakeWordPolicy.isExternalInputType(dev.type))) return dev
+        repeat(10) {
+            if (!active || paused) return dev
+            try {
+                Thread.sleep(30)
+            } catch (_: InterruptedException) {
+                return dev
+            }
+            val next = runCatching { rec.routedDevice }.getOrNull()
+            if (next != null) dev = next
+            if (dev != null && WakeWordPolicy.isExternalInputType(dev.type)) return dev
+        }
+        return dev
+    }
+
+    private fun openRecorder(bufferBytes: Int, useBluetooth: Boolean): OpenedRecorder? = runCatching {
+        val am = audioManager
+        var targetDevice: AudioDeviceInfo? = null
+        var btCommActive = false
+        var wiredId = -1
+        if (useBluetooth && am != null) {
+            val btInput = findBluetoothInput(am)
+            if (btInput != null && prepareBluetoothComm(am, btInput)) {
+                targetDevice = btInput
+                btCommActive = true
             }
         } else {
             clearCommDevice()
         }
+        if (!btCommActive && am != null) {
+            val wiredInput = findWiredExternalInput(am)
+            if (wiredInput != null) {
+                targetDevice = wiredInput
+                wiredId = wiredInput.id
+            }
+        }
+        if (!active || paused) {
+            if (btCommActive) clearCommDevice()
+            return@runCatching null
+        }
+        val audioSource = WakeWordPolicy.audioSourceForInput(targetDevice?.type, btCommActive)
         val r = AudioRecord(
-            MediaRecorder.AudioSource.VOICE_RECOGNITION,
+            audioSource,
             WakeWordEngine.SAMPLE_RATE,
             AudioFormat.CHANNEL_IN_MONO,
             AudioFormat.ENCODING_PCM_16BIT,
             bufferBytes,
         )
         if (r.state == AudioRecord.STATE_INITIALIZED) {
-            if (btRouted && btInput != null) {
-                runCatching { r.setPreferredDevice(btInput) }
+            if (targetDevice != null) {
+                runCatching { r.setPreferredDevice(targetDevice) }
             }
-            activeBluetoothRoute = btRouted
-            bluetoothActive = btRouted
-            r
+            activeBluetoothRoute = btCommActive
+            activeWiredDeviceId = wiredId
+            bluetoothActive = btCommActive
+            OpenedRecorder(
+                record = r,
+                audioSource = audioSource,
+                expectedExternal = targetDevice != null,
+                btCommRequested = useBluetooth && btCommActive,
+            )
         } else {
             r.release()
             clearCommDevice()
             activeBluetoothRoute = false
+            activeRoutedBt = false
+            activeWiredDeviceId = -1
             bluetoothActive = false
             null
         }
@@ -628,6 +812,7 @@ class WakeWordService : Service() {
         private const val RESUME_DELAY_MS = 450L
         private const val MEDIA_RESUME_DELAY_MS = 1_500L
         private const val MEDIA_POLL_MS = 2_000L
+        private const val BT_COMM_CONNECT_TIMEOUT_MS = 1_500L
         private const val WAKE_LOCK_MS = 8 * 60 * 60_000L
 
         @Volatile var running = false
@@ -637,6 +822,18 @@ class WakeWordService : Service() {
             private set
 
         @Volatile var bluetoothActive = false
+            private set
+
+        /** 자비스 호출어 대기가 블루투스 SCO/BLE 라우팅을 위해 `MODE_IN_COMMUNICATION`을 직접 잡고 있는지([ExternalAudio] 예외 판별용). */
+        @Volatile var holdingCommMode = false
+            private set
+
+        /** 현재 실제로 라우팅된 입력 장치 표시명(예: `bt_sco(Anker C50i)`, `usb_headset`, `builtin_mic`). */
+        @Volatile var routedDeviceLabel: String = ""
+            private set
+
+        /** 현재 라우팅에 실제 적용 중인 호출어 감지 임계값(블루투스 SCO 시 완화 보정 반영). */
+        @Volatile var effectiveThreshold: Float = WakeWordDetector.DEFAULT_THRESHOLD
             private set
 
         /** 현재 호출어 감지용 AudioRecord 의 오디오 세션 ID(타 앱 마이크 녹음 판별 시 자비스 자신을 제외). */
@@ -718,6 +915,10 @@ object WakeWord {
         prefs(ctx).edit().putString("mode", m.key).apply()
         WakeWordService.applySettings(ctx)
     }
+
+    /** Android 12+ 블루투스 마이크 라우팅에 필요한 BLUETOOTH_CONNECT 권한 보유 여부. */
+    fun hasBluetoothConnectPermission(ctx: Context): Boolean =
+        ctx.applicationContext.checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED
 
     /** 블루투스 이어폰이 연결되고 음악이 꺼져 있을 때 이어폰 마이크로 호출어를 대기할지(기본 끔). */
     fun bluetoothMic(ctx: Context): Boolean = prefs(ctx).getBoolean("bluetooth_mic", false)

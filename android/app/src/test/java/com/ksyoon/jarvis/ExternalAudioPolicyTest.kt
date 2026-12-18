@@ -17,6 +17,11 @@ class ExternalAudioPolicyTest {
         assertEquals("다른 앱 마이크 사용 중", ExternalAudioPolicy.busyReason(AudioManager.MODE_NORMAL, hasExternalRecording = true))
         // 일반 미디어 재생(음악·팟캐스트 등)은 MODE_NORMAL + 외부 마이크 미사용이므로 덕킹 재생을 허용한다.
         assertNull(ExternalAudioPolicy.busyReason(AudioManager.MODE_NORMAL, hasExternalRecording = false))
+        // 자비스 호출어 대기가 스스로 MODE_IN_COMMUNICATION 을 잡은 상태는 외부 점유로 오판하지 않는다.
+        assertNull(ExternalAudioPolicy.busyReason(AudioManager.MODE_IN_COMMUNICATION, hasExternalRecording = false, ownCommunicationMode = true))
+        // 단, 자비스 통신 모드 중에도 실제 통화나 타 앱 녹음이 있으면 여전히 보류한다.
+        assertEquals("전화 통화 중", ExternalAudioPolicy.busyReason(AudioManager.MODE_IN_CALL, hasExternalRecording = false, ownCommunicationMode = true))
+        assertEquals("다른 앱 마이크 사용 중", ExternalAudioPolicy.busyReason(AudioManager.MODE_IN_COMMUNICATION, hasExternalRecording = true, ownCommunicationMode = true))
     }
 
     @Test

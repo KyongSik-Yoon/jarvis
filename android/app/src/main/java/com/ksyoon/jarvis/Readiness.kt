@@ -36,6 +36,7 @@ data class Facts(
 object Readiness {
     private const val PREFS = "setup"
     const val PERMISSION_REQUEST = 7
+    const val BLUETOOTH_PERMISSION_REQUEST = 8
 
     fun missing(f: Facts): List<Need> = buildList {
         // 속삭이 아예 없으면 "받아쓰기를 켜라"는 말은 소용없다.
@@ -98,6 +99,17 @@ object Readiness {
         if (!asked(activity, permission) || activity.shouldShowRequestPermissionRationale(permission)) {
             markAsked(activity, permission)
             activity.requestPermissions(arrayOf(permission), PERMISSION_REQUEST)
+        } else {
+            activity.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", activity.packageName, null)))
+        }
+    }
+
+    /** 블루투스 이어폰 호출어 대기를 켤 때 근처 기기(BLUETOOTH_CONNECT) 권한을 요청한다. */
+    fun askBluetoothConnect(activity: Activity) {
+        val perm = Manifest.permission.BLUETOOTH_CONNECT
+        if (!asked(activity, perm) || activity.shouldShowRequestPermissionRationale(perm)) {
+            markAsked(activity, perm)
+            activity.requestPermissions(arrayOf(perm), BLUETOOTH_PERMISSION_REQUEST)
         } else {
             activity.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", activity.packageName, null)))
         }

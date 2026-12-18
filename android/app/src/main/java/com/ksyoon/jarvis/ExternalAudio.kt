@@ -21,13 +21,18 @@ object ExternalAudioPolicy {
 
     /**
      * 현재 다른 앱이 통화·음성 통신·마이크를 점유해 자비스 낭독을 미뤄야 하면 사유 문구를, 바로 말해도 되면 null 을 돌려준다.
+     * 자비스 호출어 대기가 스스로 `MODE_IN_COMMUNICATION`을 잡은 상태([ownCommunicationMode])는 외부 점유로 보지 않는다.
      * 일반 미디어 재생(`MODE_NORMAL` + 외부 마이크 미사용)은 음악 덕킹으로 낭독할 수 있으므로 null 이다.
      */
-    fun busyReason(mode: Int, hasExternalRecording: Boolean): String? = when {
+    fun busyReason(
+        mode: Int,
+        hasExternalRecording: Boolean,
+        ownCommunicationMode: Boolean = false,
+    ): String? = when {
         mode == AudioManager.MODE_IN_CALL -> "전화 통화 중"
         mode == AudioManager.MODE_RINGTONE -> "전화 벨소리 울리는 중"
         mode == AudioManager.MODE_CALL_SCREENING -> "통화 확인 중"
-        mode == AudioManager.MODE_IN_COMMUNICATION -> "다른 앱 음성 통신 중"
+        mode == AudioManager.MODE_IN_COMMUNICATION && !ownCommunicationMode -> "다른 앱 음성 통신 중"
         hasExternalRecording -> "다른 앱 마이크 사용 중"
         else -> null
     }
@@ -86,7 +91,8 @@ object ExternalAudio {
             )
         }
         val externalRec = ExternalAudioPolicy.hasExternalRecording(entries, ownSessionId)
-        return ExternalAudioPolicy.busyReason(mode, externalRec)
+        val ownComm = WakeWordService.holdingCommMode
+        return ExternalAudioPolicy.busyReason(mode, externalRec, ownCommunicationMode = ownComm)
     }
 
     /**

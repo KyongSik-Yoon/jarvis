@@ -2,6 +2,9 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <!-- 블루투스(SCO/BLE) 이어폰 호출어 대기 시 통신 오디오 모드 전환과 장치 라우팅에 필요하다. -->
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
     <!-- Agent World(테일넷의 PC)와 https 로 말한다. -->
     <uses-permission android:name="android.permission.INTERNET" />
     <!-- Wi-Fi·모바일 망 구분으로 보고 모드 SSE keepalive 간격을 조절한다. -->
