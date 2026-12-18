@@ -183,6 +183,11 @@ class WakeWordTest {
         assertFalse(WakeWordPolicy.shouldUseBluetoothMic(true, true, false, false, false, false, false))
         assertFalse(WakeWordPolicy.shouldUseBluetoothMic(true, true, false, false, true, true, false))
         assertFalse(WakeWordPolicy.shouldUseBluetoothMic(true, true, false, false, true, false, true))
+        // BLUETOOTH_CONNECT 권한 미허용·실패 쿨다운·대화 핸드오프 구간에서는 블루투스 라우팅을 시도하지 않는다(무한 재오픈 스핀 방지).
+        assertFalse(WakeWordPolicy.shouldUseBluetoothMic(true, true, false, false, true, false, false, hasBluetoothPermission = false))
+        assertFalse(WakeWordPolicy.shouldUseBluetoothMic(true, true, false, false, true, false, false, btCommCoolingDown = true))
+        assertFalse(WakeWordPolicy.shouldUseBluetoothMic(true, true, false, false, true, false, false, conversationBusy = true))
+        assertFalse(WakeWordPolicy.shouldListenMic(WakeWordMode.ALWAYS, screenOn = true, charging = true, hudIdle = true, listening = false, speakerBusy = false, bluetoothWakeActive = true, conversationBusy = true))
 
         // 충전 중만 모드라도 이어폰 대기가 활성화된 동안에는 화면 꺼진 배터리에서 대기 + WakeLock 유지.
         assertTrue(WakeWordPolicy.shouldListenMic(WakeWordMode.CHARGING_ONLY, screenOn = false, charging = false, hudIdle = true, listening = false, speakerBusy = false, bluetoothWakeActive = true))

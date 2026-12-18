@@ -58,6 +58,9 @@ class WakeWordService : Service() {
     @Volatile private var commDeviceHeld = false
     @Volatile private var previousAudioMode: Int? = null
     @Volatile private var btPermWarned = false
+    @Volatile private var btCommRetryAfterMs = 0L
+    @Volatile private var handoffUntilMs = 0L
+    @Volatile private var pendingCommLatch: CountDownLatch? = null
     @Volatile private var recorder: AudioRecord? = null
     private var audioManager: AudioManager? = null
     private var detector = WakeWordDetector()
@@ -113,12 +116,15 @@ class WakeWordService : Service() {
     private val deviceCallback = object : AudioDeviceCallback() {
         override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>?) {
             if (!active) return
+            // 새 오디오 기기가 연결되면 블루투스 통신 재시도 쿨다운을 즉시 풀어 다시 라우팅한다.
+            btCommRetryAfterMs = 0L
             refreshAudioState()
             syncState()
         }
 
         override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>?) {
             if (!active) return
+            btCommRetryAfterMs = 0L
             refreshAudioState()
             syncState()
         }
@@ -167,6 +173,8 @@ class WakeWordService : Service() {
         bluetoothOption = WakeWord.bluetoothMic(this)
         excludedBluetoothDevices = WakeWord.bluetoothExcludedDeviceSet(this)
         detector.threshold = WakeWord.threshold(this)
+        btCommRetryAfterMs = 0L
+        btPermWarned = false
         refreshAudioState()
         if (running) updateNotification()
     }
@@ -200,6 +208,12 @@ class WakeWordService : Service() {
         } == true
     }
 
+    private fun isConversationOrHandoffBusy(): Boolean =
+        Conversation.busyForWakeWord || SystemClock.elapsedRealtime() < handoffUntilMs
+
+    private fun isBtCommCoolingDown(): Boolean =
+        SystemClock.elapsedRealtime() < btCommRetryAfterMs
+
     private fun shouldUseBluetooth(): Boolean = WakeWordPolicy.shouldUseBluetoothMic(
         bluetoothOption = bluetoothOption,
         bluetoothConnected = bluetoothConnected,
@@ -208,6 +222,9 @@ class WakeWordService : Service() {
         hudIdle = Hud.state.phase() == Phase.IDLE,
         listening = Listener.listening,
         speakerBusy = Speaker.busy,
+        hasBluetoothPermission = WakeWord.hasBluetoothConnectPermission(this),
+        btCommCoolingDown = isBtCommCoolingDown(),
+        conversationBusy = isConversationOrHandoffBusy(),
     )
 
     private fun shouldListen(): Boolean = WakeWordPolicy.shouldListenMic(
@@ -218,6 +235,7 @@ class WakeWordService : Service() {
         listening = Listener.listening,
         speakerBusy = Speaker.busy,
         bluetoothWakeActive = shouldUseBluetooth(),
+        conversationBusy = isConversationOrHandoffBusy(),
     )
 
     private fun onHudChanged() {
@@ -369,13 +387,17 @@ class WakeWordService : Service() {
     }
 
     private fun setPaused(p: Boolean) {
-        if (paused == p) return
+        val changed = paused != p
         paused = p
         micPaused = p
         if (p) {
-            releaseRecorder()
-            WakeWord.emitScore(0f)
-        } else {
+            // prepareBluetoothComm() 대기 중이면 즉시 깨워 재생·듣기 중 MODE_IN_COMMUNICATION 탈취를 막는다.
+            pendingCommLatch?.countDown()
+            if (changed || recorder != null || commDeviceHeld || holdingCommMode) {
+                releaseRecorder()
+                WakeWord.emitScore(0f)
+            }
+        } else if (changed) {
             synchronized(gateLock) { gateLock.notifyAll() }
         }
     }
@@ -394,8 +416,11 @@ class WakeWordService : Service() {
     }
 
     private fun releaseCommPlatform(hadComm: Boolean, prevMode: Int?) {
-        if (hadComm) {
+        // MODE_IN_COMMUNICATION 또는 통신 장치 어느 쪽이든 해제되면 A2DP 복귀 대기를 반드시 알린다.
+        if (hadComm || prevMode != null) {
             Speaker.noteBluetoothScoReleased("wakeword-sco")
+        }
+        if (hadComm) {
             runCatching { audioManager?.clearCommunicationDevice() }
         }
         if (prevMode != null) {
@@ -514,6 +539,13 @@ class WakeWordService : Service() {
                 val routedDev = awaitRoutedDevice(rec, expectExternal = opened.expectedExternal)
                 val routedLabel = WakeWordPolicy.formatDevice(routedDev?.type, routedDev?.productName?.toString())
                 val routedBt = routedDev != null && WakeWordPolicy.isBluetoothInputType(routedDev.type)
+                if (opened.btCommRequested && !routedBt) {
+                    // 블루투스 통신 모드를 잡았는데 OS가 내장 마이크로 폴백했다면, MODE_IN_COMMUNICATION을 즉시 풀어
+                    // A2DP 오디오 무음/저음질 고착을 막고 쿨다운 뒤 일반 내장 마이크로 안전하게 재오픈한다.
+                    Diagnostics.log(app, "· 호출어 입력 라우팅: $routedLabel — 블루투스 폴백 감지로 통신 모드 해제 후 일반 모드로 전환")
+                    btCommRetryAfterMs = SystemClock.elapsedRealtime() + BT_COMM_RETRY_COOLDOWN_MS
+                    continue
+                }
                 val effVad = WakeWordPolicy.effectiveVadCutoff(WakeWordDetector.VAD_THRESHOLD, routedBt)
                 val effPeak = WakeWordPolicy.effectiveSilencePeak(routedBt)
                 val effTh = WakeWordPolicy.effectiveThreshold(detector.threshold, routedBt)
@@ -525,10 +557,20 @@ class WakeWordService : Service() {
                 eng.silencePeak = effPeak
                 if (running) main.post { if (running) updateNotification() }
                 val srcTag = if (opened.audioSource == MediaRecorder.AudioSource.VOICE_COMMUNICATION) "VOICE_COMMUNICATION" else "VOICE_RECOGNITION"
-                val fallbackWarn = if (opened.btCommRequested && !routedBt) " — 주의: 블루투스 요청했으나 내장 폴백" else ""
+                val btSkipTag = if (!routedBt && bluetoothOption) {
+                    val why = when {
+                        !WakeWord.hasBluetoothConnectPermission(this) -> "no-bt-perm"
+                        !bluetoothConnected -> "no-bt"
+                        mediaActive -> "media-playing"
+                        isInCall(audioManager) -> "in-call"
+                        isBtCommCoolingDown() -> "bt-cooldown"
+                        else -> "other"
+                    }
+                    ", btSkip=$why"
+                } else ""
                 Diagnostics.log(
                     app,
-                    "· 호출어 입력 라우팅: $routedLabel (source=$srcTag, 기준=${"%.2f".format(effTh)}, vad=${"%.2f".format(effVad)}, peak=$effPeak)$fallbackWarn",
+                    "· 호출어 입력 라우팅: $routedLabel (source=$srcTag, 기준=${"%.2f".format(effTh)}, vad=${"%.2f".format(effVad)}, peak=$effPeak$btSkipTag)",
                 )
                 while (active && !paused && shouldListen() && shouldUseBluetooth() == activeBluetoothRoute) {
                     val curWiredWant = if (activeBluetoothRoute) -1 else wiredExternalDeviceId
@@ -545,7 +587,8 @@ class WakeWordService : Service() {
                             app,
                             "▶ 호출어 감지 (hey_jarvis, score=${"%.2f".format(score)}, vad=${"%.2f".format(eng.lastVadScore)}, 기준=${"%.2f".format(curEffTh)}, peak=${eng.lastInputPeak}, mic=${routedDeviceLabel.ifEmpty { if (fromBt) "bt" else "builtin" }})",
                         )
-                        // 속삭과 마이크·블루투스 통신 장치가 겹치지 않게 AudioRecord 와 SCO 를 먼저 완전히 해제한다.
+                        // 핸드오프 보호 창을 먼저 걸어 releaseRecorder() 직후 deviceCallback/playbackCallback 이 SCO 를 즉시 재탈취하지 못하게 막는다.
+                        handoffUntilMs = SystemClock.elapsedRealtime() + HANDOFF_GUARD_MS
                         paused = true
                         micPaused = true
                         releaseRecorder()
@@ -614,6 +657,7 @@ class WakeWordService : Service() {
      * 블루투스(SCO/BLE) 통신 모드와 통신 장치를 열고 실제 링크 성립까지 최대 [BT_COMM_CONNECT_TIMEOUT_MS] 대기한다(openWispr 패턴).
      */
     private fun prepareBluetoothComm(am: AudioManager, btInput: AudioDeviceInfo): Boolean {
+        if (!active || paused || !shouldUseBluetooth()) return false
         if (!WakeWord.hasBluetoothConnectPermission(this)) {
             if (!btPermWarned) {
                 btPermWarned = true
@@ -627,6 +671,7 @@ class WakeWordService : Service() {
         var touchedMode = false
         var commSet = false
         try {
+            if (!active || paused || !shouldUseBluetooth()) return false
             if (restoreMode != null) {
                 if (savedMode != AudioManager.MODE_IN_COMMUNICATION) {
                     am.mode = AudioManager.MODE_IN_COMMUNICATION
@@ -637,6 +682,10 @@ class WakeWordService : Service() {
                     holdingCommMode = true
                 }
             }
+            if (!active || paused || !shouldUseBluetooth()) {
+                clearCommDevice()
+                return false
+            }
             val commTarget = runCatching {
                 am.availableCommunicationDevices.firstOrNull {
                     it.type == btInput.type && (btInput.address.isEmpty() || it.address == btInput.address)
@@ -644,10 +693,12 @@ class WakeWordService : Service() {
             }.getOrNull()
             if (commTarget == null) {
                 Diagnostics.log(this, "· 블루투스 통신 장치 없음: ${WakeWordPolicy.formatDevice(btInput.type, btInput.productName?.toString())}")
+                btCommRetryAfterMs = SystemClock.elapsedRealtime() + BT_COMM_RETRY_COOLDOWN_MS
                 clearCommDevice()
                 return false
             }
             val latch = CountDownLatch(1)
+            pendingCommLatch = latch
             val listener = AudioManager.OnCommunicationDeviceChangedListener { activeDev ->
                 if (activeDev != null && activeDev.type == commTarget.type) {
                     latch.countDown()
@@ -655,29 +706,41 @@ class WakeWordService : Service() {
             }
             am.addOnCommunicationDeviceChangedListener(Runnable::run, listener)
             try {
+                if (!active || paused || !shouldUseBluetooth()) {
+                    clearCommDevice()
+                    return false
+                }
                 val accepted = am.setCommunicationDevice(commTarget)
                 if (!accepted) {
                     Diagnostics.log(this, "· 블루투스 통신 장치 지정 거절: ${WakeWordPolicy.formatDevice(commTarget.type, commTarget.productName?.toString())}")
+                    btCommRetryAfterMs = SystemClock.elapsedRealtime() + BT_COMM_RETRY_COOLDOWN_MS
                     clearCommDevice()
                     return false
                 }
                 commSet = true
                 synchronized(recorderLock) { commDeviceHeld = true }
-                if (am.communicationDevice?.type != commTarget.type) {
+                if (am.communicationDevice?.type != commTarget.type && active && !paused) {
                     latch.await(BT_COMM_CONNECT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
                 }
             } finally {
+                if (pendingCommLatch === latch) pendingCommLatch = null
                 runCatching { am.removeOnCommunicationDeviceChangedListener(listener) }
+            }
+            if (!active || paused || !shouldUseBluetooth()) {
+                clearCommDevice()
+                return false
             }
             val activeType = runCatching { am.communicationDevice?.type }.getOrNull()
             if (activeType != commTarget.type) {
                 Diagnostics.log(this, "· 블루투스 링크 성립 시간 초과(${BT_COMM_CONNECT_TIMEOUT_MS}ms, active=$activeType, want=${commTarget.type})")
+                btCommRetryAfterMs = SystemClock.elapsedRealtime() + BT_COMM_RETRY_COOLDOWN_MS
                 clearCommDevice()
                 return false
             }
             return true
         } catch (e: Exception) {
             Diagnostics.log(this, "· 블루투스 통신 장치 준비 실패: ${e.javaClass.simpleName}: ${e.message}")
+            btCommRetryAfterMs = SystemClock.elapsedRealtime() + BT_COMM_RETRY_COOLDOWN_MS
             if (commSet || touchedMode) clearCommDevice()
             return false
         }
@@ -809,6 +872,8 @@ class WakeWordService : Service() {
         private const val ACTION_RESUME = "com.ksyoon.jarvis.WAKEWORD_RESUME"
         private const val ACTION_REFRESH = "com.ksyoon.jarvis.WAKEWORD_REFRESH"
         private const val HANDOFF_DELAY_MS = 60L
+        private const val HANDOFF_GUARD_MS = 2_000L
+        private const val BT_COMM_RETRY_COOLDOWN_MS = 10_000L
         private const val RESUME_DELAY_MS = 450L
         private const val MEDIA_RESUME_DELAY_MS = 1_500L
         private const val MEDIA_POLL_MS = 2_000L

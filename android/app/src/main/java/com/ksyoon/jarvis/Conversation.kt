@@ -145,7 +145,7 @@ object Conversation {
     private var handsFreeTurn = false
 
     /** 답 종료 뒤 [FOLLOW_UP_DELAY_MS] 대기 중인지(화면이 꺼진 핸즈프리 턴에서도 CPU 가 잠들지 않게 유지). */
-    private var followUpPending = false
+    @Volatile private var followUpPending = false
 
     private fun setFollowUpPending(on: Boolean, syncHud: Boolean = true) {
         if (followUpPending != on) followUpPending = on
@@ -162,7 +162,13 @@ object Conversation {
 
     /** 호출 음성 응답("네, 보스.") 재생·전환 세대와 대기 상태. */
     private var ackGen = 0
-    private var ackPending = false
+    @Volatile private var ackPending = false
+
+    /**
+     * 호출어 대기 서비스가 마이크/SCO 를 다시 열지 말아야 하는 대화 전이 구간인지.
+     * ("네, 보스." ↔ 속삭 듣기 사이 120ms, 답 종료 ↔ 이어 듣기 사이 350ms 틈새 재진입 차단.)
+     */
+    val busyForWakeWord: Boolean get() = ackPending || followUpPending
 
     /** 대화 화면(오버레이 카드 또는 앱 HUD)이 지금 보이는지. 보일 때만 답 뒤 자동 이어 듣기를 연다. */
     @Volatile private var overlayVisible = false

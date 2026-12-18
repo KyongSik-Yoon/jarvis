@@ -47,8 +47,8 @@ enum class A2dpSettleProfile(
     val postA2dpMs: Long,
     val maxWaitMs: Long,
 ) {
-    /** 일반 블루투스 이어폰·헤드셋: 전환이 빨라 최소한의 안정화만 기다린다. */
-    HEADSET("이어폰", minTotalMs = 220L, postA2dpMs = 120L, maxWaitMs = 650L),
+    /** 일반 블루투스 이어폰·헤드셋: 전환이 빠르되 HFP→A2DP 지연 시 무음 시작을 막을 상한(1.2초)을 둔다. */
+    HEADSET("이어폰", minTotalMs = 220L, postA2dpMs = 120L, maxWaitMs = 1_200L),
     /** 차량 헤드유닛(HFP→A2DP 전환 및 앰프 언뮤트가 느림): 넉넉한 안정화 여유를 둔다. */
     CAR("차량", minTotalMs = 900L, postA2dpMs = 650L, maxWaitMs = 2_000L),
 }
@@ -527,6 +527,7 @@ object Speaker {
             if (e == Earcon.THINKING) Diagnostics.log(ctx, "· earcon ${e.name} (소리 없이)")
             return
         }
+        WakeWordService.suspendMicNow()
         val pcm = pcm.getOrPut(e) { Earcons.render(e) }
         runCatching {
             val track = AudioTrack.Builder()

@@ -49,7 +49,7 @@ object WakeWordPolicy {
         return (existing + clean).joinToString(", ")
     }
 
-    /** 블루투스 이어폰 마이크로 호출어를 대기할 조건(옵션 켬 + 이어폰 연결 + 음악/통화 아님 + 대화 비활성). */
+    /** 블루투스 이어폰 마이크로 호출어를 대기할 조건(옵션 켬 + 권한 보유 + 쿨다운 아님 + 이어폰 연결 + 음악/통화 아님 + 대화 비활성). */
     fun shouldUseBluetoothMic(
         bluetoothOption: Boolean,
         bluetoothConnected: Boolean,
@@ -58,8 +58,12 @@ object WakeWordPolicy {
         hudIdle: Boolean,
         listening: Boolean,
         speakerBusy: Boolean,
-    ): Boolean = bluetoothOption && bluetoothConnected && !mediaActive && !inCall &&
-        hudIdle && !listening && !speakerBusy
+        hasBluetoothPermission: Boolean = true,
+        btCommCoolingDown: Boolean = false,
+        conversationBusy: Boolean = false,
+    ): Boolean = bluetoothOption && hasBluetoothPermission && !btCommCoolingDown &&
+        bluetoothConnected && !mediaActive && !inCall &&
+        hudIdle && !listening && !speakerBusy && !conversationBusy
 
     fun shouldListenMic(
         mode: WakeWordMode,
@@ -69,8 +73,9 @@ object WakeWordPolicy {
         listening: Boolean,
         speakerBusy: Boolean,
         bluetoothWakeActive: Boolean = false,
+        conversationBusy: Boolean = false,
     ): Boolean {
-        if (!hudIdle || listening || speakerBusy) return false
+        if (!hudIdle || listening || speakerBusy || conversationBusy) return false
         if (bluetoothWakeActive) return true
         return when (mode) {
             WakeWordMode.ALWAYS -> true
@@ -327,18 +332,13 @@ class LiteRtStreamingModel(modelBytes: ByteArray) : StreamingTfliteModel {
             put(modelBytes)
             rewind()
         }
-    private val interpreter: Interpreter
+    private var interpreter: Interpreter
     override val stride: Int
     private val inputBuffer: ByteBuffer
     private val outputBuffer: ByteBuffer = ByteBuffer.allocateDirect(1).order(ByteOrder.nativeOrder())
 
     init {
-        val opts = Interpreter.Options().apply {
-            // 상시 대기 시 멀티코어 스핀을 막기 위해 싱글 스레드 + XNNPACK 으로 고정한다.
-            setNumThreads(1)
-            setUseXNNPACK(true)
-        }
-        interpreter = Interpreter(modelBuffer, opts)
+        interpreter = createInterpreter()
         val inTensor = interpreter.getInputTensor(0)
         val inShape = inTensor.shape()
         require(inShape.size == 3 && inShape[0] == 1 && inShape[2] == WakeWordEngine.FEATURE_SIZE) {
@@ -360,6 +360,16 @@ class LiteRtStreamingModel(modelBytes: ByteArray) : StreamingTfliteModel {
             .order(ByteOrder.nativeOrder())
     }
 
+    private fun createInterpreter(): Interpreter {
+        modelBuffer.rewind()
+        val opts = Interpreter.Options().apply {
+            // 상시 대기 시 멀티코어 스핀을 막기 위해 싱글 스레드 + XNNPACK 으로 고정한다.
+            setNumThreads(1)
+            setUseXNNPACK(true)
+        }
+        return Interpreter(modelBuffer, opts)
+    }
+
     override fun invoke(inputInt8: ByteArray): Int {
         inputBuffer.clear()
         inputBuffer.put(inputInt8, 0, stride * WakeWordEngine.FEATURE_SIZE)
@@ -370,8 +380,15 @@ class LiteRtStreamingModel(modelBytes: ByteArray) : StreamingTfliteModel {
         return outputBuffer.get().toInt() and 0xFF
     }
 
+    /**
+     * microWakeWord v2 스트리밍 상태 텐서(VarHandle)는 `CALL_ONCE` 서브그래프가 INT8 zero-point(-128)로 초기화한다.
+     * `resetVariableTensors()`는 0x00(0)으로 덮어써 무음에서 score=1.00 오감지를 유발하므로,
+     * 이미 메모리에 있는 초소형 모델 버퍼(34~52 KB)에서 인터프리터를 재생성해 `CALL_ONCE`를 다시 실행시킨다.
+     */
     override fun reset() {
-        interpreter.resetVariableTensors()
+        val old = interpreter
+        interpreter = createInterpreter()
+        runCatching { old.close() }
     }
 
     override fun close() {
