@@ -46,4 +46,20 @@ class AgentWorldTest {
             AgentWorld.readFrames("data: {\"at\":1}\n\n".reader().buffered()) { _, _ -> true }
         }
     }
+
+    @Test
+    fun 보고_모드_경량_SSE_경로와_망별_keepalive_간격을_정확히_결정한다() {
+        assertEquals("/api/events", AgentWorld.eventsPath())
+        assertEquals("/api/events?keepalive=45", AgentWorld.eventsPath(keepaliveSec = 45))
+        assertEquals(
+            "/api/events?keepalive=45&mode=watch",
+            AgentWorld.eventsPath(keepaliveSec = 45, mode = AgentWorld.STREAM_MODE_WATCH),
+        )
+        assertEquals(
+            "/api/events?keepalive=90&mode=watch",
+            AgentWorld.eventsPath(keepaliveSec = 90, mode = AgentWorld.STREAM_MODE_WATCH),
+        )
+        assertEquals(AgentWorld.WATCH_KEEPALIVE_SEC, AgentWorld.watchKeepaliveSec(isCellular = false))
+        assertEquals(AgentWorld.WATCH_KEEPALIVE_MOBILE_SEC, AgentWorld.watchKeepaliveSec(isCellular = true))
+    }
 }

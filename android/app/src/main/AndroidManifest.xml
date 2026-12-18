@@ -4,6 +4,8 @@
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <!-- Agent World(테일넷의 PC)와 https 로 말한다. -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Wi-Fi·모바일 망 구분으로 보고 모드 SSE keepalive 간격을 조절한다. -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />

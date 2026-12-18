@@ -151,7 +151,7 @@ class Announcer(private val targetName: () -> String = { Turn.NAME }) {
      * `recent` 끝 항목이 `compact` 로 먼저 적힌다. 이때 `lastReply` 는 직전 응답 그대로이므로 다시 읽으면 안 된다.
      */
     private fun isCompacted(a: JSONObject): Boolean {
-        if (a.optBoolean("compacted") || a.optBoolean("summarized")) return true
+        if (a.optBoolean("compacted") || a.optBoolean("summarized") || a.optBoolean("lastCompact")) return true
         val recent = a.optJSONArray("recent") ?: return false
         if (recent.length() == 0) return false
         return recent.optJSONObject(recent.length() - 1)?.optString("kind") == "compact"
@@ -159,14 +159,16 @@ class Announcer(private val targetName: () -> String = { Turn.NAME }) {
 
     private fun extractReplyMark(a: JSONObject): ReplyMark? {
         val reply = a.optString("lastReply").ifBlank { null } ?: return null
-        val recent = a.optJSONArray("recent")
-        var lastTextAt: String? = null
-        if (recent != null) {
-            for (i in recent.length() - 1 downTo 0) {
-                val item = recent.optJSONObject(i) ?: continue
-                if (item.optString("kind") == "text") {
-                    lastTextAt = item.optString("at").ifBlank { null }
-                    break
+        var lastTextAt = a.optString("lastTextAt").ifBlank { null }
+        if (lastTextAt == null) {
+            val recent = a.optJSONArray("recent")
+            if (recent != null) {
+                for (i in recent.length() - 1 downTo 0) {
+                    val item = recent.optJSONObject(i) ?: continue
+                    if (item.optString("kind") == "text") {
+                        lastTextAt = item.optString("at").ifBlank { null }
+                        break
+                    }
                 }
             }
         }

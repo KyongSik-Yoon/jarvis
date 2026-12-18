@@ -52,6 +52,22 @@ object AgentWorld {
     /** 보고 모드 등 장기 대기에 요청하는 keepalive 간격(초). 서버가 미지원이면 15초로 하위 호환된다. */
     const val WATCH_KEEPALIVE_SEC = 45
 
+    /** 모바일(셀룰러) 망 대기 시 5G 모뎀 깨움 횟수를 줄이기 위해 요청하는 keepalive 간격(초). */
+    const val WATCH_KEEPALIVE_MOBILE_SEC = 90
+
+    /** 자비스 보고 모드 전용 경량 SSE 스트림 모드(구버전 서버는 알 수 없는 쿼리를 무시해 하위 호환). */
+    const val STREAM_MODE_WATCH = "watch"
+
+    internal fun watchKeepaliveSec(isCellular: Boolean): Int =
+        if (isCellular) WATCH_KEEPALIVE_MOBILE_SEC else WATCH_KEEPALIVE_SEC
+
+    internal fun eventsPath(keepaliveSec: Int? = null, mode: String? = null): String {
+        val params = ArrayList<String>(2)
+        if (keepaliveSec != null) params += "keepalive=$keepaliveSec"
+        if (!mode.isNullOrBlank()) params += "mode=$mode"
+        return if (params.isEmpty()) "/api/events" else "/api/events?${params.joinToString("&")}"
+    }
+
     fun load(ctx: Context): Link? {
         val p = ctx.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val origin = p.getString("origin", null) ?: return null
@@ -114,12 +130,20 @@ object AgentWorld {
 
     /**
      * 이벤트 스트림을 읽어 프레임마다 [onFrame] 을 부른다. kind 는 "snapshot"(전체), "patch"(바뀐 것), 또는
-     * "keepalive"(빈 줄 — frame 은 비어 있다). [keepaliveSec] 를 주면 서버에 더 긴 핑 간격을 요청해 대기 라디오 소모를 줄인다.
+     * "keepalive"(빈 줄 — frame 은 비어 있다). [keepaliveSec] 를 주면 서버에 더 긴 핑 간격을 요청해 대기 라디오 소모를 줄이고,
+     * [mode] 에 `"watch"` 를 주면 보고 모드에 필요한 최소 필드만 받는 경량 스트림을 연다(구버전 서버와 하위 호환).
      * [onFrame] 이 false 를 돌려주면 끝낸다. 연결이 끊기거나 타임아웃 동안 조용하면 [IOException].
      */
-    fun events(link: Link, keepaliveSec: Int? = null, onFrame: (kind: String, frame: JSONObject) -> Boolean) {
-        val path = if (keepaliveSec != null) "/api/events?keepalive=$keepaliveSec" else "/api/events"
+    fun events(
+        link: Link,
+        keepaliveSec: Int? = null,
+        mode: String? = null,
+        onConnectionOpen: ((HttpURLConnection) -> Unit)? = null,
+        onFrame: (kind: String, frame: JSONObject) -> Boolean,
+    ) {
+        val path = eventsPath(keepaliveSec, mode)
         val conn = open(link, path)
+        onConnectionOpen?.invoke(conn)
         try {
             val silenceMs = if (keepaliveSec != null) maxOf(STREAM_SILENCE_MS, (keepaliveSec * 2 + 15) * 1_000) else STREAM_SILENCE_MS
             conn.readTimeout = silenceMs

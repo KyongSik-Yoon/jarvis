@@ -7,11 +7,18 @@ import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
 import java.io.IOException
+import java.net.HttpURLConnection
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.concurrent.thread
 
 /**
@@ -37,9 +44,9 @@ object Watch {
     const val ACTION_OFF = "com.ksyoon.jarvis.WATCH_OFF"
     private const val MAX_ON_MS = 8 * 60 * 60_000L
     private const val SUMMARY_EVERY_MS = 10 * 60_000L
-    /** 45초 keepalive 를 쓰는 보고 모드에서 정상 간격에 잡음 로그가 찍히지 않도록 여유를 둔다. */
-    private const val LONG_GAP_MS = (AgentWorld.WATCH_KEEPALIVE_SEC + 15) * 1_000L
     private const val MAX_BACKOFF_MS = 30_000L
+    /** 망 전환 감지 직후 불필요한 연쇄 재연결을 막기 위한 최소 간격. */
+    private const val NETWORK_SWITCH_DEBOUNCE_MS = 3_000L
 
     /** 몇 초 사이에 여럿이 끝나면 한 번에 묶어 말한다. 다시 붙어 받은 스냅샷에서는 한꺼번에 나온다. */
     private const val GATHER_MS = 1_500L
@@ -48,6 +55,7 @@ object Watch {
     private val main = Handler(Looper.getMainLooper())
     private val gathered = ArrayList<Notice>()
     private var announceLock: PowerManager.WakeLock? = null
+    @Volatile private var activeConnection: HttpURLConnection? = null
     @Volatile private var generation = 0
     @Volatile private var running = false
     @Volatile private var sessionState = WatchSessionState()
@@ -116,6 +124,8 @@ object Watch {
         app.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().remove("since").remove("silent").apply()
         generation++
         running = false
+        runCatching { activeConnection?.disconnect() }
+        activeConnection = null
         publishSessionState(WatchSessionState())
         main.post {
             gathered.clear()
@@ -150,64 +160,109 @@ object Watch {
             var summaryAt = SystemClock.elapsedRealtime() + SUMMARY_EVERY_MS
             var backoff = 2_000L
             fun alive() = generation == mine && isOn(app)
-            while (alive()) {
-                try {
-                    var lastAt = 0L
-                    var connectedThisRun = false
-                    AgentWorld.events(link, keepaliveSec = AgentWorld.WATCH_KEEPALIVE_SEC) { kind, frame ->
-                        val now = SystemClock.elapsedRealtime()
-                        if (lastAt == 0L) Diagnostics.log(app, "· watch connected")
-                        val gap = if (lastAt == 0L) 0L else now - lastAt
-                        lastAt = now
-                        longestGap = maxOf(longestGap, gap)
-                        if (gap > LONG_GAP_MS) Diagnostics.log(app, "· watch gap ${gap / 1000}s")
-                        backoff = 2_000L
-                        if (kind == "keepalive") keepalives++ else {
-                            frames++
-                            val listChanged = sessionStore.feed(kind, frame)
-                            if (generation == mine && (listChanged || !connectedThisRun || kind == "snapshot")) {
-                                connectedThisRun = true
-                                publishSessionState(
-                                    WatchSessionState(
-                                        running = true,
-                                        connected = true,
-                                        dropped = false,
-                                        sessions = sessionStore.sessions(),
-                                    ),
-                                )
-                            }
-                            val obs = announcer.observe(kind, frame)
-                            if (generation == mine) {
-                                if (obs.invalidatedIds.isNotEmpty()) invalidate(app, obs.invalidatedIds)
-                                if (obs.notices.isNotEmpty()) gather(app, obs.notices)
-                            }
-                        }
-                        if (now >= summaryAt) {
-                            summaryAt = now + SUMMARY_EVERY_MS
-                            Diagnostics.log(app, "· watch so far: $frames frames, $keepalives keepalives, $drops drops, longest gap ${longestGap / 1000}s")
-                        }
-                        alive()
-                    }
-                } catch (e: IOException) {
-                    // 열쇠가 틀렸거나(401) 서버가 이 폰을 받지 않는다(403): 다시 붙어도 그대로라 그만둔다.
-                    // 그 밖의 거절(서버가 다시 뜨는 동안의 502 같은 것)은 끊긴 것과 같이 다시 붙는다.
-                    if (e is AgentWorldError && (e.status == 401 || e.status == 403)) {
-                        Diagnostics.log(app, "· watch refused: ${e.status} ${e.code ?: ""}")
-                        if (generation == mine) {
-                            publishSessionState(WatchSessionState(running = false, connected = false, dropped = true, sessions = null))
-                        }
-                        break
-                    }
-                    if (!alive()) break
-                    drops++
-                    if (generation == mine) {
-                        publishSessionState(WatchSessionState(running = true, connected = false, dropped = true, sessions = null))
-                    }
-                    // 사유의 글에는 서버 주소가 들어 있을 수 있어 종류만 적는다.
-                    Diagnostics.log(app, "· watch dropped ($drops): ${if (e is AgentWorldError) "HTTP ${e.status}" else e.javaClass.simpleName}")
-                    Thread.sleep(backoff)
-                    backoff = minOf(backoff * 2, MAX_BACKOFF_MS)
+            val currentCellular = AtomicReference<Boolean?>(null)
+            val connectedAtMs = AtomicLong(0L)
+            val networkSwitchRequested = AtomicBoolean(false)
+            val cm = runCatching { app.getSystemService(ConnectivityManager::class.java) }.getOrNull()
+            val netCallback = object : ConnectivityManager.NetworkCallback() {
+                override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
+                    val prev = currentCellular.get() ?: return
+                    val nowCellular = isCellularCapabilities(caps)
+                    if (nowCellular == prev) return
+                    if (SystemClock.elapsedRealtime() - connectedAtMs.get() < NETWORK_SWITCH_DEBOUNCE_MS) return
+                    networkSwitchRequested.set(true)
+                    Diagnostics.log(app, "· watch 망 전환 감지 (${if (nowCellular) "mobile" else "wifi"}) — 경량 스트림 재연결")
+                    runCatching { activeConnection?.disconnect() }
                 }
+            }
+            val registeredNetCallback = cm != null && runCatching {
+                cm.registerDefaultNetworkCallback(netCallback)
+            }.isSuccess
+            try {
+                while (alive()) {
+                    val cellular = isCellularNetwork(cm)
+                    val keepaliveSec = AgentWorld.watchKeepaliveSec(cellular)
+                    val longGapMs = (keepaliveSec + 15) * 1_000L
+                    currentCellular.set(cellular)
+                    networkSwitchRequested.set(false)
+                    try {
+                        var lastAt = 0L
+                        var connectedThisRun = false
+                        AgentWorld.events(
+                            link,
+                            keepaliveSec = keepaliveSec,
+                            mode = AgentWorld.STREAM_MODE_WATCH,
+                            onConnectionOpen = { conn ->
+                                activeConnection = conn
+                                connectedAtMs.set(SystemClock.elapsedRealtime())
+                            },
+                        ) { kind, frame ->
+                            val now = SystemClock.elapsedRealtime()
+                            if (lastAt == 0L) {
+                                Diagnostics.log(app, "· watch connected (watch, ${keepaliveSec}s, ${if (cellular) "mobile" else "wifi"})")
+                            }
+                            val gap = if (lastAt == 0L) 0L else now - lastAt
+                            lastAt = now
+                            longestGap = maxOf(longestGap, gap)
+                            if (gap > longGapMs) Diagnostics.log(app, "· watch gap ${gap / 1000}s")
+                            backoff = 2_000L
+                            if (kind == "keepalive") keepalives++ else {
+                                frames++
+                                val listChanged = sessionStore.feed(kind, frame)
+                                if (generation == mine && (listChanged || !connectedThisRun || kind == "snapshot")) {
+                                    connectedThisRun = true
+                                    publishSessionState(
+                                        WatchSessionState(
+                                            running = true,
+                                            connected = true,
+                                            dropped = false,
+                                            sessions = sessionStore.sessions(),
+                                        ),
+                                    )
+                                }
+                                val obs = announcer.observe(kind, frame)
+                                if (generation == mine) {
+                                    if (obs.invalidatedIds.isNotEmpty()) invalidate(app, obs.invalidatedIds)
+                                    if (obs.notices.isNotEmpty()) gather(app, obs.notices)
+                                }
+                            }
+                            if (now >= summaryAt) {
+                                summaryAt = now + SUMMARY_EVERY_MS
+                                Diagnostics.log(app, "· watch so far: $frames frames, $keepalives keepalives, $drops drops, longest gap ${longestGap / 1000}s")
+                            }
+                            alive()
+                        }
+                    } catch (e: IOException) {
+                        // 열쇠가 틀렸거나(401) 서버가 이 폰을 받지 않는다(403): 다시 붙어도 그대로라 그만둔다.
+                        // 그 밖의 거절(서버가 다시 뜨는 동안의 502 같은 것)은 끊긴 것과 같이 다시 붙는다.
+                        if (e is AgentWorldError && (e.status == 401 || e.status == 403)) {
+                            Diagnostics.log(app, "· watch refused: ${e.status} ${e.code ?: ""}")
+                            if (generation == mine) {
+                                publishSessionState(WatchSessionState(running = false, connected = false, dropped = true, sessions = null))
+                            }
+                            break
+                        }
+                        if (!alive()) break
+                        if (networkSwitchRequested.get()) {
+                            backoff = 2_000L
+                            Thread.sleep(300)
+                            continue
+                        }
+                        drops++
+                        if (generation == mine) {
+                            publishSessionState(WatchSessionState(running = true, connected = false, dropped = true, sessions = null))
+                        }
+                        // 사유의 글에는 서버 주소가 들어 있을 수 있어 종류만 적는다.
+                        Diagnostics.log(app, "· watch dropped ($drops): ${if (e is AgentWorldError) "HTTP ${e.status}" else e.javaClass.simpleName}")
+                        Thread.sleep(backoff)
+                        backoff = minOf(backoff * 2, MAX_BACKOFF_MS)
+                    } finally {
+                        activeConnection = null
+                    }
+                }
+            } finally {
+                if (registeredNetCallback) runCatching { cm?.unregisterNetworkCallback(netCallback) }
+                activeConnection = null
             }
             Diagnostics.log(app, "· watch ended: $frames frames, $keepalives keepalives, $drops drops, longest gap ${longestGap / 1000}s")
             if (generation == mine) {
@@ -217,6 +272,21 @@ object Watch {
                 main.post { if (generation == mine) stop(app) }
             }
         }
+    }
+
+    private fun isCellularNetwork(cm: ConnectivityManager?): Boolean = runCatching {
+        val net = cm?.activeNetwork ?: return false
+        val caps = cm.getNetworkCapabilities(net) ?: return false
+        isCellularCapabilities(caps)
+    }.getOrDefault(false)
+
+    private fun isCellularCapabilities(caps: NetworkCapabilities): Boolean {
+        if (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+        ) {
+            return false
+        }
+        return caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)
     }
 
     /** 세션이 새 작업(`working`)으로 돌아가거나 사라졌으면 아직 전달 전인 모음 버퍼와 보류 큐·요약에서 즉시 폐기한다. */

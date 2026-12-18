@@ -504,4 +504,84 @@ class AnnouncerTest {
         assertTrue(spoken.contains("1번 주기 단축"))
         assertTrue(spoken.contains("2번 대상 축소"))
     }
+
+    @Test
+    fun 경량_보고_스트림의_lastTextAt과_lastCompact_필드만으로_정상_완료와_컴팩션_묵은_응답을_정확히_구분한다() {
+        val a = Announcer()
+        val order = listOf("w1:p1", "w2:p1")
+
+        // 초기 스냅샷: recent 배열 없이 lastTextAt 만 실린 mode=watch 프레임
+        a.feed(
+            "snapshot",
+            snapshot(
+                agent("w1:p1", "idle")
+                    .put("lastReply", "이전 응답입니다.")
+                    .put("lastTextAt", "2026-12-18T00:00:00Z")
+                    .put("logUpdatedAt", 1_000.0),
+                agent("w2:p1", "working")
+                    .put("lastReply", "작업 전 응답")
+                    .put("lastTextAt", "2026-12-18T00:00:00Z"),
+            ),
+        )
+
+        // 1) PC 재시작 후 묵은 응답(lastTextAt 동일)으로 done 이 다시 오면 차단
+        assertEquals(
+            emptyList<String>(),
+            kinds(
+                a.feed(
+                    "patch",
+                    patch(
+                        order,
+                        agent("w1:p1", "done")
+                            .put("lastReply", "이전 응답입니다.")
+                            .put("lastTextAt", "2026-12-18T00:00:00Z")
+                            .put("logUpdatedAt", 2_000.0),
+                    ),
+                ),
+            ),
+        )
+
+        // 2) w2:p1 이 recent 없이 lastCompact=true 로 idle 전환되면 컴팩션으로 차단
+        assertEquals(
+            emptyList<String>(),
+            kinds(
+                a.feed(
+                    "patch",
+                    patch(
+                        order,
+                        agent("w2:p1", "idle")
+                            .put("lastReply", "작업 전 응답")
+                            .put("lastTextAt", "2026-12-18T00:00:00Z")
+                            .put("lastCompact", true),
+                    ),
+                ),
+            ),
+        )
+
+        // 3) w1:p1 이 working 진입 후 같은 문구라도 새 lastTextAt 으로 done 전환되면 정상 알림
+        a.feed(
+            "patch",
+            patch(
+                order,
+                agent("w1:p1", "working")
+                    .put("lastReply", "이전 응답입니다.")
+                    .put("lastTextAt", "2026-12-18T00:00:00Z"),
+            ),
+        )
+        assertEquals(
+            listOf("w1:p1 DONE"),
+            kinds(
+                a.feed(
+                    "patch",
+                    patch(
+                        order,
+                        agent("w1:p1", "done")
+                            .put("lastReply", "이전 응답입니다.")
+                            .put("lastTextAt", "2026-12-18T00:05:00Z")
+                            .put("logUpdatedAt", 3_000.0),
+                    ),
+                ),
+            ),
+        )
+    }
 }
