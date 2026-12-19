@@ -63,8 +63,8 @@ object HudTheme {
         if (on) w.addFlags(flag) else w.clearFlags(flag)
     }
 
-    /** 뒤로 버튼과 영문 코드·한글 제목이 놓인 상단 헤더 바. */
-    fun header(activity: Activity, code: String, title: String): View {
+    /** 뒤로 버튼과 영문 코드·한글 제목이 놓인 상단 헤더 바. 뒤로를 누르면 [onBack](기본은 화면 닫기). */
+    fun header(activity: Activity, code: String, title: String, onBack: () -> Unit = { activity.finish() }): View {
         val dp = activity.resources.displayMetrics.density
         fun px(v: Int) = (v * dp).toInt()
         val bar = LinearLayout(activity).apply {
@@ -80,7 +80,7 @@ object HudTheme {
             background = rippleRounded(dp, HudColors.alpha(HudColors.CYAN, 0.08f), HudColors.alpha(HudColors.CYAN, 0.35f), 10f)
             contentDescription = "뒤로"
             isClickable = true
-            setOnClickListener { activity.finish() }
+            setOnClickListener { onBack() }
         }
         bar.addView(back, LinearLayout.LayoutParams(px(40), px(40)))
         val titles = LinearLayout(activity).apply {

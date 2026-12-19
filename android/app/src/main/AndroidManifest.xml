@@ -45,6 +45,7 @@
         <activity
             android:name=".SettingsActivity"
             android:exported="false"
+            android:enableOnBackInvokedCallback="true"
             android:label="설정" />
 
         <activity

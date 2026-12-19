@@ -6,12 +6,16 @@ import android.app.AlertDialog
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
 import android.text.InputType
+import android.text.TextUtils
 import android.view.Gravity
+import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.view.WindowInsets
@@ -23,14 +27,61 @@ import android.widget.SeekBar
 import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
+import android.window.OnBackInvokedCallback
+import android.window.OnBackInvokedDispatcher
 import kotlin.concurrent.thread
 import kotlin.math.roundToInt
 
+/** 설정의 하위 메뉴. 첫 화면에는 이름과 지금 값 한 줄만 보인다. */
+enum class SettingsPage(val code: String, val title: String) {
+    WAKE("WAKE WORD", "호출어"),
+    TALK("CONVERSATION", "대화 흐름"),
+    BLUETOOTH("BLUETOOTH", "이어폰과 차"),
+    VOICE("VOICE", "목소리"),
+    WATCH("WATCH", "보고 모드"),
+    LINK("LINK", "PC 연결"),
+}
+
+/** 첫 화면의 메뉴 아래에 보이는 지금 값 한 줄. 들어가 보지 않고도 켜졌는지 알 수 있게 한다. */
+object SettingsSummary {
+    fun wake(on: Boolean, model: WakeWordModel, mode: WakeWordMode, cleaning: Boolean): String =
+        if (!on) "꺼짐"
+        else listOfNotNull("켜짐", model.label, mode.label, if (cleaning && model.likesCleanSound) "잡소리 지움" else null).joinToString(" · ")
+
+    fun talk(followUp: Boolean, voiceAck: Boolean, sendAck: Boolean, readBack: Boolean): String =
+        listOfNotNull(
+            if (followUp) "이어서 듣기" else null,
+            if (voiceAck) "네, 보스" else null,
+            if (sendAck) "전송 알림" else null,
+            if (readBack) "되읽기" else null,
+        ).joinToString(" · ").ifEmpty { "모두 꺼짐" }
+
+    fun bluetooth(mic: Boolean, excluded: Int): String =
+        (if (mic) "이어폰 마이크로 대기" else "폰 마이크로 대기") + if (excluded > 0) " · 제외 ${excluded}개" else ""
+
+    fun voice(gemini: String?, focus: ResponseAudioFocusMode): String =
+        "${gemini?.let { "Gemini $it" } ?: "기기 목소리"} · 다른 소리 ${focus.label}"
+
+    fun watch(on: Boolean, summary: Boolean, followUp: Boolean): String =
+        if (!on) "꺼짐" else listOfNotNull("켜짐", if (summary) "요약" else null, if (followUp) "이어서 듣기" else null).joinToString(" · ")
+
+    fun link(host: String?, target: String): String = if (host == null) "연결 안 됨" else "$target · $host"
+}
+
 /**
- * 설정: 준비 상태, Agent World 연결, 목소리, 듣기(이어 듣기·되읽기), 보고 모드. 시험 도구와 로그는 맨 아래의 진단으로 간다.
+ * 설정. 첫 화면에는 준비 상태와 메뉴 목록만 두고, 설정은 주제별 하위 메뉴([SettingsPage])에 나눠 담는다.
  * HUD 의 SETUP 에서 연다. `askLink` 를 실어 열면 바로 연결 주소를 묻는다(HUD 의 준비 상태 줄에서).
  */
 class SettingsActivity : Activity() {
+    private lateinit var scroll: ScrollView
+    private lateinit var holder: FrameLayout
+    private lateinit var index: LinearLayout
+    private val pages = LinkedHashMap<SettingsPage, LinearLayout>()
+    private val summaries = LinkedHashMap<SettingsPage, TextView>()
+    private var current: SettingsPage? = null
+    private var indexScroll = 0
+    /** 하위 메뉴에서 뒤로를 받는 [OnBackInvokedCallback]. 그 형은 Android 13 부터 있어 Any 로 든다. */
+    private var backCallback: Any? = null
     private lateinit var readiness: LinearLayout
     private lateinit var linkDot: TextView
     private lateinit var linkStatus: TextView
@@ -71,20 +122,312 @@ class SettingsActivity : Activity() {
         super.onCreate(savedInstanceState)
         HudTheme.edgeToEdge(window)
 
-        val column = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(px(18), px(6), px(18), px(28))
-        }
-        column.addView(HudTheme.header(this, "SETUP", "설정"))
+        index = newColumn()
+        index.addView(HudTheme.header(this, "SETUP", "설정"))
+        holder = FrameLayout(this).apply { addView(index) }
 
-        // 준비 상태
-        column.addView(HudTheme.sectionHeader(this, "READINESS", "준비 상태"))
+        // 준비 상태: 빠진 것이 있으면 어느 메뉴보다 먼저 보여야 하므로 첫 화면에 둔다.
         readiness = HudTheme.card(this, padDp = 12)
-        column.addView(readiness)
+        index.addView(readiness, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = px(14) })
+        menu("LISTENING", "듣기", SettingsPage.WAKE, SettingsPage.TALK, SettingsPage.BLUETOOTH)
+        menu("SPEAKING", "말하기", SettingsPage.VOICE, SettingsPage.WATCH)
+        val appCard = menu("SYSTEM", "연결과 앱", SettingsPage.LINK)
+        appCard.addView(rowDivider())
+        appCard.addView(menuRow("진단과 시험 도구", TextView(this).apply { text = "로그, 부를 속삭, 마이크 점검" }) {
+            startActivity(Intent(this, DiagnosticsActivity::class.java))
+        })
 
-        // Agent World 연결
-        column.addView(HudTheme.sectionHeader(this, "LINK", "Agent World 연결"))
-        val linkCard = HudTheme.card(this)
+        index.addView(HudTheme.sectionHeader(this, "DISPLAY", "화면"))
+        val displayCard = HudTheme.card(this)
+        keepHudAwake = switch("메인 화면 켜짐 유지") { on ->
+            Hud.setAlwaysKeepScreenOn(this, on)
+            Diagnostics.log(this, "· 메인 화면 켜짐 유지: ${if (on) "켬" else "끔"}")
+        }.also(displayCard::addView)
+        displayCard.addView(note().apply {
+            text = "켜면 메인 HUD 화면이 떠 있는 동안에만 화면이 자동으로 꺼지지 않습니다. 앱을 내리거나 다른 앱으로 전환하면 즉시 원래대로 꺼지며, 메인 화면 상단 AWAKE 버튼에서도 바로 켜고 끌 수 있습니다."
+        })
+        index.addView(displayCard)
+
+        buildWakePage()
+        buildTalkPage()
+        buildBluetoothPage()
+        buildVoicePage()
+        buildWatchPage()
+        buildLinkPage()
+
+        index.addView(TextView(this).apply {
+            val ver = runCatching { packageManager.getPackageInfo(packageName, 0).versionName }.getOrNull() ?: "?"
+            text = "JARVIS  v$ver"
+            textSize = 11f
+            typeface = Typeface.MONOSPACE
+            letterSpacing = 0.2f
+            gravity = Gravity.CENTER
+            setTextColor(HudColors.alpha(HudColors.DIM, 0.7f))
+            setPadding(0, px(22), 0, px(4))
+        })
+
+        scroll = ScrollView(this).apply {
+            addView(holder)
+            clipToPadding = false
+            isVerticalScrollBarEnabled = false
+        }
+        val root = FrameLayout(this).apply {
+            background = HudBackdrop(dp)
+            addView(scroll, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+            setOnApplyWindowInsetsListener { _, insets ->
+                val bars = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
+                scroll.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+                insets
+            }
+        }
+        setContentView(root)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) backCallback = OnBackInvokedCallback { show(null) }
+        show(savedInstanceState?.getString(PAGE)?.let { name -> SettingsPage.entries.firstOrNull { it.name == name } })
+        if (savedInstanceState == null && intent.getBooleanExtra(ASK_LINK, false)) askLink()
+    }
+
+    private fun buildWakePage() {
+        val wakeCard = card(SettingsPage.WAKE)
+        wakeWord = switch("호출어로 깨우기") { on ->
+            if (on) {
+                if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                    Readiness.fix(this, Need.MIC) {}
+                    render()
+                    return@switch
+                }
+                WakeWord.setEnabled(this, true)
+                WakeWordService.start(this)
+            } else {
+                WakeWord.setEnabled(this, false)
+                WakeWordService.stop(this)
+            }
+            render()
+        }.also(wakeCard::addView)
+        wakeNote = note().also(wakeCard::addView)
+
+        // 호출어 모델 선택(영어식 / 한국어식)
+        wakeCard.addView(note(color = HudColors.ICE, size = 12f).apply {
+            text = "알아들을 발음"
+            setPadding(0, px(10), 0, px(6))
+        })
+        wakeCard.addView(tabRow(WakeWordModel.entries, modelButtons, { it.label }) { m ->
+            if (m == WakeWord.model(this)) return@tabRow
+            WakeWord.setModel(this, m)
+            peakScore = 0f
+            Diagnostics.log(this, "· 호출어 모델 고름: ${m.label}")
+            render()
+        })
+        wakeModelNote = note().also(wakeCard::addView)
+        wakeCard.addView(HudTheme.divider(this))
+        wakeClean = switch("잡소리 지우고 듣기") { on ->
+            WakeWord.setCleaning(this, on)
+            Diagnostics.log(this, "· 잡소리 지우고 듣기: ${if (on) "켬" else "끔"}")
+            render()
+        }.also(wakeCard::addView)
+        wakeCleanNote = note().also(wakeCard::addView)
+        wakeCard.addView(HudTheme.divider(this))
+        // 대기 조건 3단 선택(화면·충전 / 충전 중만 / 항상)
+        wakeCard.addView(note(color = HudColors.ICE, size = 12f).apply {
+            text = "언제 기다릴지"
+            setPadding(0, 0, 0, px(6))
+        })
+        wakeCard.addView(tabRow(WakeWordMode.entries, modeButtons, { it.label }) { m ->
+            WakeWord.setMode(this, m)
+            Diagnostics.log(this, "· 호출어 대기 조건: ${m.label}")
+            render()
+        })
+
+        wakeCard.addView(HudTheme.divider(this))
+        // 민감도 슬라이더 (0.50 ~ 0.99, 낮을수록 예민, 모델마다 따로 기억)
+        val steps = ((WakeWordDetector.MAX_THRESHOLD - WakeWordDetector.MIN_THRESHOLD) / WakeWordDetector.THRESHOLD_STEP).roundToInt()
+        wakeThresholdLabel = TextView(this).apply {
+            textSize = 12f
+            typeface = Typeface.MONOSPACE
+            setTextColor(HudColors.ICE)
+            setPadding(0, 0, 0, px(2))
+        }
+        wakeThresholdBar = SeekBar(this).apply {
+            max = steps
+            HudTheme.styleSeekBar(this)
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(s: SeekBar, p: Int, fromUser: Boolean) {
+                    val v = thresholdAt(p)
+                    wakeThresholdLabel.text = thresholdText(v)
+                    if (fromUser && !rendering) WakeWord.setThreshold(this@SettingsActivity, v)
+                }
+                override fun onStartTrackingTouch(s: SeekBar) {}
+                override fun onStopTrackingTouch(s: SeekBar) {
+                    val v = thresholdAt(s.progress)
+                    Diagnostics.log(this@SettingsActivity, "· 호출어 임계값: ${"%.2f".format(v)}")
+                }
+            })
+        }
+        wakeCard.addView(wakeThresholdLabel)
+        wakeCard.addView(wakeThresholdBar)
+
+        // 실시간 점수 확인 막대(호출어 대기 켜졌을 때만 보임)
+        wakeMeterLabel = TextView(this).apply {
+            textSize = 11.5f
+            typeface = Typeface.MONOSPACE
+            setTextColor(HudColors.DIM)
+            setPadding(0, px(6), 0, px(4))
+        }
+        wakeMeterFill = android.view.View(this).apply {
+            background = GradientDrawable().apply {
+                setColor(HudColors.CYAN)
+                cornerRadius = 3 * dp
+            }
+        }
+        val meterTrack = FrameLayout(this).apply {
+            background = GradientDrawable().apply {
+                setColor(HudTheme.SWITCH_OFF_TRACK)
+                cornerRadius = 3 * dp
+            }
+            addView(wakeMeterFill, FrameLayout.LayoutParams(0, MATCH_PARENT))
+        }
+        wakeMeterRow = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(wakeMeterLabel)
+            addView(meterTrack, LinearLayout.LayoutParams(MATCH_PARENT, px(6)))
+            micSampleButton = HudTheme.button(this@SettingsActivity, MIC_SAMPLE_LABEL, compact = true) { recordMicSample() }.apply {
+                layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = px(10) }
+            }
+            addView(micSampleButton)
+        }
+        wakeCard.addView(wakeMeterRow)
+    }
+
+    private fun buildTalkPage() {
+        val talkCard = card(SettingsPage.TALK)
+        followUp = switch("답이 끝나면 이어서 듣기") { on ->
+            Conversation.setFollowUp(this, on)
+            Diagnostics.log(this, "· 이어 듣기: ${if (on) "켬" else "끔"}")
+            render()
+        }.also(talkCard::addView)
+        talkCard.addView(note().apply {
+            text = "카드·HUD 화면이 떠 있거나 블루투스 오디오·이어폰으로 부른 대화에서 답이 끝난 뒤 5초 동안 자동으로 이어서 듣습니다(직접 호출은 8초 대기). 이 옵션이나 호출어 대기가 꺼져 있어도 질문·확인 응답 뒤에는 자동으로 이어 듣고, 아무 말도 없으면 조용히 대기로 돌아갑니다."
+        })
+        talkCard.addView(HudTheme.divider(this))
+        voiceAck = switch("불렀을 때 말로 응답 (네, 보스.)") { on ->
+            Conversation.setVoiceAck(this, on)
+            Diagnostics.log(this, "· 호출 음성 응답: ${if (on) "켬" else "끔"}")
+            render()
+        }.also(talkCard::addView)
+        talkCard.addView(note().apply {
+            text = "켜면 직접 불렀을 때 뽕 소리 대신 “${Conversation.VOICE_ACK_TEXT}”라고 짧게 답한 뒤 듣습니다(한 번 저장되면 지연·할당량 소모 없음). 끄면 짧은 신호음으로 알립니다. 차·이어폰 마이크는 열리는 데 1초쯤 걸려, 열리면 신호음을 따로 냅니다."
+        })
+        talkCard.addView(HudTheme.divider(this))
+        sendAck = switch("전송 확인 말로 알리기 (전달했습니다.)") { on ->
+            Conversation.setSendAck(this, on)
+            Diagnostics.log(this, "· 전송 확인 음성: ${if (on) "켬" else "끔"}")
+            render()
+        }.also(talkCard::addView)
+        talkCard.addView(note().apply {
+            text = "켜면 PC 서버 수신이 확인될 때 “${Conversation.SENT_ACK_TEXT}”라고 짧게 알립니다(전송이 4초 이상 지연되면 별도 안내). 끄면 짧은 확인음만 울립니다."
+        })
+        talkCard.addView(HudTheme.divider(this))
+        readBack = switch("보내기 전에 들은 말을 읽어 주기") { on ->
+            Conversation.setReadBack(this, on)
+            Diagnostics.log(this, "· 되읽기: ${if (on) "켬" else "끔"}")
+            render()
+        }.also(talkCard::addView)
+        talkCard.addView(note().apply {
+            text = "끄면 들은 말은 화면에만 보이고 2초 뒤에 보냅니다. 켜면 기기 목소리로 읽어 드린 뒤 2초 뒤에 보냅니다. " +
+                "보내기 전에 코어를 한 번 더 누르거나 측면 버튼을 누르면 전송을 취소합니다."
+        })
+    }
+
+    private fun buildBluetoothPage() {
+        val btCard = card(SettingsPage.BLUETOOTH)
+        // 블루투스 이어폰 호출어 대기(옵션, 기본 끔)
+        wakeBluetooth = switch("이어폰 마이크로 호출어 대기") { on ->
+            WakeWord.setBluetoothMic(this, on)
+            Diagnostics.log(this, "· 이어폰 호출어 대기: ${if (on) "켬" else "끔"}")
+            render()
+        }.also(btCard::addView)
+        btCard.addView(note().apply {
+            text = "블루투스 이어폰이 연결되고 음악·영상이 꺼져 있을 때만 이어폰 마이크로 호출어를 기다립니다. " +
+                "음악을 틀면 즉시 일반 음질로 돌려주며, 통화 프로파일 특성상 이어폰 배터리가 더 닳을 수 있습니다."
+        })
+        wakeBtExcludeStatus = note(color = HudColors.DIM, size = 12f).apply {
+            setPadding(0, px(8), 0, px(4))
+        }
+        btCard.addView(wakeBtExcludeStatus)
+        btCard.addView(
+            HudTheme.button(this, "블루투스 제외 기기 설정", compact = true) { askBluetoothExcludedDevices() },
+            LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = px(2) },
+        )
+    }
+
+    private fun buildVoicePage() {
+        val voiceCard = card(SettingsPage.VOICE)
+        voiceStatus = note(color = HudColors.ICE, size = 13.5f).also(voiceCard::addView)
+        // 창 안에서 Gemini 키를 넣거나 끄면 이 화면은 멈추지 않으므로 onResume 이 오지 않는다: 닫힐 때 다시 그린다.
+        voiceCard.addView(
+            HudTheme.button(this, "목소리와 신호음", primary = true) { VoicePicker(this) { render() }.show() },
+            LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = px(10) },
+        )
+        voiceCard.addView(HudTheme.divider(this))
+        voiceCard.addView(note(color = HudColors.ICE, size = 12f).apply {
+            text = "답·보고 낭독 중 다른 앱 소리"
+            setPadding(0, 0, 0, px(6))
+        })
+        val focusRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        ResponseAudioFocusMode.entries.forEachIndexed { idx, m ->
+            val tab = TextView(this).apply {
+                text = m.label
+                textSize = 12f
+                typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+                gravity = Gravity.CENTER
+                setPadding(px(6), px(8), px(6), px(8))
+                isClickable = true
+                setOnClickListener {
+                    Speaker.setAudioFocusMode(this@SettingsActivity, m)
+                    Diagnostics.log(this@SettingsActivity, "· 낭독 중 다른 앱 소리: ${m.label}")
+                    render()
+                }
+            }
+            focusModeButtons[m] = tab
+            focusRow.addView(tab, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply {
+                if (idx > 0) leftMargin = px(6)
+            })
+        }
+        voiceCard.addView(focusRow)
+        voiceCard.addView(note().apply {
+            text = "자비스가 답이나 보고를 읽는 동안 다른 앱(영어 학습·팟캐스트·음악 등) 재생을 잠시 멈출지, 음량만 작게 줄일지 고릅니다. 통화나 다른 앱이 마이크를 쓰는 중에는 기존처럼 낭독을 미룹니다."
+        })
+    }
+
+    private fun buildWatchPage() {
+        val watchCard = card(SettingsPage.WATCH)
+        watch = switch("세션이 끝나면 소리로 알리기") { on ->
+            if (!on) Watch.stop(this)
+            else if (!Watch.start(this)) Diagnostics.log(this, "· 보고 모드: 연결이 설정되지 않음")
+            render()
+        }.also(watchCard::addView)
+        watchCard.addView(note().apply { text = "PC 의 세션이 일을 마치거나 확인을 기다리면 알려 드립니다. 알림창에서도 끌 수 있습니다." })
+        watchCard.addView(HudTheme.divider(this))
+        watchSummary = switch("완료 시 마지막 응답 요약해 읽기") { on ->
+            Watch.setSummary(this, on)
+            Diagnostics.log(this, "· 보고 완료 요약: ${if (on) "켬" else "끔"}")
+            render()
+        }.also(watchCard::addView)
+        watchCard.addView(note().apply {
+            text = "켜면 다른 세션에서 응답이 왔을 때 세션 이름에 이어 마지막 응답을 Gemini Flash Lite 로 1~2문장 요약해 읽어 드립니다(키가 없거나 실패하면 앞부분만 짧게 발췌). 끄면 응답 도착 여부만 알립니다."
+        })
+        watchCard.addView(HudTheme.divider(this))
+        watchFollowUp = switch("질문·확인 보고 뒤 이어서 듣기") { on ->
+            Watch.setFollowUpOnQuestion(this, on)
+            Diagnostics.log(this, "· 보고 질문 이어 듣기: ${if (on) "켬" else "끔"}")
+            render()
+        }.also(watchCard::addView)
+        watchCard.addView(note().apply {
+            text = "켜면 보고 알림이 질문·확인으로 끝나거나 세션이 확인을 기다릴 때, 대기 중인 다른 보고보다 먼저 5초 동안 자동으로 이어서 듣습니다(화면이 꺼져 있거나 블루투스 연결 시에도 동작하며, ‘답이 끝나면 이어서 듣기’와 독립적으로 동작)."
+        })
+    }
+
+    private fun buildLinkPage() {
+        val linkCard = card(SettingsPage.LINK)
         val linkRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -146,289 +489,98 @@ class SettingsActivity : Activity() {
         linkCard.addView(note().apply {
             text = "Twin 모드 세션에만 적용되며 일반 세션에는 영향 없음. low·medium·high는 /twin -t 옵션으로 보내고, 기본(미지정)은 /twin만 붙입니다."
         })
-        column.addView(linkCard)
+    }
 
-        // 목소리
-        column.addView(HudTheme.sectionHeader(this, "VOICE", "목소리"))
-        val voiceCard = HudTheme.card(this)
-        voiceStatus = note(color = HudColors.ICE, size = 13.5f).also(voiceCard::addView)
-        // 창 안에서 Gemini 키를 넣거나 끄면 이 화면은 멈추지 않으므로 onResume 이 오지 않는다: 닫힐 때 다시 그린다.
-        voiceCard.addView(
-            HudTheme.button(this, "목소리와 신호음", primary = true) { VoicePicker(this) { render() }.show() },
-            LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = px(10) },
-        )
-        voiceCard.addView(HudTheme.divider(this))
-        voiceCard.addView(note(color = HudColors.ICE, size = 12f).apply {
-            text = "답·보고 낭독 중 다른 앱 소리"
-            setPadding(0, 0, 0, px(6))
-        })
-        val focusRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        ResponseAudioFocusMode.entries.forEachIndexed { idx, m ->
-            val tab = TextView(this).apply {
-                text = m.label
-                textSize = 12f
-                typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-                gravity = Gravity.CENTER
-                setPadding(px(6), px(8), px(6), px(8))
-                isClickable = true
-                setOnClickListener {
-                    Speaker.setAudioFocusMode(this@SettingsActivity, m)
-                    Diagnostics.log(this@SettingsActivity, "· 낭독 중 다른 앱 소리: ${m.label}")
-                    render()
-                }
-            }
-            focusModeButtons[m] = tab
-            focusRow.addView(tab, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply {
-                if (idx > 0) leftMargin = px(6)
-            })
+    private fun newColumn() = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        setPadding(px(18), px(6), px(18), px(28))
+    }
+
+    /** 하위 메뉴 한 장을 만들고 설정을 담을 카드를 돌려준다. */
+    private fun card(page: SettingsPage): LinearLayout {
+        val column = newColumn().apply { visibility = View.GONE }
+        column.addView(HudTheme.header(this, page.code, page.title) { show(null) })
+        val card = HudTheme.card(this)
+        column.addView(card, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = px(14) })
+        pages[page] = column
+        holder.addView(column)
+        return card
+    }
+
+    /** 첫 화면의 묶음 하나: 메뉴마다 이름과 지금 값 한 줄([SettingsSummary]). */
+    private fun menu(code: String, label: String, vararg items: SettingsPage): LinearLayout {
+        index.addView(HudTheme.sectionHeader(this, code, label))
+        val card = HudTheme.card(this, padDp = 4)
+        items.forEachIndexed { i, page ->
+            if (i > 0) card.addView(rowDivider())
+            val now = TextView(this).also { summaries[page] = it }
+            card.addView(menuRow(page.title, now) { show(page) })
         }
-        voiceCard.addView(focusRow)
-        voiceCard.addView(note().apply {
-            text = "자비스가 답이나 보고를 읽는 동안 다른 앱(영어 학습·팟캐스트·음악 등) 재생을 잠시 멈출지, 음량만 작게 줄일지 고릅니다. 통화나 다른 앱이 마이크를 쓰는 중에는 기존처럼 낭독을 미룹니다."
-        })
-        column.addView(voiceCard)
+        index.addView(card)
+        return card
+    }
 
-        // 듣기
-        column.addView(HudTheme.sectionHeader(this, "LISTENING", "듣기"))
-        val listenCard = HudTheme.card(this)
-        wakeWord = switch("호출어로 깨우기") { on ->
-            if (on) {
-                if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-                    Readiness.fix(this, Need.MIC) {}
-                    render()
-                    return@switch
-                }
-                WakeWord.setEnabled(this, true)
-                WakeWordService.start(this)
-            } else {
-                WakeWord.setEnabled(this, false)
-                WakeWordService.stop(this)
-            }
-            render()
-        }.also(listenCard::addView)
-        wakeNote = note().also(listenCard::addView)
+    private fun rowDivider() = HudTheme.divider(this, verticalMarginDp = 0)
 
-        // 호출어 모델 선택(영어식 / 한국어식)
-        listenCard.addView(note(color = HudColors.ICE, size = 12f).apply {
-            text = "알아들을 발음"
-            setPadding(0, px(10), 0, px(6))
-        })
-        listenCard.addView(tabRow(WakeWordModel.entries, modelButtons, { it.label }) { m ->
-            if (m == WakeWord.model(this)) return@tabRow
-            WakeWord.setModel(this, m)
-            peakScore = 0f
-            Diagnostics.log(this, "· 호출어 모델 고름: ${m.label}")
-            render()
-        })
-        wakeModelNote = note().also(listenCard::addView)
-        wakeClean = switch("잡소리 지우고 듣기") { on ->
-            WakeWord.setCleaning(this, on)
-            Diagnostics.log(this, "· 잡소리 지우고 듣기: ${if (on) "켬" else "끔"}")
-            render()
-        }.also { sw ->
-            listenCard.addView(sw, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = px(12) })
-        }
-        wakeCleanNote = note().also(listenCard::addView)
-        // 대기 조건 3단 선택(화면·충전 / 충전 중만 / 항상)
-        listenCard.addView(note(color = HudColors.ICE, size = 12f).apply {
-            text = "대기 조건"
-            setPadding(0, px(10), 0, px(6))
-        })
-        listenCard.addView(tabRow(WakeWordMode.entries, modeButtons, { it.label }) { m ->
-            WakeWord.setMode(this, m)
-            Diagnostics.log(this, "· 호출어 대기 조건: ${m.label}")
-            render()
-        })
-
-        // 블루투스 이어폰 호출어 대기(옵션, 기본 끔)
-        wakeBluetooth = switch("이어폰 마이크로 호출어 대기") { on ->
-            WakeWord.setBluetoothMic(this, on)
-            Diagnostics.log(this, "· 이어폰 호출어 대기: ${if (on) "켬" else "끔"}")
-            render()
-        }.also { sw ->
-            listenCard.addView(sw, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = px(12) })
-        }
-        listenCard.addView(note().apply {
-            text = "블루투스 이어폰이 연결되고 음악·영상이 꺼져 있을 때만 이어폰 마이크로 호출어를 기다립니다. " +
-                "음악을 틀면 즉시 일반 음질로 돌려주며, 통화 프로파일 특성상 이어폰 배터리가 더 닳을 수 있습니다."
-        })
-        wakeBtExcludeStatus = note(color = HudColors.DIM, size = 12f).apply {
-            setPadding(0, px(8), 0, px(4))
-        }
-        listenCard.addView(wakeBtExcludeStatus)
-        listenCard.addView(
-            HudTheme.button(this, "블루투스 제외 기기 설정", compact = true) { askBluetoothExcludedDevices() },
-            LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = px(2) },
-        )
-
-        // 민감도 슬라이더 (0.50 ~ 0.99, 낮을수록 예민, 모델마다 따로 기억)
-        val steps = ((WakeWordDetector.MAX_THRESHOLD - WakeWordDetector.MIN_THRESHOLD) / WakeWordDetector.THRESHOLD_STEP).roundToInt()
-        wakeThresholdLabel = TextView(this).apply {
-            textSize = 12f
-            typeface = Typeface.MONOSPACE
+    private fun menuRow(title: String, now: TextView, onClick: () -> Unit) = LinearLayout(this).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        setPadding(px(12), px(12), px(10), px(12))
+        background = HudTheme.rippleRounded(dp, Color.TRANSPARENT, Color.TRANSPARENT, 10f)
+        isClickable = true
+        setOnClickListener { onClick() }
+        val texts = LinearLayout(this@SettingsActivity).apply { orientation = LinearLayout.VERTICAL }
+        texts.addView(TextView(this@SettingsActivity).apply {
+            text = title
+            textSize = 15f
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             setTextColor(HudColors.ICE)
-            setPadding(0, px(12), 0, px(2))
-        }
-        wakeThresholdBar = SeekBar(this).apply {
-            max = steps
-            HudTheme.styleSeekBar(this)
-            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(s: SeekBar, p: Int, fromUser: Boolean) {
-                    val v = thresholdAt(p)
-                    wakeThresholdLabel.text = thresholdText(v)
-                    if (fromUser && !rendering) WakeWord.setThreshold(this@SettingsActivity, v)
-                }
-                override fun onStartTrackingTouch(s: SeekBar) {}
-                override fun onStopTrackingTouch(s: SeekBar) {
-                    val v = thresholdAt(s.progress)
-                    Diagnostics.log(this@SettingsActivity, "· 호출어 임계값: ${"%.2f".format(v)}")
-                }
-            })
-        }
-        listenCard.addView(wakeThresholdLabel)
-        listenCard.addView(wakeThresholdBar)
-
-        // 실시간 점수 확인 막대(호출어 대기 켜졌을 때만 보임)
-        wakeMeterLabel = TextView(this).apply {
-            textSize = 11.5f
-            typeface = Typeface.MONOSPACE
+        })
+        texts.addView(now.apply {
+            textSize = 12.5f
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
             setTextColor(HudColors.DIM)
-            setPadding(0, px(6), 0, px(4))
-        }
-        wakeMeterFill = android.view.View(this).apply {
-            background = GradientDrawable().apply {
-                setColor(HudColors.CYAN)
-                cornerRadius = 3 * dp
+            setPadding(0, px(2), 0, 0)
+        })
+        addView(texts, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+        addView(TextView(this@SettingsActivity).apply {
+            text = "›"
+            textSize = 20f
+            setTextColor(HudColors.alpha(HudColors.CYAN, 0.8f))
+            setPadding(px(10), 0, px(2), 0)
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        })
+    }
+
+    /** [page] 를 연다. null 이면 첫 화면으로 — 보던 자리 그대로. */
+    private fun show(page: SettingsPage?) {
+        if (current == null && page != null) indexScroll = scroll.scrollY
+        current = page
+        index.visibility = if (page == null) View.VISIBLE else View.GONE
+        pages.forEach { (p, column) -> column.visibility = if (p == page) View.VISIBLE else View.GONE }
+        val y = if (page == null) indexScroll else 0
+        scroll.post { scroll.scrollTo(0, y) }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            // 첫 화면에서는 걸어 두지 않는다: 뒤로가 시스템 몫(화면 닫기)이 된다.
+            backCallback?.let {
+                val callback = it as OnBackInvokedCallback
+                onBackInvokedDispatcher.unregisterOnBackInvokedCallback(callback)
+                if (page != null) onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, callback)
             }
         }
-        val meterTrack = FrameLayout(this).apply {
-            background = GradientDrawable().apply {
-                setColor(HudTheme.SWITCH_OFF_TRACK)
-                cornerRadius = 3 * dp
-            }
-            addView(wakeMeterFill, FrameLayout.LayoutParams(0, MATCH_PARENT))
-        }
-        wakeMeterRow = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            addView(wakeMeterLabel)
-            addView(meterTrack, LinearLayout.LayoutParams(MATCH_PARENT, px(6)))
-            micSampleButton = HudTheme.button(this@SettingsActivity, MIC_SAMPLE_LABEL, compact = true) { recordMicSample() }.apply {
-                layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = px(10) }
-            }
-            addView(micSampleButton)
-        }
-        listenCard.addView(wakeMeterRow)
-        listenCard.addView(HudTheme.divider(this))
-        followUp = switch("답이 끝나면 이어서 듣기") { on ->
-            Conversation.setFollowUp(this, on)
-            Diagnostics.log(this, "· 이어 듣기: ${if (on) "켬" else "끔"}")
-        }.also(listenCard::addView)
-        listenCard.addView(note().apply {
-            text = "카드·HUD 화면이 떠 있거나 블루투스 오디오·이어폰으로 부른 대화에서 답이 끝난 뒤 5초 동안 자동으로 이어서 듣습니다(직접 호출은 8초 대기). 이 옵션이나 호출어 대기가 꺼져 있어도 질문·확인 응답 뒤에는 자동으로 이어 듣고, 아무 말도 없으면 조용히 대기로 돌아갑니다."
-        })
-        listenCard.addView(HudTheme.divider(this))
-        voiceAck = switch("불렀을 때 말로 응답 (네, 보스.)") { on ->
-            Conversation.setVoiceAck(this, on)
-            Diagnostics.log(this, "· 호출 음성 응답: ${if (on) "켬" else "끔"}")
-        }.also(listenCard::addView)
-        listenCard.addView(note().apply {
-            text = "켜면 직접 불렀을 때 뽕 소리 대신 “${Conversation.VOICE_ACK_TEXT}”라고 짧게 답한 뒤 듣습니다(한 번 저장되면 지연·할당량 소모 없음). 끄면 짧은 신호음으로 알립니다."
-        })
-        listenCard.addView(HudTheme.divider(this))
-        sendAck = switch("전송 확인 말로 알리기 (전달했습니다.)") { on ->
-            Conversation.setSendAck(this, on)
-            Diagnostics.log(this, "· 전송 확인 음성: ${if (on) "켬" else "끔"}")
-        }.also(listenCard::addView)
-        listenCard.addView(note().apply {
-            text = "켜면 PC 서버 수신이 확인될 때 “${Conversation.SENT_ACK_TEXT}”라고 짧게 알립니다(전송이 4초 이상 지연되면 별도 안내). 끄면 짧은 확인음만 울립니다."
-        })
-        listenCard.addView(HudTheme.divider(this))
-        readBack = switch("보내기 전에 들은 말을 읽어 주기") { on ->
-            Conversation.setReadBack(this, on)
-            Diagnostics.log(this, "· 되읽기: ${if (on) "켬" else "끔"}")
-        }.also(listenCard::addView)
-        listenCard.addView(note().apply {
-            text = "끄면 들은 말은 화면에만 보이고 2초 뒤에 보냅니다. 켜면 기기 목소리로 읽어 드린 뒤 2초 뒤에 보냅니다. " +
-                "보내기 전에 코어를 한 번 더 누르거나 측면 버튼을 누르면 전송을 취소합니다."
-        })
-        column.addView(listenCard)
+    }
 
-        // 보고 모드
-        column.addView(HudTheme.sectionHeader(this, "WATCH", "보고 모드"))
-        val watchCard = HudTheme.card(this)
-        watch = switch("세션이 끝나면 소리로 알리기") { on ->
-            if (!on) Watch.stop(this)
-            else if (!Watch.start(this)) Diagnostics.log(this, "· 보고 모드: 연결이 설정되지 않음")
-            render()
-        }.also(watchCard::addView)
-        watchCard.addView(note().apply { text = "PC 의 세션이 일을 마치거나 확인을 기다리면 알려 드립니다. 알림창에서도 끌 수 있습니다." })
-        watchCard.addView(HudTheme.divider(this))
-        watchSummary = switch("완료 시 마지막 응답 요약해 읽기") { on ->
-            Watch.setSummary(this, on)
-            Diagnostics.log(this, "· 보고 완료 요약: ${if (on) "켬" else "끔"}")
-        }.also(watchCard::addView)
-        watchCard.addView(note().apply {
-            text = "켜면 다른 세션에서 응답이 왔을 때 세션 이름에 이어 마지막 응답을 Gemini Flash Lite 로 1~2문장 요약해 읽어 드립니다(키가 없거나 실패하면 앞부분만 짧게 발췌). 끄면 응답 도착 여부만 알립니다."
-        })
-        watchCard.addView(HudTheme.divider(this))
-        watchFollowUp = switch("질문·확인 보고 뒤 이어서 듣기") { on ->
-            Watch.setFollowUpOnQuestion(this, on)
-            Diagnostics.log(this, "· 보고 질문 이어 듣기: ${if (on) "켬" else "끔"}")
-        }.also(watchCard::addView)
-        watchCard.addView(note().apply {
-            text = "켜면 보고 알림이 질문·확인으로 끝나거나 세션이 확인을 기다릴 때, 대기 중인 다른 보고보다 먼저 5초 동안 자동으로 이어서 듣습니다(화면이 꺼져 있거나 블루투스 연결 시에도 동작하며, ‘답이 끝나면 이어서 듣기’와 독립적으로 동작)."
-        })
-        column.addView(watchCard)
+    /** Android 15 까지의 뒤로. 16 부터는 [backCallback] 으로만 온다. */
+    @Deprecated("Deprecated in Java")
+    override fun onBackPressed() {
+        @Suppress("DEPRECATION")
+        if (current != null) show(null) else super.onBackPressed()
+    }
 
-        // 화면
-        column.addView(HudTheme.sectionHeader(this, "DISPLAY", "화면"))
-        val displayCard = HudTheme.card(this)
-        keepHudAwake = switch("메인 화면 켜짐 유지") { on ->
-            Hud.setAlwaysKeepScreenOn(this, on)
-            Diagnostics.log(this, "· 메인 화면 켜짐 유지: ${if (on) "켬" else "끔"}")
-        }.also(displayCard::addView)
-        displayCard.addView(note().apply {
-            text = "켜면 메인 HUD 화면이 떠 있는 동안에만 화면이 자동으로 꺼지지 않습니다. 앱을 내리거나 다른 앱으로 전환하면 즉시 원래대로 꺼지며, 메인 화면 상단 AWAKE 버튼에서도 바로 켜고 끌 수 있습니다."
-        })
-        column.addView(displayCard)
-
-        // 진단
-        column.addView(HudTheme.sectionHeader(this, "DIAGNOSTICS", "진단"))
-        val diagCard = HudTheme.card(this)
-        diagCard.addView(note().apply { text = "실시간 로그, 부를 속삭 선택, 마이크 점검과 시험 도구를 엽니다." })
-        diagCard.addView(
-            HudTheme.button(this, "진단과 시험 도구") { startActivity(Intent(this, DiagnosticsActivity::class.java)) },
-            LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = px(10) },
-        )
-        column.addView(diagCard)
-
-        column.addView(TextView(this).apply {
-            val ver = runCatching { packageManager.getPackageInfo(packageName, 0).versionName }.getOrNull() ?: "?"
-            text = "JARVIS  v$ver"
-            textSize = 11f
-            typeface = Typeface.MONOSPACE
-            letterSpacing = 0.2f
-            gravity = Gravity.CENTER
-            setTextColor(HudColors.alpha(HudColors.DIM, 0.7f))
-            setPadding(0, px(22), 0, px(4))
-        })
-
-        val scroll = ScrollView(this).apply {
-            addView(column)
-            clipToPadding = false
-            isVerticalScrollBarEnabled = false
-        }
-        val root = FrameLayout(this).apply {
-            background = HudBackdrop(dp)
-            addView(scroll, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
-            setOnApplyWindowInsetsListener { _, insets ->
-                val bars = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
-                scroll.setPadding(bars.left, bars.top, bars.right, bars.bottom)
-                insets
-            }
-        }
-        setContentView(root)
-        if (savedInstanceState == null && intent.getBooleanExtra(ASK_LINK, false)) askLink()
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        current?.let { outState.putString(PAGE, it.name) }
     }
 
     override fun onResume() {
@@ -588,7 +740,7 @@ class SettingsActivity : Activity() {
         val th = WakeWord.threshold(this)
         wakeThresholdLabel.text = thresholdText(th)
         wakeThresholdBar.progress = ((th - WakeWordDetector.MIN_THRESHOLD) / WakeWordDetector.THRESHOLD_STEP).roundToInt().coerceIn(0, wakeThresholdBar.max)
-        wakeMeterRow.visibility = if (WakeWord.isEnabled(this)) android.view.View.VISIBLE else android.view.View.GONE
+        wakeMeterRow.visibility = if (WakeWord.isEnabled(this)) View.VISIBLE else View.GONE
         if (WakeWord.isEnabled(this)) updateScoreMeter(WakeWord.lastScore)
         followUp.isChecked = Conversation.followUp(this)
         voiceAck.isChecked = Conversation.voiceAck(this)
@@ -599,7 +751,18 @@ class SettingsActivity : Activity() {
         watchSummary.isChecked = Watch.summary(this)
         watchFollowUp.isChecked = Watch.followUpOnQuestion(this)
         keepHudAwake.isChecked = Hud.alwaysKeepScreenOn(this)
+        renderSummaries()
         rendering = false
+    }
+
+    private fun renderSummaries() {
+        fun now(page: SettingsPage, text: String) { summaries[page]?.text = text }
+        now(SettingsPage.WAKE, SettingsSummary.wake(WakeWord.isEnabled(this), WakeWord.model(this), WakeWord.mode(this), WakeWord.cleaning(this)))
+        now(SettingsPage.TALK, SettingsSummary.talk(Conversation.followUp(this), Conversation.voiceAck(this), Conversation.sendAck(this), Conversation.readBack(this)))
+        now(SettingsPage.BLUETOOTH, SettingsSummary.bluetooth(WakeWord.bluetoothMic(this), WakeWord.bluetoothExcludedDeviceSet(this).size))
+        now(SettingsPage.VOICE, SettingsSummary.voice(if (GeminiVoice.isOn(this)) GeminiVoice.preset(this).label else null, Speaker.audioFocusMode(this)))
+        now(SettingsPage.WATCH, SettingsSummary.watch(Watch.isOn(this), Watch.summary(this), Watch.followUpOnQuestion(this)))
+        now(SettingsPage.LINK, SettingsSummary.link(AgentWorld.load(this)?.host, AgentWorld.targetSession(this)))
     }
 
     /** 이어폰 호출어 대기에서 SCO 마이크를 잡지 않을 블루투스 기기 목록을 편집한다(예: EV6 등 차량 블루투스). */
@@ -645,6 +808,8 @@ class SettingsActivity : Activity() {
 
     /** 열쇠가 붙은 주소를 사용자가 직접 붙여넣는다. 열쇠는 로그에 남기지 않는다. */
     private fun askLink() {
+        // 저장한 뒤 시험 결과가 보이는 곳에서 묻는다.
+        show(SettingsPage.LINK)
         val input = EditText(this).apply {
             hint = "https://…:4780/#k=…"
             // 자판이 이 글을 배우거나 추천에 띄우지 않게 한다.
@@ -916,6 +1081,7 @@ class SettingsActivity : Activity() {
 
     companion object {
         const val ASK_LINK = "askLink"
+        private const val PAGE = "page"
         private const val MIC_SAMPLE_LABEL = "마이크 소리 녹음해 보기 (${MicSample.SECONDS}초)"
         private val TWIN_EFFORT_OPTIONS = listOf(
             "low" to "low",
