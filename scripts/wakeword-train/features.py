@@ -53,7 +53,8 @@ def parquet_audio(names, lo=0.0, hi=1.0):
             if start >= last:
                 break
             for a in b.column(0).slice(max(0, first - start), min(at, last) - max(start, first)).to_pylist():
-                x, sr = sf.read(io.BytesIO(a["bytes"]), dtype="float32")
+                x, sr = sf.read(io.BytesIO(a["bytes"]), dtype="float32", always_2d=True)
+                x = x.mean(1)  # 스테레오가 섞인 자료가 있다
                 if sr != S.SR:
                     x = resample_poly(x, S.SR, sr)
                 yield (x * 32767).astype(np.int16)
