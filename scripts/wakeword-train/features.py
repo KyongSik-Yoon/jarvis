@@ -1,8 +1,10 @@
 """학습용 특징을 만든다: 호출어·헷갈리는 말·한국어 실제 말·음악·소음을 여러 모양으로 망가뜨려 넣는다.
 
-사용: python features.py <작업 폴더> [more|voice]   (clips/ noise/ musan_x/ dl/ 가 있어야 한다)
+사용: python features.py <작업 폴더> [more|voice|me]   (clips/ noise/ musan_x/ dl/ 가 있어야 한다)
 more 는 두 번째 학습에 더 넣는 아닌 말만 만든다: YODAS 한국어(yodas_x/), AMI 회의(dl/ami_*.parquet), zeroth 나머지.
 voice 는 세 번째 학습용으로, 같은 말을 여러 사람·말투로 바꿔(sound.revoice) *_voice 에 만든다.
+me 는 네 번째 학습용으로, me/*.wav(앱의 "마이크 소리 녹음"으로 호출어만 부른 실제 목소리)를 녹음마다 따로
+pos_me_* / neg_me_* 에 만들고, 만든 목소리에 달리는 차 소음을 크게 섞은 *_drive 도 만든다. 녹음은 저장소에 넣지 않는다.
 시험에 쓸 것(DEMAND 뒤 100초, MUSAN·YODAS 이름 해시 10%, zeroth·FLEURS test)은 여기서 절대 쓰지 않는다.
 """
 import glob
@@ -14,7 +16,7 @@ import zlib
 from concurrent.futures import ProcessPoolExecutor
 
 import numpy as np
-from scipy.signal import resample_poly
+from scipy.signal import butter, resample_poly, sosfiltfilt
 
 import sound as S
 
@@ -101,9 +103,21 @@ def background(rng, n, kinds=("car", "car", "place", "noise", "music", "music", 
     return out[:n] + rng.standard_normal(n)
 
 
-def spoil(x, rng, clean=0.12):
-    """마이크에 들어오기까지 생길 수 있는 일들을 무작위로 겪게 한다."""
+def road(rng, n):
+    """달리는 차 소음. 녹음이 하나뿐이라 빠르기(소리 높이)와 음색을 바꿔 여러 차·여러 속도처럼 쓴다."""
+    src = bank()["car"][0]
+    up = int(rng.integers(80, 126))
+    m = n * 100 // up + 200
+    i = rng.integers(0, len(src) - m)
+    return S.tilt(resample_poly(src[i : i + m].astype(np.float64), up, 100)[:n], rng)
+
+
+def spoil(x, rng, clean=0.12, drive=0.0):
+    """마이크에 들어오기까지 생길 수 있는 일들을 무작위로 겪게 한다. [drive] 는 달리는 차 소음을 크게 섞을 확률."""
     level = S.voice_level(x)
+    if rng.random() < drive:
+        x = S.mix(x, road(rng, len(x)), rng.uniform(-3, 13), level)
+        clean = 0.6
     if rng.random() > clean:
         if rng.random() < 0.4:
             x = S.tilt(x, rng)
@@ -125,6 +139,8 @@ def spoil(x, rng, clean=0.12):
 def clip_job(job):
     """짧은 말 하나를 2.8초 창 끝쪽에 놓고 망가뜨린다."""
     out, files, times, split, seed, tail, drop, *voice = job
+    drive = 1.0 if out.endswith("_drive") else 0.0
+    voice = voice and voice[0]
     rng = np.random.default_rng(seed)
     specs = []
     for f in files:
@@ -146,7 +162,7 @@ def clip_job(job):
                     gap = n - end - len(x) - int(rng.uniform(0.02, 0.4) * S.SR)
                     if gap > 4000:
                         y[:gap] += background(rng, gap, ("talk",)) * rng.uniform(0.3, 1.2)
-                specs.append(S.features(spoil(y, rng))[-205:])
+                specs.append(S.features(spoil(y, rng, drive=drive))[-205:])
     return save(out, split, specs, seed)
 
 
@@ -171,9 +187,74 @@ def long_job(job):
                 continue
             if voice:  # 다시 만든 소리 티만 듣고 호출어로 배우지 않게, 실제 말도 같은 길을 거친다
                 y = S.revoice(S.voice_parts(y), rng)
-            y = spoil(y, rng) if rng.random() < spoiled else y * np.exp(rng.uniform(np.log(0.1), np.log(3)))
+            y = spoil(y, rng, drive=float(out.endswith("_drive"))) if rng.random() < spoiled else y * np.exp(rng.uniform(np.log(0.1), np.log(3)))
             specs.append(S.features(y)[40:])
     return save(out, split, [s for s in specs if len(s) >= 160], seed)
+
+
+def calls(path):
+    """호출어만 여러 번 부른 녹음에서 한 번 한 번의 시작·끝(초)을 찾는다."""
+    x = wav(path, 0, 60).astype(np.float64)
+    y = sosfiltfilt(butter(4, 200, "highpass", fs=S.SR, output="sos"), x)
+    n = S.SR // 20
+    r = np.array([S.rms(y[i : i + n]) for i in range(0, len(y) - n, n)])
+    on, seg = r > max(min(np.percentile(r, 20) * 4, r.max() * 0.3), r.max() * 0.12), []
+    for i in np.flatnonzero(on):
+        if seg and i - seg[-1][1] <= 8:
+            seg[-1][1] = i
+        else:
+            seg.append([i, i])
+    return x, [(a * 0.05, (b + 1) * 0.05) for a, b in seg if b - a >= 6]
+
+
+def me_job(job):
+    """실제 목소리 녹음 하나로 정답과, 같은 목소리·같은 마이크인데 호출어가 아닌 오답을 만든다."""
+    path, times, seed = job
+    rng = np.random.default_rng(seed)
+    x, seg = calls(path)
+    name, n = os.path.basename(path)[:-4], int(2.8 * S.SR)
+    pos, neg = [], []
+    fade = np.linspace(0, 1, 320)
+
+    def window(c, tail):
+        c = c.copy()
+        c[:320] *= fade
+        c[-320:] *= fade[::-1]
+        c = c[-int(2.4 * S.SR) :]
+        end, y = int(rng.uniform(*tail) * S.SR), np.zeros(n)
+        y[n - end - len(c) : n - end] = c
+        return S.features(spoil(y, rng, clean=0.3, drive=0.5))[-205:]
+
+    for a, b in seg:
+        c = x[int(max(0, a - 0.08) * S.SR) : int((b + 0.22) * S.SR)]
+        mid, parts = int((0.08 + 0.27) * S.SR), S.voice_parts(c)  # 헤이 | 자비스
+        for k in range(times):
+            v = S.revoice(parts, rng) if k % 3 == 0 else resample_poly(c, int(rng.integers(88, 115)), 100)
+            pos.append(window(v, (0.0, 0.12)))
+        for k in range(times // 3):  # 통째로 같은 목소리지만 호출어가 아닌 것
+            hey, rest = c[:mid], c[mid:]
+            half = len(rest) // 2
+            v = [np.concatenate([hey, hey]), c[::-1], np.concatenate([rest[half:], hey]), np.concatenate([rest[half:], rest[:half]])][k % 4]
+            neg.append(window(resample_poly(v, int(rng.integers(88, 115)), 100), (0.0, 0.4)))
+    save(f"neg_me_{name}", "training", neg, seed)
+    return save(f"pos_me_{name}", "training", pos, seed)
+
+
+def me_jobs():
+    js, seed = [], 12000
+    for p in sorted(glob.glob(f"{W}/me/*.wav")):
+        for _ in range(3):
+            js.append((me_job, (p, 70, seed)))
+            seed += 1
+    for name, times, tail, dst in [("tr_jarvis", 5, (0.02, 0.22), "pos_jarvis_drive"), ("tr_hey", 5, (0.02, 0.22), "pos_hey_drive"), ("tr_confuse", 3, (0.0, 0.5), "neg_confuse_drive")]:
+        for i, f in enumerate(sorted(glob.glob(f"{W}/clips/{name}-*.npz"))):
+            js.append((clip_job, (dst, [f], times, "validation" if i % 12 == 5 else "training", seed, tail, (), False)))
+            seed += 1
+    files = yodas(False)
+    for k in range(24):
+        js.append((long_job, ("neg_korean_drive", "parquet", (["zeroth_tr0.parquet"], 0.1 + k * 0.0375, 0.1 + (k + 1) * 0.0375), "training", seed + k, 1.0)))
+        js.append((long_job, ("neg_yodas_drive", "long", files[k:48:24], "training", seed + 50 + k, 1.0)))
+    return js
 
 
 def save(out, split, specs, seed):
@@ -254,7 +335,7 @@ def run(j):
 if __name__ == "__main__":
     total = {}
     with ProcessPoolExecutor(int(os.environ.get("JOBS", "12"))) as ex:
-        for out, split, n, hours in ex.map(run, {"more": more_jobs, "voice": voice_jobs}.get(sys.argv[-1], jobs)()):
+        for out, split, n, hours in ex.map(run, {"more": more_jobs, "voice": voice_jobs, "me": me_jobs}.get(sys.argv[-1], jobs)()):
             a = total.setdefault((out, split), [0, 0.0])
             a[0] += n
             a[1] += hours
