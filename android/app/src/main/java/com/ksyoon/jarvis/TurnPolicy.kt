@@ -21,6 +21,8 @@ object TurnPolicy {
         START,
         /** 듣기·호출 응답·전송 대기·말하기 중: 코어를 한 번 더 누르면 즉시 취소한다. */
         CANCEL,
+        /** 방금 코어로 말을 끊었다: 남은 소리를 듣고 한 번 더 누른 것이므로 듣기를 시작하지 않는다. */
+        ALREADY_STOPPED,
         /** 이미 전송 중: 되돌릴 수 없으므로 무시한다. */
         IGNORE,
     }
@@ -91,17 +93,28 @@ object TurnPolicy {
         quiet: Boolean,
     ): Boolean = sending && !sent && !stopped && !quiet
 
-    /** HUD·오버레이 코어를 터치했을 때의 동작을 결정한다. */
+    /**
+     * HUD·오버레이 코어를 터치했을 때의 동작을 결정한다.
+     * [sinceSpeechCutMs] 는 코어로 말을 끊은 뒤 지난 시간(끊은 적이 없으면 음수). 블루투스는 이미 보낸 소리가
+     * 끊은 뒤에도 잠깐 나오므로, 그동안의 터치는 "다시 부르기"가 아니라 "그만"으로 읽는다.
+     */
     fun coreTapAction(
         listening: Boolean,
         ackPending: Boolean,
         userTurn: UserTurn,
         speakerBusy: Boolean,
+        sinceSpeechCutMs: Long = -1L,
+        bluetoothAudio: Boolean = false,
     ): CoreTapAction = when {
         userTurn == UserTurn.SENDING -> CoreTapAction.IGNORE
         listening || ackPending || userTurn == UserTurn.CONFIRMING || speakerBusy -> CoreTapAction.CANCEL
+        sinceSpeechCutMs in 0 until (if (bluetoothAudio) CUT_TAIL_BLUETOOTH_MS else CUT_TAIL_SPEAKER_MS) -> CoreTapAction.ALREADY_STOPPED
         else -> CoreTapAction.START
     }
+
+    /** 말을 끊은 뒤에도 소리가 남아 들릴 수 있는 시간. */
+    const val CUT_TAIL_BLUETOOTH_MS = 1_500L
+    const val CUT_TAIL_SPEAKER_MS = 500L
 
     private val ALWAYS_HANDS_FREE_TRIGGERS = setOf(
         "voice-command",

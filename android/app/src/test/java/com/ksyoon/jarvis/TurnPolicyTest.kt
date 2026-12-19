@@ -209,6 +209,22 @@ class TurnPolicyTest {
     }
 
     @Test
+    fun 말을_끊은_직후의_터치는_다시_부르기가_아니다() {
+        fun tap(sinceCut: Long, bluetooth: Boolean, speaking: Boolean = false) = TurnPolicy.coreTapAction(
+            listening = false, ackPending = false, userTurn = UserTurn.NONE, speakerBusy = speaking,
+            sinceSpeechCutMs = sinceCut, bluetoothAudio = bluetooth,
+        )
+        // 블루투스는 이미 보낸 소리가 더 오래 남는다.
+        assertEquals(TurnPolicy.CoreTapAction.ALREADY_STOPPED, tap(1_000, bluetooth = true))
+        assertEquals(TurnPolicy.CoreTapAction.START, tap(1_000, bluetooth = false))
+        assertEquals(TurnPolicy.CoreTapAction.ALREADY_STOPPED, tap(200, bluetooth = false))
+        assertEquals(TurnPolicy.CoreTapAction.START, tap(1_500, bluetooth = true))
+        assertEquals(TurnPolicy.CoreTapAction.START, tap(-1, bluetooth = true))
+        // 그새 다른 말이 시작됐으면 그 말도 끊는다.
+        assertEquals(TurnPolicy.CoreTapAction.CANCEL, tap(300, bluetooth = true, speaking = true))
+    }
+
+    @Test
     fun 보고_알림은_이어듣기_사용자차례_답대기_말하기_중에_모두_보류하고_완전_유휴에만_재생한다() {
         fun defer(
             listening: Boolean = false,

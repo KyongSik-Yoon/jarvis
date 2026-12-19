@@ -106,7 +106,7 @@ class JarvisSessionService : VoiceInteractionSessionService() {
  * (들은 말 → 전송 대기 → 보내기 → 답 읽기) 떠 있다가, 대기 상태가 [LINGER_MS] 이어지면 스스로 내려간다.
  *
  * - 카드 밖은 밑의 앱이 그대로 받는다([onComputeInsets]): 답을 오래 기다리는 동안에도 폰을 쓸 수 있게.
- * - 코어를 누르면 측면 버튼을 다시 누른 것과 같다(그만 듣기, 보내기 직전이면 취소하고 다시 듣기, 말하는 중이면 끊고 듣기).
+ * - 코어를 누르면 하던 것(듣기, 보내기 직전, 말하기)을 끊고 대기로 간다. 대기 중이면 듣기를 시작한다([Conversation.tapCore]).
  * - 카드의 다른 곳을 누르면 카드만 내려간다. 소리와 동작은 그대로 이어진다.
  */
 class JarvisSession(context: Context) : VoiceInteractionSession(context) {

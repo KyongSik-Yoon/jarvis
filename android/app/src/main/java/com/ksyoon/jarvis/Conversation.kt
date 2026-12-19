@@ -115,6 +115,12 @@ object Conversation {
     /** HUD 하단 세션 직접 터치 낭독의 비동기 요약 상태 및 세대(재터치·취소 시 무효화). */
     private var summarizingSessionRead = false
     private var readSessionGen = 0
+
+    /** 코어를 눌러 말을 끊은 시각([TurnPolicy.coreTapAction]). */
+    private var speechCutAt = 0L
+
+    /** 코어로 말을 끊어 조용히 대기하는 중. 사용자가 새로 말하거나 새 보고가 올 때까지 밀린 보고를 시작하지 않는다. */
+    private var hushed = false
     private var postListenDrainScheduled = false
 
     /** 보내고 답을 기다리는 턴들. */
@@ -242,13 +248,24 @@ object Conversation {
     /**
      * 화면(HUD·오버레이)의 코어를 터치했을 때의 동작.
      * 듣기·호출 응답·전송 대기·말하기 중이면 별도 버튼 없이 코어 재터치로 즉시 취소하고(true 반환),
+     * 말을 끊은 직후 남은 소리를 듣고 또 누른 것은 이미 끊은 것으로 친다(true 반환).
      * 대기 중이거나 답을 기다리는 중이면 듣기를 시작한다(false 반환).
      */
     fun tapCore(ctx: Context, source: String): Boolean {
         val app = ctx.applicationContext
-        return when (TurnPolicy.coreTapAction(Listener.listening, ackPending, mine, Speaker.busy)) {
+        val now = SystemClock.elapsedRealtime()
+        val sinceCut = if (speechCutAt > 0L) now - speechCutAt else -1L
+        val speaking = Speaker.busy
+        return when (TurnPolicy.coreTapAction(Listener.listening, ackPending, mine, speaking, sinceCut, bluetoothAudioConnected(app))) {
             TurnPolicy.CoreTapAction.CANCEL -> {
+                if (speaking) speechCutAt = now
+                // 안내나 답을 그만 듣겠다는 뜻이다: 밀린 다음 안내를 이어 읽지 않고 대기로 간다.
+                if (speaking && !ackPending && !Listener.listening && mine == Mine.NONE) hushed = true
                 cancel(app, "$source-core-cancel")
+                true
+            }
+            TurnPolicy.CoreTapAction.ALREADY_STOPPED -> {
+                Diagnostics.log(app, "· 방금 말을 끊음 — 대기 유지 (trigger=$source, $sinceCut ms)")
                 true
             }
             TurnPolicy.CoreTapAction.IGNORE -> {
@@ -397,6 +414,7 @@ object Conversation {
 
     /** 속삭이 받아쓴 말이 왔다. */
     fun heard(ctx: Context, text: String) {
+        hushed = false
         val app = ctx.applicationContext
         val link = AgentWorld.load(app)
         val quiet = Diagnostics.quiet
@@ -505,6 +523,7 @@ object Conversation {
     fun announceNotices(ctx: Context, notices: List<Notice>) {
         if (notices.isEmpty()) return
         val app = ctx.applicationContext
+        hushed = false
         val before = pendingAnnouncements.size
         pendingAnnouncements.enqueue(notices)
         val defer = shouldDeferAnnouncement()
@@ -592,6 +611,11 @@ object Conversation {
     /** 대화·이어 듣기·말하기·외부 오디오 점유가 모두 끝난 유휴 상태일 때 대기 중인 보고 알림을 큐에서 한 건 꺼내(필요 시 요약 후) 읽는다. */
     private fun drainAnnouncements(app: Context) {
         if (summarizingAnnouncement || pendingAnnouncements.isEmpty) {
+            keepAwake(app)
+            return
+        }
+        if (hushed) {
+            Diagnostics.log(app, "· 말을 끊어 밀린 보고 ${pendingAnnouncements.size}건은 다음 차례에 읽음")
             keepAwake(app)
             return
         }
