@@ -74,10 +74,10 @@ def negative(job):
         from mmap_ninja.ragged import RaggedMmap
 
         m = RaggedMmap(arg[0])
-        feats = [np.asarray(m[i]) for i in range(arg[1], len(m), arg[2])]
+        feats = [np.asarray(m[arg[1]])]
         feats = [f if np.issubdtype(f.dtype, np.integer) else np.round(f / 0.0390625).astype(np.uint16) for f in feats]
     else:
-        it = {"parquet": lambda: F.parquet_audio(*arg), "wav": lambda: (F.wav(p, 0, 120) for p in arg), "clips": lambda: clips(arg)}[kind]()
+        it = {"parquet": lambda: F.parquet_audio(*arg), "wav": lambda: (F.wav(p, start, 120) for p, start in arg), "clips": lambda: clips(arg)}[kind]()
         feats = [S.features(np.concatenate([np.zeros(4800), x.astype(float)])) for x in it]
     feat = np.concatenate(feats)
     out = {}
@@ -122,15 +122,17 @@ def kss():
 
 
 if __name__ == "__main__":
+    from mmap_ninja.ragged import RaggedMmap
+
     sets = {**{n: clips(sorted(glob.glob(f"{W}/clips/{n}-*.npz"))) for n in ("te_jarvis", "te_hey", "te_hey_en")}, **kss()}
     pos = [(label, c, i, a) for label, n in POSITIVE.items() for c in CONDITIONS for i, a in enumerate(sets[n])]
     neg = [("헷갈리는 말", "clips", sorted(glob.glob(f"{W}/clips/te_confuse-*.npz"))), ("일상 대화(만든 목소리)", "clips", sorted(glob.glob(f"{W}/clips/te_talk-*.npz")))]
     for f in ("zeroth_test", "fleurs_test"):
         neg += [("한국어 실제 말", "parquet", ([f"{f}.parquet"], k / 4, (k + 1) / 4)) for k in range(4)]
     for m in glob.glob(f"{W}/neg/dinner_party_eval/*/*_mmap"):
-        neg += [("여럿이 떠드는 모임", "mmap", (m, k, 8)) for k in range(8)]
-    neg.append(("여러 장소 소음", "wav", sorted(glob.glob(f"{W}/noise/demand/*/ch01.wav"))))
-    held = [p for p in sorted(glob.glob(f"{W}/musan_x/musan/*/**/*.wav", recursive=True)) if F.held_out(p)]
+        neg += [("여럿이 떠드는 모임", "mmap", (m, i)) for i in range(len(RaggedMmap(m)))]
+    neg.append(("여러 장소 소음", "wav", [(p, 200) for p in sorted(glob.glob(f"{W}/noise/demand/*/ch01.wav"))]))  # 앞 200초는 학습에 썼다
+    held = [(p, 0) for p in sorted(glob.glob(f"{W}/musan_x/musan/*/**/*.wav", recursive=True)) if F.held_out(p)]
     neg += [("음악·영어 말·소음", "wav", held[i::8]) for i in range(8) if held]
 
     P, N = {}, {}
