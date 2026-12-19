@@ -84,7 +84,7 @@
             android:exported="false"
             android:foregroundServiceType="microphone" />
 
-        <!-- 호출어("헤이 자비스") 상시 감지 서비스. 사용자가 설정에서 켰을 때만 돈다. -->
+        <!-- 호출어("자비스") 상시 감지 서비스. 사용자가 설정에서 켰을 때만 돈다. -->
         <service
             android:name=".WakeWordService"
             android:exported="false"

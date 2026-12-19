@@ -29,7 +29,7 @@ import android.os.PowerManager
 import android.os.SystemClock
 
 /**
- * "헤이 자비스" 호출어 상시 감지 서비스(microWakeWord v2).
+ * "자비스" 호출어 상시 감지 서비스(microWakeWord v2, 모델은 [WakeWordModel] 중에서 고른다).
  *
  * - 사용자가 설정에서 켰을 때만 마이크 포그라운드 서비스로 동작한다(알림창에서 즉시 끌 수 있다).
  * - 대기 모드([WakeWordMode])에 따라 화면 꺼짐·배터리 상태에서 AudioRecord 와 WakeLock 을 즉시 놓아 대기 소모를 0 으로 줄인다.
@@ -46,6 +46,7 @@ class WakeWordService : Service() {
     @Volatile private var screenOn = true
     @Volatile private var charging = false
     @Volatile private var mode = WakeWordMode.SCREEN_OR_CHARGING
+    @Volatile private var model = WakeWordModel.ENGLISH
     @Volatile private var bluetoothOption = false
     @Volatile private var excludedBluetoothDevices: Set<String> = emptySet()
     @Volatile private var bluetoothConnected = false
@@ -60,7 +61,6 @@ class WakeWordService : Service() {
     private var audioManager: AudioManager? = null
     private var detector = WakeWordDetector()
     private var worker: Thread? = null
-    private var engine: WakeWordEngine? = null
     private var wakeLock: PowerManager.WakeLock? = null
     private var receiverRegistered = false
     private var audioCallbacksRegistered = false
@@ -164,6 +164,7 @@ class WakeWordService : Service() {
         mode = WakeWord.mode(this)
         bluetoothOption = WakeWord.bluetoothMic(this)
         excludedBluetoothDevices = WakeWord.bluetoothExcludedDeviceSet(this)
+        model = WakeWord.model(this)
         detector.threshold = WakeWord.threshold(this)
         refreshAudioState()
         if (running) updateNotification()
@@ -278,6 +279,7 @@ class WakeWordService : Service() {
         mode = WakeWord.mode(this)
         bluetoothOption = WakeWord.bluetoothMic(this)
         excludedBluetoothDevices = WakeWord.bluetoothExcludedDeviceSet(this)
+        model = WakeWord.model(this)
         detector = WakeWordDetector(threshold = WakeWord.threshold(this))
         audioManager = getSystemService(AudioManager::class.java)
         screenOn = getSystemService(PowerManager::class.java).isInteractive
@@ -319,7 +321,7 @@ class WakeWordService : Service() {
         }
         Diagnostics.log(
             this,
-            "· 호출어 대기 시작 (microWakeWord v2: hey_jarvis+vad, 모드=${mode.label}, 임계값=${"%.2f".format(detector.threshold)}, 이어폰=${if (bluetoothOption) "켬" else "끔"})",
+            "· 호출어 대기 시작 (microWakeWord v2: ${model.key}+vad, 모드=${mode.label}, 임계값=${"%.2f".format(detector.threshold)}, 이어폰=${if (bluetoothOption) "켬" else "끔"})",
         )
         worker = Thread({ loop() }, "jarvis-wakeword").apply {
             isDaemon = true
@@ -336,7 +338,7 @@ class WakeWordService : Service() {
     private fun buildNotification(): Notification {
         val bt = bluetoothActive
         val title = if (bt) "자비스 호출어 대기 (이어폰)" else "자비스 호출어 대기 (${mode.label})"
-        val sub = if (bt) "“헤이 자비스” · 음악이 시작되면 자동으로 일반 음질로 돌아갑니다" else "“헤이 자비스” · ${mode.note}"
+        val sub = "“${model.phrase}” · ${if (bt) "음악이 시작되면 자동으로 일반 음질로 돌아갑니다" else mode.note}"
         return Notification.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.ic_stat_jarvis)
             .setContentTitle(title)
@@ -405,24 +407,33 @@ class WakeWordService : Service() {
         }
     }
 
-    private fun loop() {
-        val app = applicationContext
-        val eng = try {
-            val wakeBytes = assets.open("wakeword/hey_jarvis.tflite").use { it.readBytes() }
-            val vadBytes = runCatching { assets.open("wakeword/vad.tflite").use { it.readBytes() } }.getOrNull()
-            WakeWordEngine(
-                wakeModelBytes = wakeBytes,
-                vadModelBytes = vadBytes,
-            )
-        } catch (e: Exception) {
-            Diagnostics.log(app, "· 호출어 모델 로드 실패: ${e.javaClass.simpleName}: ${e.message}")
+    /** [wanted] 모델을 연다. 한국어 모델이 열리지 않으면 호출어가 통째로 꺼지지 않게 기존 모델로 돌아간다. */
+    private fun openEngine(app: Context, wanted: WakeWordModel): WakeWordEngine? = try {
+        val wakeBytes = assets.open(wanted.asset).use { it.readBytes() }
+        val vadBytes = runCatching { assets.open("wakeword/vad.tflite").use { it.readBytes() } }.getOrNull()
+        WakeWordEngine(
+            wakeModelBytes = wakeBytes,
+            vadModelBytes = vadBytes,
+        )
+    } catch (e: Exception) {
+        Diagnostics.log(app, "· 호출어 모델 로드 실패 (${wanted.key}): ${e.javaClass.simpleName}: ${e.message}")
+        if (wanted == WakeWordModel.ENGLISH) {
             main.post {
                 WakeWord.setEnabled(app, false)
                 stopSelf()
             }
-            return
+            null
+        } else {
+            model = WakeWordModel.ENGLISH
+            WakeWord.setModel(app, WakeWordModel.ENGLISH)
+            openEngine(app, WakeWordModel.ENGLISH)
         }
-        engine = eng
+    }
+
+    private fun loop() {
+        val app = applicationContext
+        var eng = openEngine(app, model) ?: return
+        var loaded = model
         val buf = ShortArray(WakeWordEngine.CHUNK_SAMPLES)
         val minBuf = AudioRecord.getMinBufferSize(
             WakeWordEngine.SAMPLE_RATE,
@@ -431,6 +442,13 @@ class WakeWordService : Service() {
         ).coerceAtLeast(WakeWordEngine.CHUNK_SAMPLES * 4)
 
         while (active) {
+            if (model != loaded) {
+                runCatching { eng.close() }
+                eng = openEngine(app, model) ?: return
+                loaded = model
+                detector.reset()
+                Diagnostics.log(app, "· 호출어 모델 바꿈: ${loaded.key}, 임계값=${"%.2f".format(detector.threshold)}")
+            }
             if (paused || !shouldListen()) {
                 releaseRecorder()
                 eng.reset()
@@ -494,7 +512,7 @@ class WakeWordService : Service() {
                     },
                 )
                 var micChecked = false
-                while (active && !paused && shouldListen() && shouldUseBluetooth() == activeBluetoothRoute) {
+                while (active && !paused && shouldListen() && model == loaded && shouldUseBluetooth() == activeBluetoothRoute) {
                     val read = readFull(rec, buf)
                     if (read <= 0) break
                     val score = eng.process(buf)
@@ -508,7 +526,7 @@ class WakeWordService : Service() {
                         val fromBt = activeBluetoothRoute
                         Diagnostics.log(
                             app,
-                            "▶ 호출어 감지 (hey_jarvis, score=${"%.2f".format(score)}, vad=${"%.2f".format(eng.lastVadScore)}, 임계값=${"%.2f".format(detector.threshold)}, mic=${if (fromBt) "bt" else "builtin"})",
+                            "▶ 호출어 감지 (${loaded.key}, score=${"%.2f".format(score)}, vad=${"%.2f".format(eng.lastVadScore)}, 임계값=${"%.2f".format(detector.threshold)}, mic=${if (fromBt) "bt" else "builtin"})",
                         )
                         // 속삭과 마이크·블루투스 통신 장치가 겹치지 않게 AudioRecord 와 SCO 를 먼저 완전히 해제한다.
                         paused = true
@@ -526,7 +544,6 @@ class WakeWordService : Service() {
             }
         }
         runCatching { eng.close() }
-        engine = null
     }
 
     /** 요청이 아니라 OS 가 실제로 이어 준 마이크와, 다른 앱 때문에 무음으로 막혔는지를 남긴다. */
@@ -761,7 +778,7 @@ class WakeWordService : Service() {
     }
 }
 
-/** 호출어 대기 설정(기본 끔, 기본 대기 조건: 화면·충전, 기본 임계값: 0.97) 및 실시간 점수 관찰. */
+/** 호출어 대기 설정(기본 끔, 기본 대기 조건: 화면·충전, 기본 모델: 영어식) 및 실시간 점수 관찰. */
 object WakeWord {
     private const val PREFS = "wakeword"
     private val main = Handler(Looper.getMainLooper())
@@ -796,6 +813,13 @@ object WakeWord {
         WakeWordService.applySettings(ctx)
     }
 
+    fun model(ctx: Context): WakeWordModel = WakeWordModel.fromKey(prefs(ctx).getString("model", null))
+
+    fun setModel(ctx: Context, m: WakeWordModel) {
+        prefs(ctx).edit().putString("model", m.key).apply()
+        WakeWordService.applySettings(ctx)
+    }
+
     /** 블루투스 이어폰이 연결되고 음악이 꺼져 있을 때 이어폰 마이크로 호출어를 대기할지(기본 끔). */
     fun bluetoothMic(ctx: Context): Boolean = prefs(ctx).getBoolean("bluetooth_mic", false)
 
@@ -825,14 +849,13 @@ object WakeWord {
         dev?.productName?.toString()?.trim()?.takeIf { it.isNotEmpty() }
     }.getOrNull()
 
-    // 구 openWakeWord 임계값("threshold", 0.50)과 분리해 microWakeWord v2 기본값(0.97)이 깨지지 않게 한다.
-    fun threshold(ctx: Context): Float =
-        prefs(ctx).getFloat("mww_threshold", WakeWordDetector.DEFAULT_THRESHOLD)
-            .coerceIn(WakeWordDetector.MIN_THRESHOLD, WakeWordDetector.MAX_THRESHOLD)
+    /** 지금 고른 모델의 임계값. 구 openWakeWord 임계값("threshold", 0.50)과는 분리해 둔다. */
+    fun threshold(ctx: Context): Float = model(ctx).let { prefs(ctx).getFloat(it.thresholdPref, it.defaultThreshold) }
+        .coerceIn(WakeWordDetector.MIN_THRESHOLD, WakeWordDetector.MAX_THRESHOLD)
 
     fun setThreshold(ctx: Context, v: Float) {
         val clamped = v.coerceIn(WakeWordDetector.MIN_THRESHOLD, WakeWordDetector.MAX_THRESHOLD)
-        prefs(ctx).edit().putFloat("mww_threshold", clamped).apply()
+        prefs(ctx).edit().putFloat(model(ctx).thresholdPref, clamped).apply()
         WakeWordService.applySettings(ctx)
     }
 

@@ -14,6 +14,20 @@
 
 > ESPHome `micro_wake_word` Model Collection — Copyright 2024–2026 Open Home Foundation (https://www.openhomefoundation.org/). Licensed under the Apache License, Version 2.0 (trained `.tflite` weights and `.json` manifests included).
 
+### 직접 학습한 한국어 호출어 모델 (저장소에 포함)
+
+`android/app/src/main/assets/wakeword_ko/jarvis_ko.tflite` 는 이 저장소의 `scripts/wakeword-train/` 으로 학습했습니다. 학습 도구는 [`kahrendt/microWakeWord`](https://github.com/kahrendt/microWakeWord) (Apache License 2.0)이고, 아래 자료를 자르고 섞고 변형해 썼습니다. 자료 자체는 저장소와 APK 에 들어 있지 않습니다.
+
+| 자료 | 라이선스 | 쓰임 |
+| --- | --- | --- |
+| [Supertonic 3](https://huggingface.co/Supertone/supertonic-3) | OpenRAIL-M | 호출어와 헷갈리는 말의 합성 목소리 |
+| [Zeroth-Korean](https://huggingface.co/datasets/Bingsu/zeroth-korean) | CC BY 4.0 | 호출어가 아닌 한국어 말 |
+| [FLEURS](https://huggingface.co/datasets/google/fleurs) | CC BY 4.0 | 호출어가 아닌 한국어 말 |
+| [YODAS](https://huggingface.co/datasets/espnet/yodas2) | CC BY 4.0 | 호출어가 아닌 한국어 말 |
+| [AMI Meeting Corpus](https://huggingface.co/datasets/edinburghcstr/ami) | CC BY 4.0 | 여럿이 떠드는 회의 소리 |
+| [MUSAN](https://www.openslr.org/17/) | CC BY 4.0 | 음악·소음·말소리 |
+| [DEMAND](https://zenodo.org/records/1227121) | CC BY 4.0 | 차 안과 여러 장소 소음 |
+
 ## 2. 벤더링된 네이티브 오디오 전처리 소스
 
 `android/app/src/main/cpp/micro_frontend/third_party/`에는 [`rhasspy/pymicro-features`](https://github.com/rhasspy/pymicro-features)에서 가져온 아래 컴포넌트가 포함됩니다.

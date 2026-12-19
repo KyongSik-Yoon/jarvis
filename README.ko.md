@@ -44,7 +44,7 @@
 ## 무엇을 할 수 있나
 
 ### 핸즈프리 호출 & HUD 코어
-- **온디바이스 호출어 대기 (`microWakeWord v2`)**: LiteRT INT8(`hey_jarvis` + `vad`)과 C++ `micro_frontend`로 폰 안에서 *"헤이 자비스"*를 초저전력으로 감지합니다. 화면·충전·항상 절전 조건과 블루투스 이어폰 마이크 대기를 지원하며, **블루투스 제외 기기 목록**에 차량을 넣어 두면 차량 통화 모드(HFP) 전환을 원천 차단할 수 있습니다.
+- **온디바이스 호출어 대기 (`microWakeWord v2`)**: LiteRT INT8(`hey_jarvis` + `vad`)과 C++ `micro_frontend`로 폰 안에서 *"헤이 자비스"*를 초저전력으로 감지합니다. 설정에서 영어식 발음 모델과 한국어식 발음 모델(*"자비스"*만 불러도 됨) 중 하나를 고를 수 있습니다. 화면·충전·항상 절전 조건과 블루투스 이어폰 마이크 대기를 지원하며, **블루투스 제외 기기 목록**에 차량을 넣어 두면 차량 통화 모드(HFP) 전환을 원천 차단할 수 있습니다.
 - **다양한 호출 진입점**: Android 디지털 어시스턴트(`VoiceInteractionService`), 블루투스 이어폰 버튼(`ACTION_VOICE_COMMAND` / `ACTION_VOICE_SEARCH_HANDS_FREE`), 홈 화면 아이콘 길게 누르기 **App Shortcuts**(`보고 (켜짐/꺼짐)`, `호출 대기 (켜짐/꺼짐)`)를 지원합니다.
 - **안전한 취소와 전송 확인**: 호출 시 `"네, 보스."`로 응답하고, 2초 전송 유예 동안 HUD 코어를 한 번 더 터치하거나 `"취소"`·`"멈춰"`라고 말하면 즉시 중단합니다. Agent World 서버가 프롬프트를 받으면 `"전달했습니다."`로 확인해 주고, 지연·실패도 말로 안내합니다.
 
@@ -99,7 +99,7 @@ Jarvis는 아래 세 로컬 프로젝트가 하나로 맞물려 동작합니다.
 
 ### 1. 호출어 TFLite 모델 내려받기 (최초 1회)
 
-`microWakeWord v2` 공식 모델(`hey_jarvis.tflite`, `vad.tflite`, Apache 2.0)은 바이너리 분리를 위해 저장소에 포함하지 않았습니다. 빌드 전 내려받고 SHA-256을 검증하세요.
+`microWakeWord v2` 공식 모델(`hey_jarvis.tflite`, `vad.tflite`, Apache 2.0)은 바이너리 분리를 위해 저장소에 포함하지 않았습니다. 빌드 전 내려받고 SHA-256을 검증하세요. 직접 학습한 한국어 모델(`wakeword_ko/jarvis_ko.tflite`)은 저장소에 들어 있습니다.
 
 ```bash
 ./scripts/download-wakeword-models.sh
@@ -123,7 +123,8 @@ env -C android ./gradlew :app:assembleRelease :app:testReleaseUnitTest -Pabi=arm
 ├── resident/CLAUDE.md                 # PC 상주 음성 관제 세션(jarvis)용 시스템 프롬프트 템플릿
 ├── scripts/
 │   ├── download-wakeword-models.sh    # microWakeWord v2 TFLite 모델 다운로드 및 SHA-256 검증
-│   └── pair-qr.sh                     # Tailscale 연결 QR 생성 스크립트
+│   ├── pair-qr.sh                     # Tailscale 연결 QR 생성 스크립트
+│   └── wakeword-train/                # 한국어 호출어 모델 학습·비교 시험
 ├── LICENSE                            # MIT License (소스 코드)
 └── THIRD_PARTY_NOTICES.md             # 외부 라이브러리 및 microWakeWord v2 라이선스 고지
 ```

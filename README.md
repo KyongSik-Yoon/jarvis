@@ -44,7 +44,7 @@ Jarvis : "Yes, Boss."  ← context-aware closing ends follow-up cleanly (no awkw
 ## Features
 
 ### Hands-Free Invocation & HUD Core
-- **On-device wake word (`microWakeWord v2`)** — Listens locally for *"Hey Jarvis"* using ultra-light INT8 LiteRT models (`hey_jarvis` + `vad`) and native C++ `micro_frontend`, with configurable power modes (screen-on, charging, always-on), Bluetooth earbud mic support, and a per-device **Bluetooth exclusion list** so car head units don't get forced into call mode.
+- **On-device wake word (`microWakeWord v2`)** — Listens locally for *"Hey Jarvis"* using ultra-light INT8 LiteRT models (`hey_jarvis` + `vad`) and native C++ `micro_frontend`, with a choice of English- or Korean-pronunciation models (the latter also wakes on just *"자비스"*), configurable power modes (screen-on, charging, always-on), Bluetooth earbud mic support, and a per-device **Bluetooth exclusion list** so car head units don't get forced into call mode.
 - **Multiple entry points** — Android Digital Assistant (`VoiceInteractionService`), Bluetooth earbud voice button (`ACTION_VOICE_COMMAND` / `ACTION_VOICE_SEARCH_HANDS_FREE`), and launcher **App Shortcuts** (long-press the app icon to toggle **Watch** and **Wake** on/off with live state in the label).
 - **Safe cancel & delivery confirmation** — Speaks *"Yes, Boss."* on wake, gives a 2-second grace window before sending (tap the HUD core again or say *"cancel"* / *"stop"* to abort), confirms when Agent World receives your prompt, and announces delays or network failures verbally.
 
@@ -99,7 +99,7 @@ Every push to `main` builds a signed `arm64-v8a` Release APK via GitHub Actions 
 
 ### 1. Download microWakeWord v2 TFLite Models (one-time)
 
-Pretrained `microWakeWord v2` INT8 binaries (`hey_jarvis.tflite`, `vad.tflite`, Apache 2.0) are excluded from Git. Fetch and SHA-256 verify them before building:
+Pretrained `microWakeWord v2` INT8 binaries (`hey_jarvis.tflite`, `vad.tflite`, Apache 2.0) are excluded from Git. The Korean model trained in this repo (`wakeword_ko/jarvis_ko.tflite`) is checked in. Fetch and SHA-256 verify the pretrained ones before building:
 
 ```bash
 ./scripts/download-wakeword-models.sh
@@ -123,7 +123,8 @@ env -C android ./gradlew :app:assembleRelease :app:testReleaseUnitTest -Pabi=arm
 ├── resident/CLAUDE.md                 # System prompt template for the PC resident jarvis session
 ├── scripts/
 │   ├── download-wakeword-models.sh    # Downloads & SHA-256 verifies microWakeWord v2 TFLite models
-│   └── pair-qr.sh                     # Prints Tailscale pairing QR code for quick phone setup
+│   ├── pair-qr.sh                     # Prints Tailscale pairing QR code for quick phone setup
+│   └── wakeword-train/                # Trains and benchmarks the Korean wake word model
 ├── LICENSE                            # MIT License (source code)
 └── THIRD_PARTY_NOTICES.md             # Third-party libraries & microWakeWord v2 licenses
 ```

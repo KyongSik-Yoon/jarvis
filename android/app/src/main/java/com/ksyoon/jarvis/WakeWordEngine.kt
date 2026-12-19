@@ -18,6 +18,38 @@ enum class WakeWordMode(val key: String, val label: String, val note: String) {
     }
 }
 
+/**
+ * 고를 수 있는 호출어 모델. 입출력 모양이 같아 파일만 바꿔 끼운다.
+ * 점수가 나오는 버릇이 서로 달라 임계값은 모델마다 따로 저장한다([thresholdPref]).
+ */
+enum class WakeWordModel(
+    val key: String,
+    val label: String,
+    val asset: String,
+    val phrase: String,
+    val note: String,
+    val defaultThreshold: Float,
+    val thresholdPref: String,
+) {
+    ENGLISH(
+        "hey_jarvis", "영어식 (기존)", "wakeword/hey_jarvis.tflite", "헤이 자비스",
+        "영어 발음 “Hey Jarvis”로 배운 모델입니다. 엉뚱하게 깨는 일이 적지만 한국어 발음은 놓칠 수 있습니다.",
+        // 공식 esphome/micro-wake-word-models v2/hey_jarvis.json 의 probability_cutoff
+        0.97f, "mww_threshold",
+    ),
+    KOREAN(
+        "jarvis_ko", "한국어식 (새)", "wakeword_ko/jarvis_ko.tflite", "자비스",
+        "한국어 발음으로 배운 모델입니다. “자비스”만 불러도, “헤이 자비스”라고 불러도 깨어납니다. 비슷한 말에 더 자주 깰 수 있습니다.",
+        // 차에서 부른 녹음 41번 중 0.70 은 25번, 0.80 은 21번 알아듣고, 한국어 말 7.5시간에 잘못 깬 건 11번과 8번이다.
+        0.70f, "mww_threshold_ko",
+    ),
+    ;
+
+    companion object {
+        fun fromKey(key: String?): WakeWordModel = entries.firstOrNull { it.key == key } ?: ENGLISH
+    }
+}
+
 /** 호출어 마이크·웨이크락·블루투스 라우팅 제어 순수 정책(단위 테스트 가능). */
 object WakeWordPolicy {
     /** 쉼표·줄바꿈·세미콜론으로 구분된 블루투스 제외 기기 문자열을 정규화 집합으로 파싱한다(기본 비어 있음). */
@@ -167,7 +199,7 @@ class WakeWordMeter {
  * 호출어 감지 상태 판정(순수 로직): 워밍업 구간, VAD 통과 여부, 임계값, 쿨다운을 관리한다.
  */
 class WakeWordDetector(
-    @Volatile var threshold: Float = DEFAULT_THRESHOLD,
+    @Volatile var threshold: Float = WakeWordModel.ENGLISH.defaultThreshold,
     private val warmupUpdates: Int = WARMUP_UPDATES,
     private val cooldownMs: Long = DEFAULT_COOLDOWN_MS,
 ) {
@@ -195,8 +227,6 @@ class WakeWordDetector(
     }
 
     companion object {
-        // 공식 esphome/micro-wake-word-models v2/hey_jarvis.json 기준: probability_cutoff=0.97, sliding_window_size=5
-        const val DEFAULT_THRESHOLD = 0.97f
         const val MIN_THRESHOLD = 0.50f
         const val MAX_THRESHOLD = 0.99f
         const val THRESHOLD_STEP = 0.01f
@@ -345,7 +375,7 @@ class LiteRtStreamingModel(modelBytes: ByteArray) : StreamingTfliteModel {
  *
  * 16kHz 모노 16비트 PCM 을 480샘플(30ms) 단위로 받는다:
  * 1. `micro_frontend`(C++ JNI): 30ms 윈도우 / 10ms 스텝으로 40차원 INT8 피처 프레임 추출(통상 3프레임/30ms).
- * 2. `hey_jarvis.tflite` (51 KB INT8): 누적 [stride](3)프레임(`[1, 3, 40]`) → uint8 확률(0..255) → 슬라이딩 평균(5).
+ * 2. 고른 호출어 모델([WakeWordModel], 50~60 KB INT8): 누적 [stride](3)프레임(`[1, 3, 40]`) → uint8 확률(0..255) → 슬라이딩 평균(5).
  * 3. `vad.tflite` (34 KB INT8, 선택): 동일 피처 공유 → uint8 음성 확률 → 슬라이딩 평균(5) > 0.50 일 때만 감지 허용.
  *
  * 무음이 [SILENT_GRACE_CHUNKS] 이상 이어지면 전처리·추론을 모두 건너뛰고 내부 상태를 1회 초기화해 CPU/배터리를 아낀다.

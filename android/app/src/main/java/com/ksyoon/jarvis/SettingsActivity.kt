@@ -42,6 +42,9 @@ class SettingsActivity : Activity() {
     private lateinit var wakeWord: Switch
     private lateinit var wakeBluetooth: Switch
     private lateinit var wakeBtExcludeStatus: TextView
+    private lateinit var wakeNote: TextView
+    private lateinit var wakeModelNote: TextView
+    private val modelButtons = LinkedHashMap<WakeWordModel, TextView>()
     private val modeButtons = LinkedHashMap<WakeWordMode, TextView>()
     private lateinit var wakeThresholdLabel: TextView
     private lateinit var wakeThresholdBar: SeekBar
@@ -186,7 +189,7 @@ class SettingsActivity : Activity() {
         // 듣기
         column.addView(HudTheme.sectionHeader(this, "LISTENING", "듣기"))
         val listenCard = HudTheme.card(this)
-        wakeWord = switch("호출어로 깨우기 (헤이 자비스)") { on ->
+        wakeWord = switch("호출어로 깨우기") { on ->
             if (on) {
                 if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
                     Readiness.fix(this, Need.MIC) {}
@@ -201,36 +204,31 @@ class SettingsActivity : Activity() {
             }
             render()
         }.also(listenCard::addView)
-        listenCard.addView(note().apply {
-            text = "앱 밖에서도 “헤이 자비스”라고 부르면 자동으로 깨어납니다(온디바이스 microWakeWord v2). " +
-                "켜 둔 동안 알림창에 표시되며 거기서 바로 끌 수 있습니다."
+        wakeNote = note().also(listenCard::addView)
+
+        // 호출어 모델 선택(영어식 / 한국어식)
+        listenCard.addView(note(color = HudColors.ICE, size = 12f).apply {
+            text = "알아들을 발음"
+            setPadding(0, px(10), 0, px(6))
         })
+        listenCard.addView(tabRow(WakeWordModel.entries, modelButtons, { it.label }) { m ->
+            if (m == WakeWord.model(this)) return@tabRow
+            WakeWord.setModel(this, m)
+            peakScore = 0f
+            Diagnostics.log(this, "· 호출어 모델 고름: ${m.label}")
+            render()
+        })
+        wakeModelNote = note().also(listenCard::addView)
         // 대기 조건 3단 선택(화면·충전 / 충전 중만 / 항상)
         listenCard.addView(note(color = HudColors.ICE, size = 12f).apply {
             text = "대기 조건"
             setPadding(0, px(10), 0, px(6))
         })
-        val modeRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        WakeWordMode.entries.forEachIndexed { idx, m ->
-            val tab = TextView(this).apply {
-                text = m.label
-                textSize = 12f
-                typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-                gravity = Gravity.CENTER
-                setPadding(px(6), px(8), px(6), px(8))
-                isClickable = true
-                setOnClickListener {
-                    WakeWord.setMode(this@SettingsActivity, m)
-                    Diagnostics.log(this@SettingsActivity, "· 호출어 대기 조건: ${m.label}")
-                    render()
-                }
-            }
-            modeButtons[m] = tab
-            modeRow.addView(tab, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply {
-                if (idx > 0) leftMargin = px(6)
-            })
-        }
-        listenCard.addView(modeRow)
+        listenCard.addView(tabRow(WakeWordMode.entries, modeButtons, { it.label }) { m ->
+            WakeWord.setMode(this, m)
+            Diagnostics.log(this, "· 호출어 대기 조건: ${m.label}")
+            render()
+        })
 
         // 블루투스 이어폰 호출어 대기(옵션, 기본 끔)
         wakeBluetooth = switch("이어폰 마이크로 호출어 대기") { on ->
@@ -241,7 +239,7 @@ class SettingsActivity : Activity() {
             listenCard.addView(sw, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = px(12) })
         }
         listenCard.addView(note().apply {
-            text = "블루투스 이어폰이 연결되고 음악·영상이 꺼져 있을 때만 이어폰 마이크로 “헤이 자비스”를 기다립니다. " +
+            text = "블루투스 이어폰이 연결되고 음악·영상이 꺼져 있을 때만 이어폰 마이크로 호출어를 기다립니다. " +
                 "음악을 틀면 즉시 일반 음질로 돌려주며, 통화 프로파일 특성상 이어폰 배터리가 더 닳을 수 있습니다."
         })
         wakeBtExcludeStatus = note(color = HudColors.DIM, size = 12f).apply {
@@ -253,7 +251,7 @@ class SettingsActivity : Activity() {
             LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = px(2) },
         )
 
-        // 민감도 슬라이더 (0.50 ~ 0.99, 낮을수록 예민, 공식 기본값 0.97)
+        // 민감도 슬라이더 (0.50 ~ 0.99, 낮을수록 예민, 모델마다 따로 기억)
         val steps = ((WakeWordDetector.MAX_THRESHOLD - WakeWordDetector.MIN_THRESHOLD) / WakeWordDetector.THRESHOLD_STEP).roundToInt()
         wakeThresholdLabel = TextView(this).apply {
             textSize = 12f
@@ -564,17 +562,12 @@ class SettingsActivity : Activity() {
         } else {
             "호출어 블루투스 제외 기기 (${excluded.size}개): ${excluded.joinToString(", ")}"
         }
-        val curMode = WakeWord.mode(this)
-        modeButtons.forEach { (m, tab) ->
-            val selected = m == curMode
-            tab.setTextColor(if (selected) HudColors.ICE else HudColors.DIM)
-            tab.background = HudTheme.rippleRounded(
-                dp,
-                fill = if (selected) HudColors.alpha(HudColors.CYAN, 0.18f) else HudTheme.TERMINAL_BG,
-                stroke = if (selected) HudColors.alpha(HudColors.CYAN, 0.7f) else HudColors.alpha(HudColors.CYAN, 0.2f),
-                radiusDp = 8f,
-            )
-        }
+        val model = WakeWord.model(this)
+        wakeNote.text = "앱 밖에서도 “${model.phrase}”라고 부르면 자동으로 깨어납니다(온디바이스 microWakeWord v2). " +
+            "켜 둔 동안 알림창에 표시되며 거기서 바로 끌 수 있습니다."
+        wakeModelNote.text = model.note
+        markTab(modelButtons, model)
+        markTab(modeButtons, WakeWord.mode(this))
         val th = WakeWord.threshold(this)
         wakeThresholdLabel.text = thresholdText(th)
         wakeThresholdBar.progress = ((th - WakeWordDetector.MIN_THRESHOLD) / WakeWordDetector.THRESHOLD_STEP).roundToInt().coerceIn(0, wakeThresholdBar.max)
@@ -821,6 +814,39 @@ class SettingsActivity : Activity() {
         setOnCheckedChangeListener { _, on -> if (!rendering) changed(on) }
     }
 
+    /** 여럿 중 하나를 고르는 버튼 줄. 고른 표시는 [markTab] 이 한다. */
+    private fun <T> tabRow(items: List<T>, into: MutableMap<T, TextView>, label: (T) -> String, picked: (T) -> Unit) =
+        LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            items.forEachIndexed { idx, item ->
+                val tab = TextView(this@SettingsActivity).apply {
+                    text = label(item)
+                    textSize = 12f
+                    typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+                    gravity = Gravity.CENTER
+                    setPadding(px(6), px(8), px(6), px(8))
+                    isClickable = true
+                    setOnClickListener { picked(item) }
+                }
+                into[item] = tab
+                addView(tab, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply {
+                    if (idx > 0) leftMargin = px(6)
+                })
+            }
+        }
+
+    private fun <T> markTab(tabs: Map<T, TextView>, current: T) = tabs.forEach { (item, tab) ->
+        val selected = item == current
+        tab.isSelected = selected
+        tab.setTextColor(if (selected) HudColors.ICE else HudColors.DIM)
+        tab.background = HudTheme.rippleRounded(
+            dp,
+            fill = if (selected) HudColors.alpha(HudColors.CYAN, 0.18f) else HudTheme.TERMINAL_BG,
+            stroke = if (selected) HudColors.alpha(HudColors.CYAN, 0.7f) else HudColors.alpha(HudColors.CYAN, 0.2f),
+            radiusDp = 8f,
+        )
+    }
+
     private fun thresholdAt(progress: Int): Float =
         ((WakeWordDetector.MIN_THRESHOLD + progress * WakeWordDetector.THRESHOLD_STEP) * 100).roundToInt() / 100f
 
@@ -829,10 +855,10 @@ class SettingsActivity : Activity() {
 
     /** 감지기가 실제로 듣는 소리를 짧게 녹음해 다운로드 폴더에 저장하고, 원하면 바로 보낼 수 있게 연다. */
     private fun recordMicSample() {
-        micSampleButton.text = "녹음 중… “헤이 자비스”를 세 번 말해 주세요"
+        micSampleButton.text = "녹음 중… “${WakeWord.model(this).phrase}”를 세 번 말해 주세요"
         WakeWord.startSample { sample ->
             micSampleButton.text = MIC_SAMPLE_LABEL
-            Diagnostics.log(this, "· 마이크 소리 점검: ${sample.summary()}")
+            Diagnostics.log(this, "· 마이크 소리 점검 (${WakeWord.model(this).key}): ${sample.summary()}")
             val uri = runCatching { sample.save(this) }
                 .onFailure { Diagnostics.log(this, "· 마이크 녹음 저장 실패: ${it.javaClass.simpleName}: ${it.message}") }
                 .getOrNull()
