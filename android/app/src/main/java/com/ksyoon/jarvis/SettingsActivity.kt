@@ -22,6 +22,7 @@ import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.Switch
 import android.widget.TextView
+import android.widget.Toast
 import kotlin.concurrent.thread
 import kotlin.math.roundToInt
 
@@ -46,6 +47,7 @@ class SettingsActivity : Activity() {
     private lateinit var wakeThresholdBar: SeekBar
     private lateinit var wakeMeterRow: LinearLayout
     private lateinit var wakeMeterLabel: TextView
+    private lateinit var micSampleButton: TextView
     private lateinit var wakeMeterFill: android.view.View
     private lateinit var followUp: Switch
     private lateinit var voiceAck: Switch
@@ -302,6 +304,10 @@ class SettingsActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             addView(wakeMeterLabel)
             addView(meterTrack, LinearLayout.LayoutParams(MATCH_PARENT, px(6)))
+            micSampleButton = HudTheme.button(this@SettingsActivity, MIC_SAMPLE_LABEL, compact = true) { recordMicSample() }.apply {
+                layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = px(10) }
+            }
+            addView(micSampleButton)
         }
         listenCard.addView(wakeMeterRow)
         listenCard.addView(HudTheme.divider(this))
@@ -428,6 +434,8 @@ class SettingsActivity : Activity() {
 
     override fun onPause() {
         WakeWord.unwatchScore(scoreListener)
+        WakeWord.cancelSample()
+        micSampleButton.text = MIC_SAMPLE_LABEL
         WakeWord.drainMeter()?.let { Diagnostics.log(this, "· 호출어 점수판: $it") }
         Diagnostics.appVisible = false
         super.onPause()
@@ -819,6 +827,26 @@ class SettingsActivity : Activity() {
     private fun thresholdText(v: Float): String =
         "감지 임계값  ${"%.2f".format(v)}  (낮을수록 예민 · 높을수록 엄격)"
 
+    /** 감지기가 실제로 듣는 소리를 짧게 녹음해 다운로드 폴더에 저장하고, 원하면 바로 보낼 수 있게 연다. */
+    private fun recordMicSample() {
+        micSampleButton.text = "녹음 중… “헤이 자비스”를 세 번 말해 주세요"
+        WakeWord.startSample { sample ->
+            micSampleButton.text = MIC_SAMPLE_LABEL
+            Diagnostics.log(this, "· 마이크 소리 점검: ${sample.summary()}")
+            val uri = runCatching { sample.save(this) }
+                .onFailure { Diagnostics.log(this, "· 마이크 녹음 저장 실패: ${it.javaClass.simpleName}: ${it.message}") }
+                .getOrNull()
+            if (uri == null) {
+                Toast.makeText(this, "녹음을 저장하지 못했습니다", Toast.LENGTH_LONG).show()
+                return@startSample
+            }
+            Toast.makeText(this, "다운로드 폴더에 저장했습니다", Toast.LENGTH_LONG).show()
+            val send = Intent(Intent.ACTION_SEND).setType("audio/x-wav").putExtra(Intent.EXTRA_STREAM, uri)
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            startActivity(Intent.createChooser(send, "마이크 녹음 보내기"))
+        }
+    }
+
     private fun updateScoreMeter(score: Float) {
         if (score > peakScore) peakScore = score
         val th = WakeWord.threshold(this)
@@ -845,6 +873,7 @@ class SettingsActivity : Activity() {
 
     companion object {
         const val ASK_LINK = "askLink"
+        private const val MIC_SAMPLE_LABEL = "마이크 소리 녹음해 보기 (${MicSample.SECONDS}초)"
         private val TWIN_EFFORT_OPTIONS = listOf(
             "low" to "low",
             "medium" to "medium",

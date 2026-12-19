@@ -19,6 +19,7 @@ import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioPlaybackConfiguration
 import android.media.AudioRecord
+import android.media.AudioRecordingConfiguration
 import android.media.MediaRecorder
 import android.os.BatteryManager
 import android.os.Handler
@@ -483,6 +484,15 @@ class WakeWordService : Service() {
             if (running) main.post { if (running) updateNotification() }
             try {
                 rec.startRecording()
+                // 듣는 도중에 다른 앱이 마이크를 열거나 닫아 방식이 바뀌는 것도 남긴다.
+                rec.registerAudioRecordingCallback(
+                    mainExecutor,
+                    object : AudioManager.AudioRecordingCallback() {
+                        override fun onRecordingConfigChanged(configs: MutableList<AudioRecordingConfiguration>?) {
+                            if (active && recorder === rec) noteActualMic(app, rec)
+                        }
+                    },
+                )
                 var micChecked = false
                 while (active && !paused && shouldListen() && shouldUseBluetooth() == activeBluetoothRoute) {
                     val read = readFull(rec, buf)
@@ -493,6 +503,7 @@ class WakeWordService : Service() {
                         noteActualMic(app, rec)
                     }
                     WakeWord.emitScore(score, eng.lastPeak, eng.lastVadScore)
+                    if (WakeWord.sample(buf, score)) continue
                     if (eng.inferenceUpdated && detector.feed(score, SystemClock.elapsedRealtime(), eng.vadPassed)) {
                         val fromBt = activeBluetoothRoute
                         Diagnostics.log(
@@ -522,8 +533,16 @@ class WakeWordService : Service() {
     private fun noteActualMic(app: Context, rec: AudioRecord) {
         val type = runCatching { rec.routedDevice?.type }.getOrNull()
         val name = type?.let { SpeakerAudio.deviceTypeName(it) } ?: "알 수 없음"
-        val silenced = runCatching { rec.activeRecordingConfiguration?.isClientSilenced }.getOrNull() == true
-        val text = name + (if (silenced) ", 다른 앱 때문에 무음" else "") + (if (carExcluded) ", 차량 연결" else "")
+        val own = runCatching { rec.activeRecordingConfiguration }.getOrNull()
+        // 다른 앱이 마이크를 같이 쓰면 폰이 실제 녹음 방식(높이·소리 다듬기)을 그 앱에 맞춰 바꿀 수 있다.
+        val effects = own?.effects.orEmpty().map { it.name }.ifEmpty { listOf("없음") }.joinToString("+")
+        val others = runCatching { audioManager?.activeRecordingConfigurations }.getOrNull().orEmpty()
+            .filter { it.clientAudioSessionId != rec.audioSessionId }
+            .joinToString("+") { "source${it.clientAudioSource}${if (it.isClientSilenced) "(무음)" else ""}" }
+        val text = name + (if (own?.isClientSilenced == true) ", 다른 앱 때문에 무음" else "") +
+            (if (carExcluded) ", 차량 연결" else "") +
+            ", 실제 녹음 ${own?.format?.sampleRate ?: 0}Hz ${own?.format?.channelCount ?: 0}채널, 소리 다듬기 $effects" +
+            ", 같이 쓰는 앱 ${others.ifEmpty { "없음" }}, 모드 ${audioManager?.let { SpeakerAudio.audioModeName(it.mode) } ?: "-"}"
         if (text == loggedMic) return
         loggedMic = text
         Diagnostics.log(app, "· 호출어 실제 마이크: $text")
@@ -815,6 +834,33 @@ object WakeWord {
         val clamped = v.coerceIn(WakeWordDetector.MIN_THRESHOLD, WakeWordDetector.MAX_THRESHOLD)
         prefs(ctx).edit().putFloat("mww_threshold", clamped).apply()
         WakeWordService.applySettings(ctx)
+    }
+
+    private val sampleLock = Any()
+    private var sample: MicSample? = null
+    private var onSample: ((MicSample) -> Unit)? = null
+
+    /** 감지기가 듣는 소리를 [MicSample.SECONDS]초 모은다. 모으는 동안은 호출어가 들려도 깨우지 않는다. */
+    fun startSample(done: (MicSample) -> Unit) = synchronized(sampleLock) {
+        sample = MicSample()
+        onSample = done
+    }
+
+    fun cancelSample() = synchronized(sampleLock) {
+        sample = null
+        onSample = null
+    }
+
+    /** 모으는 중이면 이 소리를 넣고 true. */
+    internal fun sample(chunk: ShortArray, score: Float): Boolean = synchronized(sampleLock) {
+        val s = sample ?: return false
+        if (s.add(chunk, score)) {
+            val done = onSample
+            sample = null
+            onSample = null
+            if (done != null) main.post { done(s) }
+        }
+        true
     }
 
     fun watchScore(w: (Float) -> Unit) {
