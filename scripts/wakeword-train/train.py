@@ -1,6 +1,6 @@
 """특징으로 호출어 모델 하나를 학습하고 앱에 넣을 수 있는 tflite 로 바꾼다.
 
-사용: python train.py <작업 폴더> jarvis|hey [단계 수] [결과 이름]
+사용: python train.py <작업 폴더> jarvis|hey [단계 수] [결과 이름] [말투 바꾼 자료의 몫 0~1]
 작업 폴더의 mww_src/ 에 github.com/kahrendt/microWakeWord 를 받아 둔다(설치본에는 audio 부분이 빠져 있다).
 """
 import os
@@ -12,6 +12,7 @@ import yaml
 W, NAME = os.path.abspath(sys.argv[1]), sys.argv[2]
 STEPS = int(sys.argv[3]) if len(sys.argv) > 3 else 15000
 RUN = sys.argv[4] if len(sys.argv) > 4 else NAME
+VOICE = float(sys.argv[5]) if len(sys.argv) > 5 else 0.0
 F = os.path.join(W, "feat")
 
 
@@ -21,8 +22,13 @@ def feature(name, weight, truth, cut, penalty=1.0):
 
 # "헤이 자비스"에도 "자비스"가 들어 있으니 자비스 모델은 둘 다 정답으로 배운다.
 positive = {"jarvis": [("pos_jarvis", 3.0), ("pos_hey", 1.5)], "hey": [("pos_hey", 4.0)]}[NAME]
-features = [feature(n, w, True, "truncate_start") for n, w in positive]
-features.append(feature("neg_confuse", 4.0, False, "truncate_start"))
+features = []
+for name, weight, truth in [(n, w, True) for n, w in positive] + [("neg_confuse", 4.0 + 2 * VOICE, False)]:
+    features.append(feature(name, weight * (1 - VOICE), truth, "truncate_start"))
+    if VOICE:
+        features.append(feature(f"{name}_voice", weight * VOICE, truth, "truncate_start"))
+if VOICE:
+    features.append(feature("neg_real_voice", 6.0 * VOICE, False, "random"))
 if NAME == "hey":
     features.append(feature("neg_bare_jarvis", 1.0, False, "truncate_start"))
 features += [
@@ -31,7 +37,7 @@ features += [
 ]
 
 # 두 번째 학습부터: 더 모은 말과, 앞 모델이 잘못 깬 순간들(mine.py).
-for name, weight in (("neg_yodas", 9.0), ("neg_meeting", 6.0), ("neg_korean2", 4.0), (f"neg_hard_{NAME}", 9.0)):
+for name, weight in (("neg_yodas", 9.0), ("neg_meeting", 6.0), ("neg_korean2", 4.0), (f"neg_hard_{NAME}", 7.0), (f"neg_hard_{NAME}2", 7.0)):
     if os.path.isdir(f"{F}/{name}"):
         features.append(feature(name, weight, False, "random"))
 

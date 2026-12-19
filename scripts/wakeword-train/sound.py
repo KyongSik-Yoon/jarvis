@@ -65,3 +65,42 @@ def features(pcm):
         if r.features:
             out.append(r.features)
     return np.round(np.asarray(out, np.float32) / 0.0390625).astype(np.uint16).reshape(-1, 40)
+
+
+def voice_parts(x):
+    """말을 높낮이·목통 모양·거친 정도로 나눈다(WORLD)."""
+    import pyworld as pw
+
+    x = np.ascontiguousarray(x, np.float64)
+    f0, t = pw.dio(x, SR, f0_floor=70, f0_ceil=500)
+    f0 = pw.stonemask(x, f0, t, SR)
+    return f0, pw.cheaptrick(x, f0, t, SR), pw.d4c(x, f0, t, SR)
+
+
+def revoice(parts, rng):
+    """같은 말을 다른 사람·다른 말투처럼 다시 만든다.
+
+    만든 목소리 몇 개로만 배우면 크게 부르거나 또렷하지 않은 실제 말을 놓친다. 높낮이, 목통 크기, 마디마다의 길이,
+    모음이 세지고 ㅈ·ㅅ 이 묻히는 정도를 따로따로 바꾼다.
+    """
+    import pyworld as pw
+
+    f0, sp, ap = parts
+    n, bins = sp.shape
+    rate = np.exp(np.interp(np.arange(n), np.linspace(0, n - 1, 5), rng.uniform(np.log(0.78), np.log(1.3), 5)))
+    at = np.cumsum(rate)
+    k = np.clip(np.searchsorted(at, np.arange(int(at[-1]))), 0, n - 1)
+    f0, sp, ap = f0[k], sp[k], ap[k]
+    on = f0 > 0
+    if on.any():
+        mid = np.median(f0[on])
+        f0 = np.where(on, np.clip(mid * np.exp(rng.uniform(np.log(0.72), np.log(1.5))) * (np.maximum(f0, 1) / mid) ** rng.uniform(0.5, 1.7), 65, 600), 0)
+    src = np.clip(np.arange(bins) / np.exp(rng.uniform(np.log(0.86), np.log(1.18))), 0, bins - 1)
+    lo = src.astype(int)
+    hi, w = np.minimum(lo + 1, bins - 1), src - lo
+    sp = sp[:, lo] * (1 - w) + sp[:, hi] * w
+    vowel = np.convolve(on.astype(float), np.ones(5) / 5, "same")[:, None]
+    f = np.linspace(0, SR / 2, bins)
+    bright = rng.uniform(-3, 12) * np.clip(np.log2(np.maximum(f, 1) / 600) / 1.5, 0, 1)[None]
+    sp = sp * 10 ** ((vowel * bright - (1 - vowel) * rng.uniform(-3, 9)) / 10)
+    return pw.synthesize(f0, np.ascontiguousarray(sp), np.ascontiguousarray(ap), SR)

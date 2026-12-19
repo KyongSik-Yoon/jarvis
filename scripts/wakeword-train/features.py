@@ -1,7 +1,8 @@
 """학습용 특징을 만든다: 호출어·헷갈리는 말·한국어 실제 말·음악·소음을 여러 모양으로 망가뜨려 넣는다.
 
-사용: python features.py <작업 폴더> [more]   (clips/ noise/ musan_x/ dl/ 가 있어야 한다)
+사용: python features.py <작업 폴더> [more|voice]   (clips/ noise/ musan_x/ dl/ 가 있어야 한다)
 more 는 두 번째 학습에 더 넣는 아닌 말만 만든다: YODAS 한국어(yodas_x/), AMI 회의(dl/ami_*.parquet), zeroth 나머지.
+voice 는 세 번째 학습용으로, 같은 말을 여러 사람·말투로 바꿔(sound.revoice) *_voice 에 만든다.
 시험에 쓸 것(DEMAND 뒤 100초, MUSAN·YODAS 이름 해시 10%, zeroth·FLEURS test)은 여기서 절대 쓰지 않는다.
 """
 import glob
@@ -61,7 +62,7 @@ def parquet_audio(names, lo=0.0, hi=1.0):
 
 
 def long_audio(path, limit=3600):
-    """긴 녹음을 60초씩 16kHz 로 읽는다."""
+    """긴 녹음을 60초씩 16kHz 로 읽는다([limit]초까지)."""
     import soundfile as sf
 
     with sf.SoundFile(path) as f:
@@ -123,7 +124,7 @@ def spoil(x, rng, clean=0.12):
 
 def clip_job(job):
     """짧은 말 하나를 2.8초 창 끝쪽에 놓고 망가뜨린다."""
-    out, files, times, split, seed, tail, drop = job
+    out, files, times, split, seed, tail, drop, *voice = job
     rng = np.random.default_rng(seed)
     specs = []
     for f in files:
@@ -131,8 +132,9 @@ def clip_job(job):
         for t, a in zip(d["text"], d["audio"]):
             if any(t.startswith(p) for p in drop):
                 continue
+            parts = S.voice_parts(a) if voice else None
             for _ in range(times):
-                x = a.astype(np.float64)
+                x = S.revoice(parts, rng) if voice else a.astype(np.float64)
                 if rng.random() < 0.5:
                     x = resample_poly(x, int(rng.integers(92, 109)), 100)
                 x = x[-int(2.4 * S.SR) :]
@@ -150,12 +152,12 @@ def clip_job(job):
 
 def long_job(job):
     """긴 소리(실제 말·음악·소음)를 5초씩 자른다."""
-    out, kind, args, split, seed, spoiled = job
+    out, kind, args, split, seed, spoiled, *voice = job
     rng = np.random.default_rng(seed)
     if kind == "parquet":
         it = parquet_audio(*args)
     elif kind == "long":
-        it = (x for p in args for x in long_audio(p))
+        it = (x for p in args for x in long_audio(p, 600 if voice else 3600))
     else:
         it = (wav(p, s, 60) for p, s in args)
     specs = []
@@ -167,6 +169,8 @@ def long_job(job):
             y = x[max(0, i - S.SR) : i + 5 * S.SR]
             if len(y) < 1.8 * S.SR:
                 continue
+            if voice:  # 다시 만든 소리 티만 듣고 호출어로 배우지 않게, 실제 말도 같은 길을 거친다
+                y = S.revoice(S.voice_parts(y), rng)
             y = spoil(y, rng) if rng.random() < spoiled else y * np.exp(rng.uniform(np.log(0.1), np.log(3)))
             specs.append(S.features(y)[40:])
     return save(out, split, [s for s in specs if len(s) >= 160], seed)
@@ -226,6 +230,23 @@ def more_jobs():
     return js
 
 
+def voice_jobs():
+    js, seed = [], 9000
+    for name, times, tail, drop, dst in [
+        ("tr_jarvis", 8, (0.02, 0.22), (), "pos_jarvis_voice"), ("tr_hey", 8, (0.02, 0.22), (), "pos_hey_voice"),
+        ("tr_hey_en", 8, (0.02, 0.22), (), "pos_hey_voice"), ("tr_confuse", 5, (0.0, 0.5), (), "neg_confuse_voice"),
+    ]:
+        for i, f in enumerate(sorted(glob.glob(f"{W}/clips/{name}-*.npz"))):
+            js.append((clip_job, (dst, [f], times, "validation" if i % 12 == 5 else "training", seed, tail, drop, True)))
+            seed += 1
+    for k in range(24):
+        js.append((long_job, ("neg_real_voice", "parquet", (["zeroth_tr2.parquet"], k / 48, (k + 1) / 48), "training", seed + k, 0.5, True)))
+    files = yodas(False)[:72]
+    for k in range(24):
+        js.append((long_job, ("neg_real_voice", "long", files[k::24], "training", seed + 100 + k, 0.4, True)))
+    return js
+
+
 def run(j):
     return j[0](j[1])
 
@@ -233,7 +254,7 @@ def run(j):
 if __name__ == "__main__":
     total = {}
     with ProcessPoolExecutor(int(os.environ.get("JOBS", "12"))) as ex:
-        for out, split, n, hours in ex.map(run, more_jobs() if "more" in sys.argv else jobs()):
+        for out, split, n, hours in ex.map(run, {"more": more_jobs, "voice": voice_jobs}.get(sys.argv[-1], jobs)()):
             a = total.setdefault((out, split), [0, 0.0])
             a[0] += n
             a[1] += hours
