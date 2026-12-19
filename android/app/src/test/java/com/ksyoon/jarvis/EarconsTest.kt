@@ -101,4 +101,14 @@ class EarconsTest {
         }))
         assertTrue(File(dir, "all.wav").length() > 44)
     }
+
+    @Test
+    fun 통화_길로_내는_신호음은_작아지되_길이는_그대로이고_들릴_만큼은_크다() {
+        val full = Earcons.render(Earcon.LISTEN)
+        val call = Earcons.scaled(full, Earcons.CALL_PATH_GAIN)
+        assertEquals(full.size, call.size)
+        assertEquals(Earcons.CALL_PATH_GAIN.toDouble(), peak(call).toDouble() / peak(full).toDouble(), 0.01)
+        // 가장 작은 "생각 중" 소리의 절반보다는 크다: 달리는 차에서 묻히지 않게.
+        assertTrue(peak(call).toDouble() > peak(Earcons.render(Earcon.THINKING)).toDouble() * 0.5)
+    }
 }

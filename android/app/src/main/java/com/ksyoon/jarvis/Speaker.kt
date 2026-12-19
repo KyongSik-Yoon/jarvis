@@ -583,7 +583,7 @@ object Speaker {
         if (quiet) return 0
         val app = ctx.applicationContext
         val lead = currentSettleProfile(app).cueLeadMs
-        val tone = pcm.getOrPut(Earcon.LISTEN) { Earcons.render(Earcon.LISTEN) }
+        val tone = Earcons.scaled(pcm.getOrPut(Earcon.LISTEN) { Earcons.render(Earcon.LISTEN) }, Earcons.CALL_PATH_GAIN)
         val sound = ShortArray(lead * Earcons.RATE / 1000) + tone
         val length = sound.size * 1000 / Earcons.RATE
         return runCatching {
@@ -610,7 +610,8 @@ object Speaker {
                 val to = runCatching { track.routedDevice }.getOrNull()?.let { SpeakerAudio.deviceTypeName(it.type) } ?: "-"
                 val volume = runCatching {
                     val am = app.getSystemService(AudioManager::class.java)
-                    "${am.getStreamVolume(AudioManager.STREAM_VOICE_CALL)}/${am.getStreamMaxVolume(AudioManager.STREAM_VOICE_CALL)}"
+                    "${am.getStreamVolume(AudioManager.STREAM_VOICE_CALL)}/${am.getStreamMaxVolume(AudioManager.STREAM_VOICE_CALL)}" +
+                        ", 미디어 음량=${am.getStreamVolume(AudioManager.STREAM_MUSIC)}/${am.getStreamMaxVolume(AudioManager.STREAM_MUSIC)}"
                 }.getOrDefault("-")
                 Diagnostics.log(app, "· 준비 신호음: 나간 곳=$to, 앞 무음 $lead ms, 통화 음량=$volume")
             }, lead.toLong())
