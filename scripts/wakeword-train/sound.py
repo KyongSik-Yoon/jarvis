@@ -1,4 +1,10 @@
 """소리 망가뜨리기와 특징 뽑기. 학습(features.py)과 시험(evaluate.py)이 같이 쓴다."""
+import ctypes
+import os
+import subprocess
+import tempfile
+import zlib
+
 import numpy as np
 from scipy.signal import butter, fftconvolve, istft, resample_poly, sosfilt, stft
 
@@ -46,6 +52,35 @@ def denoise(x, over):
     m = np.abs(z)
     g = np.maximum(1 - over * np.median(m, 1, keepdims=True) / np.maximum(m, 1e-6), 0.03)
     return istft(z * g, SR, nperseg=512)[1][: len(x)]
+
+
+_CLEANER = []
+
+
+def clean(x):
+    """앱과 똑같은 지우개로 사람 말이 아닌 소리를 지운다(잡음 제거 모델 GTCRN, 32ms 늦게 나온다)."""
+    if not _CLEANER:
+        here = os.path.dirname(os.path.abspath(__file__))
+        app = os.path.join(here, "../../android/app/src/main")
+        src = [os.path.join(here, "cleaner.cpp"), f"{app}/cpp/micro_frontend/gtcrn.cpp"]
+        key = zlib.crc32(b"".join(open(p, "rb").read() for p in [*src, src[1][:-3] + "h"]))
+        lib = os.path.join(tempfile.gettempdir(), f"jarvis-cleaner-{os.getuid()}-{key:08x}.so")
+        if not os.path.exists(lib):
+            subprocess.run(["g++", "-std=c++17", "-O3", "-shared", "-fPIC", "-I", os.path.dirname(src[1]), "-o", f"{lib}.{os.getpid()}", *src], check=True)
+            os.replace(f"{lib}.{os.getpid()}", lib)
+        _CLEANER.extend([ctypes.CDLL(lib).clean, np.fromfile(f"{app}/assets/denoise/gtcrn.bin", "<f4")])
+    run, weights = _CLEANER
+    x = np.ascontiguousarray(np.clip(x, -32768, 32767), np.int16)
+    y = np.zeros_like(x)
+    at = lambda a: ctypes.c_void_p(a.ctypes.data)
+    if not run(at(weights), ctypes.c_long(len(weights)), at(x), ctypes.c_long(len(x)), at(y)):
+        raise ValueError("gtcrn.bin 이 gtcrn.cpp 와 맞지 않는다")
+    return y.astype(np.float64)
+
+
+def fit(x):
+    """폰이 담을 수 있는 크기를 넘으면 전체를 줄인다. 차 소음은 저음이 아주 커서, 안 줄이면 실제보다 훨씬 심하게 깨진다."""
+    return x / max(1.0, np.abs(x).max() / 30000)
 
 
 def tilt(x, rng):

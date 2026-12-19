@@ -47,6 +47,7 @@ class WakeWordService : Service() {
     @Volatile private var charging = false
     @Volatile private var mode = WakeWordMode.SCREEN_OR_CHARGING
     @Volatile private var model = WakeWordModel.ENGLISH
+    @Volatile private var cleaning = false
     @Volatile private var bluetoothOption = false
     @Volatile private var excludedBluetoothDevices: Set<String> = emptySet()
     @Volatile private var bluetoothConnected = false
@@ -165,6 +166,7 @@ class WakeWordService : Service() {
         bluetoothOption = WakeWord.bluetoothMic(this)
         excludedBluetoothDevices = WakeWord.bluetoothExcludedDeviceSet(this)
         model = WakeWord.model(this)
+        cleaning = WakeWord.cleaning(this)
         detector.threshold = WakeWord.threshold(this)
         refreshAudioState()
         if (running) updateNotification()
@@ -280,6 +282,7 @@ class WakeWordService : Service() {
         bluetoothOption = WakeWord.bluetoothMic(this)
         excludedBluetoothDevices = WakeWord.bluetoothExcludedDeviceSet(this)
         model = WakeWord.model(this)
+        cleaning = WakeWord.cleaning(this)
         detector = WakeWordDetector(threshold = WakeWord.threshold(this))
         audioManager = getSystemService(AudioManager::class.java)
         screenOn = getSystemService(PowerManager::class.java).isInteractive
@@ -321,7 +324,7 @@ class WakeWordService : Service() {
         }
         Diagnostics.log(
             this,
-            "· 호출어 대기 시작 (microWakeWord v2: ${model.key}+vad, 모드=${mode.label}, 임계값=${"%.2f".format(detector.threshold)}, 이어폰=${if (bluetoothOption) "켬" else "끔"})",
+            "· 호출어 대기 시작 (microWakeWord v2: ${model.key}+vad, 모드=${mode.label}, 임계값=${"%.2f".format(detector.threshold)}, 잡소리 지우기=${if (cleaning) "켬" else "끔"}, 이어폰=${if (bluetoothOption) "켬" else "끔"})",
         )
         worker = Thread({ loop() }, "jarvis-wakeword").apply {
             isDaemon = true
@@ -408,13 +411,11 @@ class WakeWordService : Service() {
     }
 
     /** [wanted] 모델을 연다. 한국어 모델이 열리지 않으면 호출어가 통째로 꺼지지 않게 기존 모델로 돌아간다. */
-    private fun openEngine(app: Context, wanted: WakeWordModel): WakeWordEngine? = try {
+    private fun openEngine(app: Context, wanted: WakeWordModel, clean: Boolean): WakeWordScorer? = try {
         val wakeBytes = assets.open(wanted.asset).use { it.readBytes() }
         val vadBytes = runCatching { assets.open("wakeword/vad.tflite").use { it.readBytes() } }.getOrNull()
-        WakeWordEngine(
-            wakeModelBytes = wakeBytes,
-            vadModelBytes = vadBytes,
-        )
+        (if (clean && vadBytes != null) openCleaningEngine(app, wakeBytes, vadBytes) else null)
+            ?: WakeWordEngine(wakeModelBytes = wakeBytes, vadModelBytes = vadBytes)
     } catch (e: Exception) {
         Diagnostics.log(app, "· 호출어 모델 로드 실패 (${wanted.key}): ${e.javaClass.simpleName}: ${e.message}")
         if (wanted == WakeWordModel.ENGLISH) {
@@ -426,28 +427,45 @@ class WakeWordService : Service() {
         } else {
             model = WakeWordModel.ENGLISH
             WakeWord.setModel(app, WakeWordModel.ENGLISH)
-            openEngine(app, WakeWordModel.ENGLISH)
+            openEngine(app, WakeWordModel.ENGLISH, clean = false)
+        }
+    }
+
+    /** 잡소리를 지우고 듣는 엔진. 열리지 않으면 null 이고, 부른 쪽이 지우지 않고 듣는다. */
+    private fun openCleaningEngine(app: Context, wakeBytes: ByteArray, vadBytes: ByteArray): WakeWordScorer? {
+        val opened = mutableListOf<AutoCloseable>()
+        return try {
+            val cleaner = NativeSpeechCleaner(assets.open(NativeSpeechCleaner.ASSET).use { it.readBytes() }).also(opened::add)
+            val gate = WakeWordEngine(wakeModelBytes = vadBytes).also(opened::add)
+            val inner = WakeWordEngine(wakeModelBytes = wakeBytes, vadModelBytes = vadBytes, energyGate = false).also(opened::add)
+            CleaningWakeWordEngine(gate, cleaner, inner)
+        } catch (e: Exception) {
+            opened.forEach { runCatching { it.close() } }
+            Diagnostics.log(app, "· 잡소리 지우기를 켜지 못해 그냥 듣습니다: ${e.javaClass.simpleName}: ${e.message}")
+            null
         }
     }
 
     private fun loop() {
         val app = applicationContext
-        var eng = openEngine(app, model) ?: return
+        var loadedCleaning = cleaning
+        var eng = openEngine(app, model, loadedCleaning) ?: return
         var loaded = model
         val buf = ShortArray(WakeWordEngine.CHUNK_SAMPLES)
         val minBuf = AudioRecord.getMinBufferSize(
             WakeWordEngine.SAMPLE_RATE,
             AudioFormat.CHANNEL_IN_MONO,
             AudioFormat.ENCODING_PCM_16BIT,
-        ).coerceAtLeast(WakeWordEngine.CHUNK_SAMPLES * 4)
+        ).coerceAtLeast(WakeWordEngine.SAMPLE_RATE * 2) // 1초: 잡소리를 지울 때 앞 소리를 한꺼번에 계산하는 동안 마이크 소리가 밀려도 잃지 않는다.
 
         while (active) {
-            if (model != loaded) {
+            if (model != loaded || cleaning != loadedCleaning) {
                 runCatching { eng.close() }
-                eng = openEngine(app, model) ?: return
+                loadedCleaning = cleaning
+                eng = openEngine(app, model, loadedCleaning) ?: return
                 loaded = model
                 detector.reset()
-                Diagnostics.log(app, "· 호출어 모델 바꿈: ${loaded.key}, 임계값=${"%.2f".format(detector.threshold)}")
+                Diagnostics.log(app, "· 호출어 모델 바꿈: ${loaded.key}, 임계값=${"%.2f".format(detector.threshold)}, 잡소리 지우기=${if (loadedCleaning) "켬" else "끔"}")
             }
             if (paused || !shouldListen()) {
                 releaseRecorder()
@@ -512,7 +530,7 @@ class WakeWordService : Service() {
                     },
                 )
                 var micChecked = false
-                while (active && !paused && shouldListen() && model == loaded && shouldUseBluetooth() == activeBluetoothRoute) {
+                while (active && !paused && shouldListen() && model == loaded && cleaning == loadedCleaning && shouldUseBluetooth() == activeBluetoothRoute) {
                     val read = readFull(rec, buf)
                     if (read <= 0) break
                     val score = eng.process(buf)
@@ -542,6 +560,7 @@ class WakeWordService : Service() {
             } finally {
                 releaseRecorder()
             }
+            (eng as? CleaningWakeWordEngine)?.drainUsage(USAGE_LOG_SECONDS)?.let { Diagnostics.log(app, "· 잡소리 지우기: $it") }
         }
         runCatching { eng.close() }
     }
@@ -710,6 +729,7 @@ class WakeWordService : Service() {
         private const val RESUME_DELAY_MS = 450L
         private const val MEDIA_RESUME_DELAY_MS = 1_500L
         private const val MEDIA_POLL_MS = 2_000L
+        private const val USAGE_LOG_SECONDS = 60
         private const val WAKE_LOCK_MS = 8 * 60 * 60_000L
 
         @Volatile var running = false
@@ -817,6 +837,14 @@ object WakeWord {
 
     fun setModel(ctx: Context, m: WakeWordModel) {
         prefs(ctx).edit().putString("model", m.key).apply()
+        WakeWordService.applySettings(ctx)
+    }
+
+    /** 사람 말이 들릴 때 잡소리를 지우고 들을지(기본 끔). 지운 소리를 더 잘 듣는 모델에서만 켜진다. */
+    fun cleaning(ctx: Context): Boolean = model(ctx).likesCleanSound && prefs(ctx).getBoolean("clean_sound", false)
+
+    fun setCleaning(ctx: Context, on: Boolean) {
+        prefs(ctx).edit().putBoolean("clean_sound", on).apply()
         WakeWordService.applySettings(ctx)
     }
 

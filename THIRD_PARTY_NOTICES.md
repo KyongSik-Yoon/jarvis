@@ -16,7 +16,7 @@
 
 ### 직접 학습한 한국어 호출어 모델 (저장소에 포함)
 
-`android/app/src/main/assets/wakeword_ko/jarvis_ko.tflite` 는 이 저장소의 `scripts/wakeword-train/` 으로 학습했습니다. 학습 도구는 [`kahrendt/microWakeWord`](https://github.com/kahrendt/microWakeWord) (Apache License 2.0)이고, 아래 자료를 자르고 섞고 변형해 썼습니다. 자료 자체는 저장소와 APK 에 들어 있지 않습니다.
+`android/app/src/main/assets/wakeword_ko/jarvis_ko.tflite` 는 이 저장소의 `scripts/wakeword-train/` 으로 학습했습니다. 학습 도구는 [`kahrendt/microWakeWord`](https://github.com/kahrendt/microWakeWord) (Apache License 2.0)이고, 아래 자료를 자르고 섞고 변형해 썼습니다. 저장소 주인이 직접 부른 호출어 녹음도 본인 동의로 썼습니다. 자료와 녹음 자체는 저장소와 APK 에 들어 있지 않습니다.
 
 | 자료 | 라이선스 | 쓰임 |
 | --- | --- | --- |
@@ -36,6 +36,8 @@
 | --- | --- | --- |
 | TensorFlow Lite Micro `microfrontend` (`tensorflow/lite/experimental/microfrontend/lib/`) | Apache License 2.0 | 16 kHz PCM → 40-bin 로그멜 피처 추출(노이즈 억제·PCAN AGC) |
 | KissFFT (`kissfft/`) | BSD-3-Clause | 16비트 고정소수점 FFT |
+
+"잡소리 지우고 듣기"의 잡음 제거 모델은 [`Xiaobin-Rong/gtcrn`](https://github.com/Xiaobin-Rong/gtcrn) (MIT License, Copyright (c) 2024 Rong Xiaobin)입니다. 설계를 `android/app/src/main/cpp/micro_frontend/gtcrn.cpp` 로 옮겨 쓰고, 공개된 학습 결과 `gtcrn_simple.onnx` 의 숫자를 `scripts/wakeword-train/export_gtcrn.py` 로 뽑아 `android/app/src/main/assets/denoise/gtcrn.bin` 에 담았습니다. 라이선스 전문은 `gtcrn.LICENSE` 에 있습니다.
 
 ## 3. 빌드 및 런타임 오픈소스 라이브러리
 

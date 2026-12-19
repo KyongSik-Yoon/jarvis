@@ -30,18 +30,20 @@ enum class WakeWordModel(
     val note: String,
     val defaultThreshold: Float,
     val thresholdPref: String,
+    /** 잡소리를 지운 소리를 더 잘 듣는지. 영어식은 지우면 오히려 덜 알아들어 쓰지 않는다. */
+    val likesCleanSound: Boolean,
 ) {
     ENGLISH(
         "hey_jarvis", "영어식 (기존)", "wakeword/hey_jarvis.tflite", "헤이 자비스",
         "영어 발음 “Hey Jarvis”로 배운 모델입니다. 엉뚱하게 깨는 일이 적지만 한국어 발음은 놓칠 수 있습니다.",
         // 공식 esphome/micro-wake-word-models v2/hey_jarvis.json 의 probability_cutoff
-        0.97f, "mww_threshold",
+        0.97f, "mww_threshold", likesCleanSound = false,
     ),
     KOREAN(
         "jarvis_ko", "한국어식 (새)", "wakeword_ko/jarvis_ko.tflite", "자비스",
         "한국어 발음으로 배운 모델입니다. “자비스”만 불러도, “헤이 자비스”라고 불러도 깨어납니다. 비슷한 말에 더 자주 깰 수 있습니다.",
-        // 차에서 부른 녹음 41번 중 0.70 은 25번, 0.80 은 21번 알아듣고, 한국어 말 7.5시간에 잘못 깬 건 11번과 8번이다.
-        0.70f, "mww_threshold_ko",
+        // 학습에 쓰지 않은 차 녹음 16번을 0.80 에서 모두 알아듣고, 한국어 말 7.5시간에 2번, 떠드는 모임 15시간에 7번 잘못 깼다.
+        0.80f, "mww_threshold_ko", likesCleanSound = true,
     ),
     ;
 
@@ -370,6 +372,23 @@ class LiteRtStreamingModel(modelBytes: ByteArray) : StreamingTfliteModel {
     }
 }
 
+/** 마이크 소리를 30ms 씩 받아 호출어 점수를 내는 것. */
+interface WakeWordScorer : AutoCloseable {
+    /** 직전 청크에서 새 점수가 나왔는지. */
+    val inferenceUpdated: Boolean
+
+    /** 직전 청크의 최대 진폭(0..32768): 마이크에 소리가 들어오는지 본다. */
+    val lastPeak: Int
+
+    /** 사람 말일 확률(0..1). */
+    val lastVadScore: Float
+    val vadPassed: Boolean
+
+    /** [WakeWordEngine.CHUNK_SAMPLES] 샘플을 넣고 호출어 점수(0..1)를 받는다. */
+    fun process(pcm: ShortArray): Float
+    fun reset()
+}
+
 /**
  * microWakeWord v2 온디바이스 스트리밍 추론 파이프라인(LiteRT + C++ micro_frontend).
  *
@@ -387,7 +406,7 @@ class WakeWordEngine(
     private val energyGate: Boolean = true,
     private val vadCutoff: Float = WakeWordDetector.VAD_THRESHOLD,
     slidingWindowSize: Int = WakeWordDetector.SLIDING_WINDOW_SIZE,
-) : AutoCloseable {
+) : WakeWordScorer {
     constructor(
         wakeModelBytes: ByteArray,
         vadModelBytes: ByteArray? = null,
@@ -416,22 +435,21 @@ class WakeWordEngine(
         private set
 
     /** 직전 청크에서 호출어 모델 새 추론이 수행됐는지. */
-    var inferenceUpdated: Boolean = false
+    override var inferenceUpdated: Boolean = false
         private set
 
-    /** 직전 청크의 최대 진폭(0..32768): 마이크에 소리가 들어오는지 본다. */
-    var lastPeak: Int = 0
+    override var lastPeak: Int = 0
         private set
 
     /** 최신 슬라이딩 윈도우 VAD 평균 확률(0..1, VAD 모델이 없으면 1.0). */
-    var lastVadScore: Float = if (vadModel == null) 1f else 0f
+    override var lastVadScore: Float = if (vadModel == null) 1f else 0f
         private set
 
     /** 현재 VAD 통과 여부(VAD 모델이 없으면 항상 true). */
-    val vadPassed: Boolean
+    override val vadPassed: Boolean
         get() = vadModel == null || lastVadScore > vadCutoff
 
-    fun reset() {
+    override fun reset() {
         silentChunks = 0
         gatedStateCleared = false
         skippedByGate = false
@@ -453,7 +471,7 @@ class WakeWordEngine(
     }
 
     /** 480샘플(30ms, 16kHz 16-bit PCM) 청크 하나를 처리하고 최신 슬라이딩 평균 호출어 확률(0..1)을 반환한다. */
-    fun process(pcm: ShortArray): Float {
+    override fun process(pcm: ShortArray): Float {
         require(pcm.size == CHUNK_SAMPLES) { "expected $CHUNK_SAMPLES samples, got ${pcm.size}" }
 
         var peak = 0

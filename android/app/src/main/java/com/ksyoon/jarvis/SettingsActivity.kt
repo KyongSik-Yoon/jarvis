@@ -44,6 +44,8 @@ class SettingsActivity : Activity() {
     private lateinit var wakeBtExcludeStatus: TextView
     private lateinit var wakeNote: TextView
     private lateinit var wakeModelNote: TextView
+    private lateinit var wakeClean: Switch
+    private lateinit var wakeCleanNote: TextView
     private val modelButtons = LinkedHashMap<WakeWordModel, TextView>()
     private val modeButtons = LinkedHashMap<WakeWordMode, TextView>()
     private lateinit var wakeThresholdLabel: TextView
@@ -219,6 +221,14 @@ class SettingsActivity : Activity() {
             render()
         })
         wakeModelNote = note().also(listenCard::addView)
+        wakeClean = switch("잡소리 지우고 듣기") { on ->
+            WakeWord.setCleaning(this, on)
+            Diagnostics.log(this, "· 잡소리 지우고 듣기: ${if (on) "켬" else "끔"}")
+            render()
+        }.also { sw ->
+            listenCard.addView(sw, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = px(12) })
+        }
+        wakeCleanNote = note().also(listenCard::addView)
         // 대기 조건 3단 선택(화면·충전 / 충전 중만 / 항상)
         listenCard.addView(note(color = HudColors.ICE, size = 12f).apply {
             text = "대기 조건"
@@ -566,6 +576,13 @@ class SettingsActivity : Activity() {
         wakeNote.text = "앱 밖에서도 “${model.phrase}”라고 부르면 자동으로 깨어납니다(온디바이스 microWakeWord v2). " +
             "켜 둔 동안 알림창에 표시되며 거기서 바로 끌 수 있습니다."
         wakeModelNote.text = model.note
+        wakeClean.isEnabled = model.likesCleanSound
+        wakeClean.isChecked = WakeWord.cleaning(this)
+        wakeCleanNote.text = if (model.likesCleanSound) {
+            "달리는 차처럼 시끄러운 곳에서 켜세요. 사람 말이 들릴 때만 잡소리를 지운 뒤 호출어를 찾습니다. 배터리를 조금 더 씁니다."
+        } else {
+            "“${WakeWordModel.KOREAN.label}”를 골랐을 때만 쓸 수 있습니다."
+        }
         markTab(modelButtons, model)
         markTab(modeButtons, WakeWord.mode(this))
         val th = WakeWord.threshold(this)

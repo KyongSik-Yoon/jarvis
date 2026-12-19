@@ -1,12 +1,14 @@
 """앱과 같은 계산(전처리, 5칸 평균, 말소리 문, 2.5초 쉬기)으로 호출어 모델들을 같은 시험지로 비교한다.
 
-사용: python evaluate.py <작업 폴더> 이름=모델.tflite ...
+사용: [CLEAN=1] python evaluate.py <작업 폴더> 이름=모델.tflite ...
+CLEAN=1 이면 소리를 모델에 넘기기 전에 잡소리를 지운다(sound.clean). 모임 녹음은 특징만 있어 빠진다.
 시험지는 학습에 쓰지 않은 것뿐이다: F5·M5 목소리, 다른 회사 목소리(KSS), zeroth·FLEURS test, 모임 녹음, MUSAN 10%, 차 소음 뒤 100초.
 """
 import glob
 import json
 import os
 import sys
+import zlib
 from concurrent.futures import ProcessPoolExecutor
 
 import numpy as np
@@ -18,8 +20,11 @@ W = os.path.abspath(sys.argv[1])
 F.W = W
 VAD = os.path.join(os.path.dirname(__file__), "../../android/app/src/main/assets/wakeword/vad.tflite")
 MODELS = dict(a.split("=", 1) for a in sys.argv[2:])
+CLEAN = bool(os.environ.get("CLEAN"))
 CUTS = np.round(np.arange(0.5, 1.0, 0.01), 2)
 CONDITIONS = ["깨끗", "차 소음 10dB", "차 소음 5dB", "차 소음 0dB", "전화 소리", "뭉갬 3kHz", "뭉갬 2kHz", "멀리+울림", "찌그러짐"]
+if CLEAN:
+    CONDITIONS = CONDITIONS[:4]
 POSITIVE = {"자비스": "te_jarvis", "헤이 자비스": "te_hey", "hey jarvis(영어)": "te_hey_en", "자비스(다른 목소리)": "kss_jarvis", "헤이 자비스(다른 목소리)": "kss_hey"}
 
 
@@ -45,13 +50,17 @@ def scores(feat, skip=0):
     return {m: np.where(gate, stream(p, q), 0)[skip // 3 :] for m, p in MODELS.items()}
 
 
+def feature(x):
+    return S.features(S.clean(x) if CLEAN else x)
+
+
 def spoil(x, how, rng):
     noise = rng.standard_normal(len(x)) * 12
     level = S.voice_level(x)
     if how.startswith("차 소음"):
         car = F.wav(f"{W}/noise/demand/TCAR/ch01.wav", 200, 100).astype(float)
         i = rng.integers(0, len(car) - len(x))
-        return S.mix(x, car[i : i + len(x)], float(how.split()[-1][:-2]), level) + noise
+        return S.fit(S.mix(x, car[i : i + len(x)], float(how.split()[-1][:-2]), level)) + noise
     x = x + noise
     return {
         "깨끗": lambda: x, "전화 소리": lambda: S.telephone(x), "뭉갬 3kHz": lambda: S.lowpass(x, 3000), "뭉갬 2kHz": lambda: S.lowpass(x, 2000),
@@ -64,13 +73,16 @@ def positive(job):
     rng = np.random.default_rng(seed)
     x = np.zeros(len(a) + 48000)
     x[32000 : 32000 + len(a)] = a / np.abs(a).max() * 6000
-    return name, how, {m: float(v.max()) for m, v in scores(S.features(spoil(x, how, rng)), 150).items()}
+    return name, how, {m: float(v.max()) for m, v in scores(feature(spoil(x, how, rng)), 150).items()}
 
 
 def negative(job):
     """(묶음 이름, 시간, 모델별 문턱마다 잘못 깨운 횟수)"""
     name, kind, arg = job
-    if kind == "mmap":
+    kept = f"{W}/cleanfeat/{zlib.crc32(repr(job).encode()):08x}.npy"  # 지우는 데 오래 걸려 한 번만 한다
+    if CLEAN and os.path.exists(kept):
+        feats = [np.load(kept)]
+    elif kind == "mmap":
         from mmap_ninja.ragged import RaggedMmap
 
         m = RaggedMmap(arg[0])
@@ -80,8 +92,11 @@ def negative(job):
         it = {"parquet": lambda: F.parquet_audio(*arg), "wav": lambda: (F.wav(p, start, 120) for p, start in arg), "clips": lambda: clips(arg)}.get(kind, list)()
         if kind == "long":
             it = (x for p in arg for x in F.long_audio(p))
-        feats = [S.features(np.concatenate([np.zeros(4800), x.astype(float)])) for x in it]
+        feats = [feature(np.concatenate([np.zeros(4800), x.astype(float)])) for x in it]
     feat = np.concatenate(feats)
+    if CLEAN and not os.path.exists(kept):
+        os.makedirs(os.path.dirname(kept), exist_ok=True)
+        np.save(kept, feat)
     out = {}
     for m, v in scores(feat).items():
         out[m] = []
@@ -133,7 +148,7 @@ if __name__ == "__main__":
         neg += [("한국어 실제 말", "parquet", ([f"{f}.parquet"], k / 4, (k + 1) / 4)) for k in range(4)]
     tube = F.yodas(True)
     neg += [("한국어 유튜브", "long", tube[i::16]) for i in range(16) if tube[i::16]]
-    for m in glob.glob(f"{W}/neg/dinner_party_eval/*/*_mmap"):
+    for m in glob.glob(f"{W}/neg/dinner_party_eval/*/*_mmap") if not CLEAN else ():
         neg += [("여럿이 떠드는 모임", "mmap", (m, i)) for i in range(len(RaggedMmap(m)))]
     neg.append(("여러 장소 소음", "wav", [(p, 200) for p in sorted(glob.glob(f"{W}/noise/demand/*/ch01.wav"))]))  # 앞 200초는 학습에 썼다
     held = [(p, 0) for p in sorted(glob.glob(f"{W}/musan_x/musan/*/**/*.wav", recursive=True)) if F.held_out(p)]

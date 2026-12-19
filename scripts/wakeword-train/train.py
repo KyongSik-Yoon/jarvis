@@ -1,8 +1,9 @@
 """특징으로 호출어 모델 하나를 학습하고 앱에 넣을 수 있는 tflite 로 바꾼다.
 
-사용: python train.py <작업 폴더> jarvis|hey [단계 수] [결과 이름] [말투 바꾼 자료의 몫 0~1]
+사용: python train.py <작업 폴더> jarvis|hey [단계 수] [결과 이름] [말투 바꾼 자료의 몫 0~1] [실제 목소리 녹음 이름,이름…]
 작업 폴더의 mww_src/ 에 github.com/kahrendt/microWakeWord 를 받아 둔다(설치본에는 audio 부분이 빠져 있다).
 """
+import contextlib
 import os
 import subprocess
 import sys
@@ -13,6 +14,7 @@ W, NAME = os.path.abspath(sys.argv[1]), sys.argv[2]
 STEPS = int(sys.argv[3]) if len(sys.argv) > 3 else 15000
 RUN = sys.argv[4] if len(sys.argv) > 4 else NAME
 VOICE = float(sys.argv[5]) if len(sys.argv) > 5 else 0.0
+ME = sys.argv[6].split(",") if len(sys.argv) > 6 else []  # 여기 적지 않은 녹음은 시험용으로 남는다
 F = os.path.join(W, "feat")
 
 
@@ -37,15 +39,26 @@ features += [
 ]
 
 # 두 번째 학습부터: 더 모은 말과, 앞 모델이 잘못 깬 순간들(mine.py).
-for name, weight in (("neg_yodas", 9.0), ("neg_meeting", 6.0), ("neg_korean2", 4.0), (f"neg_hard_{NAME}", 7.0), (f"neg_hard_{NAME}2", 7.0)):
+for name, weight in (("neg_yodas", 9.0), ("neg_meeting", 6.0), ("neg_korean2", 4.0), (f"neg_hard_{NAME}", 7.0), (f"neg_hard_{NAME}2", 3.0 if ME else 7.0)):
     if os.path.isdir(f"{F}/{name}"):
         features.append(feature(name, weight, False, "random"))
+
+if ME:
+    for name in ME:
+        features.append(feature(f"pos_me_{name}", 3.0 / len(ME), True, "truncate_start"))
+        features.append(feature(f"neg_me_{name}", 1.5 / len(ME), False, "truncate_start"))
+    features += [
+        feature("pos_jarvis_drive", 1.2, True, "truncate_start"), feature("pos_hey_drive", 0.8, True, "truncate_start"),
+        feature("neg_confuse_drive", 1.5, False, "truncate_start"),
+        feature("neg_korean_drive", 2.0, False, "random"), feature("neg_yodas_drive", 2.0, False, "random"),
+    ]
 
 # 학습 도구가 마지막에 찾는 시험 묶음. 진짜 시험은 evaluate.py 가 한다.
 for d in {f["features_dir"] for f in features}:
     for a, b in (("validation", "testing"), ("validation_ambient", "testing_ambient")):
-        if os.path.isdir(f"{d}/{a}") and not os.path.lexists(f"{d}/{b}"):
-            os.symlink(a, f"{d}/{b}")
+        if os.path.isdir(f"{d}/{a}"):
+            with contextlib.suppress(FileExistsError):  # 두 학습을 동시에 띄우면 서로 먼저 만든다
+                os.symlink(a, f"{d}/{b}")
 
 last = STEPS // 3
 config = dict(
