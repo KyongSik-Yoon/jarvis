@@ -26,6 +26,7 @@ object Listener {
     private var heardSpeech = false
     private var stopping = false
     private var usedBtSco = false
+    private var speechGate = SpeechStartGate()
     /** 마지막으로 속삭 듣기(정상 종료·타임아웃·취소 포함)가 끝난 시각(elapsedRealtime). */
     @Volatile var lastEndedAt = 0L
         private set
@@ -123,25 +124,35 @@ object Listener {
         heardSpeech = false
         stopping = false
         usedBtSco = false
+        speechGate = SpeechStartGate()
         val noSpeechLimit = if (trigger == "follow-up") NO_SPEECH_FOLLOW_UP_MS else NO_SPEECH_DIRECT_MS
         r.setRecognitionListener(object : RecognitionListener {
             override fun onReadyForSpeech(params: Bundle?) {
                 alive(app, c)
                 checkListenSco(app)
+                Hud.micReady()
                 armNoSpeech(app, c, noSpeechLimit)
-                // 음성 응답("네, 보스.")으로 이미 알린 호출은 중복 뽕 소리를 내지 않는다.
-                if (!silentReady) Speaker.earcon(app, Earcon.LISTEN)
+                // 블루투스 마이크는 "네, 보스." 뒤로도 통화 길이 열리기까지 1초 안팎이 더 걸린다: 열린 때를 소리로 따로 알린다.
+                // 폰 마이크는 곧바로 열리므로, 음성 응답으로 이미 알린 호출에 뽕 소리를 겹치지 않는다.
+                val cueMs = when {
+                    SpeakerAudio.isListeningOverBluetooth(Speaker.audioRouteSnapshot(app)) -> Speaker.readyCueOverBluetooth(app)
+                    !silentReady && !Diagnostics.quiet -> {
+                        Speaker.earcon(app, Earcon.LISTEN)
+                        Earcons.durationMs(Earcon.LISTEN)
+                    }
+                    else -> 0
+                }
+                if (cueMs > 0) speechGate.cuePlaying(SystemClock.elapsedRealtime(), cueMs)
                 Diagnostics.log(app, "· ready after ${elapsed()} ms (무발화 제한 ${noSpeechLimit / 1000}초)")
             }
             override fun onBeginningOfSpeech() {
                 alive(app, c)
                 checkListenSco(app)
-                noSpeechTimer?.let(handler::removeCallbacks)
-                noSpeechTimer = null
-                heardSpeech = true
+                if (speechGate.begin(SystemClock.elapsedRealtime())) speechStarted()
             }
             override fun onRmsChanged(rmsdB: Float) {
                 alive(app, c)
+                if (speechGate.level(SystemClock.elapsedRealtime(), rmsdB)) speechStarted()
                 Hud.level(rmsdB)
             }
             override fun onBufferReceived(buffer: ByteArray?) {}
@@ -247,6 +258,12 @@ object Listener {
         }.also { handler.postDelayed(it, SILENCE_LIMIT_MS) }
     }
 
+    private fun speechStarted() {
+        noSpeechTimer?.let(handler::removeCallbacks)
+        noSpeechTimer = null
+        heardSpeech = true
+    }
+
     /** 준비 완료 뒤 [limitMs] 동안 말소리가 시작되지 않으면 직접 종료한다(배경 소음에 속삭이 오래 묶이지 않게). */
     private fun armNoSpeech(app: Context, c: Cell, limitMs: Long) {
         noSpeechTimer?.let(handler::removeCallbacks)
@@ -312,5 +329,40 @@ object Listener {
         SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE -> "속삭에 받아쓰기 모델이 없습니다."
         SpeechRecognizer.ERROR_SERVER -> "받아쓰기에 실패했습니다."
         else -> "받아쓰기 오류, 코드 $error."
+    }
+}
+
+/**
+ * 준비 신호음이 마이크로 되돌아온 것을 말소리로 치지 않는다. 속삭은 "소리가 시작됐다"를 크기만 보고 한 번만 알리므로,
+ * 신호음이 그 한 번을 써 버리면 아무 말이 없어도 무발화 제한이 풀린다. 신호음 동안 온 알림은 미뤄 두었다가,
+ * 끝난 뒤에도 그만큼 큰 소리가 이어질 때 말이 시작된 것으로 본다.
+ */
+internal class SpeechStartGate {
+    private var cueUntil = 0L
+    private var held = false
+
+    fun cuePlaying(now: Long, lengthMs: Int) {
+        cueUntil = now + lengthMs + ECHO_TAIL_MS
+    }
+
+    /** 속삭이 소리가 시작됐다고 알렸다. 말소리로 쳐도 되면 true. */
+    fun begin(now: Long): Boolean {
+        held = now < cueUntil
+        return !held
+    }
+
+    /** 소리 크기가 왔다. 미뤄 둔 알림을 이제 말소리로 쳐도 되면 한 번 true. */
+    fun level(now: Long, db: Float): Boolean {
+        if (!held || now < cueUntil || db < SPEECH_DB) return false
+        held = false
+        return true
+    }
+
+    companion object {
+        /** 블루투스로 나간 소리가 차 안에 울리고 마이크로 돌아오기까지의 여유. */
+        const val ECHO_TAIL_MS = 400L
+
+        /** 속삭이 소리가 시작됐다고 보는 크기(최대 진폭 1500)를 dBFS 로. */
+        const val SPEECH_DB = -26.8f
     }
 }
