@@ -26,6 +26,12 @@ object Earcons {
     const val RATE = 48_000
 
     /**
+     * 블루투스 통화 길로 낼 때 줄이는 크기(약 -10dB, 귀에는 절반쯤). 통화 음량은 음악·답에 쓰는 미디어 음량과 따로 맞춰지고
+     * 더 크게 되어 있기 쉬워, 같은 크기로 내면 신호음만 튈 수 있다(2026-12-19 사용자가 듣고 알려 줌).
+     */
+    const val CALL_PATH_GAIN = 0.32f
+
+    /**
      * 음 하나: [at] 초에 시작해 [length] 초 동안 [from] Hz 에서 [to] Hz 로 미끄러진다(귀에 고르게 들리도록 지수로).
      * [partials] 는 (배음 배수, 세기). 시작은 [attack] 초 동안 부드럽게 올리고 끝 [release] 초 동안 0 까지 내린다 —
      * 소리가 툭 끊기며 나는 딸깍 소리를 막는다. [decay] 는 초당 잦아드는 빠르기(0 이면 고르게).
@@ -89,6 +95,8 @@ object Earcons {
         val loudest = mix.maxOf { abs(it) }.takeIf { it > 0 } ?: 1.0
         return ShortArray(total) { (mix[it] / loudest * peak * Short.MAX_VALUE).roundToInt().toShort() }
     }
+
+    fun scaled(pcm: ShortArray, gain: Float): ShortArray = ShortArray(pcm.size) { (pcm[it] * gain).roundToInt().toShort() }
 
     fun durationMs(e: Earcon): Int = render(e).size * 1000 / RATE
 
