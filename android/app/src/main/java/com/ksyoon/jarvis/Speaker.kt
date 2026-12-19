@@ -275,12 +275,15 @@ object Speaker {
         return AudioRouteSnapshot(mode, commType, hasA2dp, mediaTargets)
     }
 
+    /** 차량 UI 모드(Android Auto·차량 도크 등)인지 확인한다. */
+    internal fun isCarUiMode(ctx: Context): Boolean = runCatching {
+        ctx.applicationContext.getSystemService(UiModeManager::class.java)?.currentModeType == Configuration.UI_MODE_TYPE_CAR
+    }.getOrDefault(false)
+
     /** 현재 연결된 블루투스 출력 기기 이름과 차량 UI 모드로 안정화 프로필(차량 vs 이어폰)을 고른다. */
     private fun currentSettleProfile(ctx: Context): A2dpSettleProfile {
         val app = ctx.applicationContext
-        val isCarUi = runCatching {
-            app.getSystemService(UiModeManager::class.java)?.currentModeType == Configuration.UI_MODE_TYPE_CAR
-        }.getOrDefault(false)
+        val isCarUi = isCarUiMode(app)
         val btNames = runCatching {
             val am = app.getSystemService(AudioManager::class.java) ?: return@runCatching emptyList()
             am.getDevices(AudioManager.GET_DEVICES_OUTPUTS)

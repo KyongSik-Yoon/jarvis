@@ -37,6 +37,15 @@ object WakeWordPolicy {
         return excludedTokens.any { token -> token.isNotEmpty() && name.contains(token, ignoreCase = true) }
     }
 
+    /**
+     * 차량 블루투스면 true. 호출어 대기는 통신 장치(SCO)를 대기 내내 잡으므로, 차량에서는 헤드유닛이 이를
+     * 전화 통화로 인식해 통화 화면에 머문다. 그래서 차량은 수동 제외 목록과 무관하게 폰 내장 마이크로 대기한다.
+     * 입력 이름이 비어 있는 헤드유닛은 연결된 차량 출력([carOutputConnected])으로 보완 판정한다.
+     */
+    fun isCarBluetooth(productName: String?, isCarUiMode: Boolean, carOutputConnected: Boolean): Boolean =
+        isCarUiMode || SpeakerAudio.isCarAudioDeviceName(productName) ||
+            (productName.isNullOrBlank() && carOutputConnected)
+
     /** 제외 기기 문자열에 새 기기 이름을 중복 없이 덧붙인다. */
     fun appendExcludedBluetoothDevice(raw: String?, productName: String): String {
         val clean = productName.trim()

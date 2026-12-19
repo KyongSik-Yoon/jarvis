@@ -205,6 +205,24 @@ class WakeWordTest {
     }
 
     @Test
+    fun 차량_블루투스는_제외_목록이_비어도_호출어_마이크에서_빠지고_이어폰은_남는다() {
+        fun car(name: String?, uiMode: Boolean = false, carOutput: Boolean = false) =
+            WakeWordPolicy.isCarBluetooth(name, isCarUiMode = uiMode, carOutputConnected = carOutput)
+
+        assertTrue(car("EV6"))
+        assertTrue(car("KIA EV6"))
+        assertTrue(car("BT-Audio-1234", uiMode = true))
+        assertTrue(car("", carOutput = true))
+        assertTrue(car(null, carOutput = true))
+
+        assertFalse(car(null))
+        assertFalse(car("soundcore C50i"))
+        assertFalse(car("Oscar Buds"))
+        // 차와 이어폰이 함께 연결돼 있어도 이름이 있는 이어폰은 계속 쓴다.
+        assertFalse(car("Galaxy Buds3 Pro", carOutput = true))
+    }
+
+    @Test
     fun 다운로드된_microWakeWord_v2_모델_2종이_TFLite_INT8_스트리밍_규격과_일치한다() {
         val dir = File("src/main/assets/wakeword")
         val wakeFile = File(dir, "hey_jarvis.tflite")

@@ -48,6 +48,7 @@ class WakeWordService : Service() {
     @Volatile private var bluetoothOption = false
     @Volatile private var excludedBluetoothDevices: Set<String> = emptySet()
     @Volatile private var bluetoothConnected = false
+    private var carExcluded = false
     @Volatile private var mediaActive = false
     @Volatile private var activeBluetoothRoute = false
     @Volatile private var commDeviceHeld = false
@@ -166,7 +167,11 @@ class WakeWordService : Service() {
 
     private fun refreshAudioState() {
         val am = audioManager ?: return
-        bluetoothConnected = findBluetoothInput(am) != null
+        val btInput = findBluetoothInput(am)
+        bluetoothConnected = btInput != null
+        val carOnly = bluetoothOption && btInput == null && bluetoothInputs(am).any { isCarBluetooth(am, it) }
+        if (carOnly && !carExcluded) Diagnostics.log(this, "· 차량 블루투스 감지 — 호출어는 폰 마이크로 대기")
+        carExcluded = carOnly
         val playing = isMediaPlaying(am, runCatching { am.activePlaybackConfigurations }.getOrNull())
         mediaActive = playing
         main.removeCallbacks(mediaIdleTask)
@@ -520,12 +525,24 @@ class WakeWordService : Service() {
         Conversation.trigger(app, "wake-word")
     }
 
+    private fun bluetoothInputs(am: AudioManager): List<AudioDeviceInfo> =
+        runCatching { am.getDevices(AudioManager.GET_DEVICES_INPUTS) }.getOrNull().orEmpty().filter {
+            it.type == AudioDeviceInfo.TYPE_BLE_HEADSET || it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO
+        }
+
+    private fun isCarBluetooth(am: AudioManager, input: AudioDeviceInfo): Boolean = WakeWordPolicy.isCarBluetooth(
+        productName = input.productName?.toString(),
+        isCarUiMode = Speaker.isCarUiMode(this),
+        carOutputConnected = runCatching { am.getDevices(AudioManager.GET_DEVICES_OUTPUTS) }.getOrNull().orEmpty().any {
+            (it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP || it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO) &&
+                SpeakerAudio.isCarAudioDeviceName(it.productName?.toString())
+        },
+    )
+
     private fun findBluetoothInput(am: AudioManager): AudioDeviceInfo? {
-        val inputs = runCatching { am.getDevices(AudioManager.GET_DEVICES_INPUTS) }.getOrNull() ?: return null
         val excluded = excludedBluetoothDevices
-        val allowed = inputs.filter { d ->
-            (d.type == AudioDeviceInfo.TYPE_BLE_HEADSET || d.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO) &&
-                !WakeWordPolicy.isBluetoothDeviceExcluded(d.productName?.toString(), excluded)
+        val allowed = bluetoothInputs(am).filter { d ->
+            !WakeWordPolicy.isBluetoothDeviceExcluded(d.productName?.toString(), excluded) && !isCarBluetooth(am, d)
         }
         return allowed.firstOrNull { it.type == AudioDeviceInfo.TYPE_BLE_HEADSET }
             ?: allowed.firstOrNull { it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO }
