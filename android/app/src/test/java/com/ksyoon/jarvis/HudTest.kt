@@ -302,4 +302,13 @@ class HudTest {
         assertFalse(HudCaptionPolicy.shouldAutoScrollHeardToEnd("긴 사용자 발화", heardSpoken = 0))
         assertFalse(HudCaptionPolicy.shouldAutoScrollHeardToEnd("   ", heardSpoken = -1))
     }
+
+    @Test
+    fun 마이크가_열리기_전에는_듣는_중이라고_하지_않는다() {
+        val opening = HudState(listening = true, micOpening = true)
+        assertEquals("마이크 여는 중", opening.label(0L).second)
+        // 단계는 그대로라 여는 동안에도 코어를 눌러 취소할 수 있다.
+        assertEquals(Phase.LISTENING, opening.phase())
+        assertEquals("듣는 중", opening.copy(micOpening = false).label(0L).second)
+    }
 }

@@ -46,11 +46,13 @@ enum class A2dpSettleProfile(
     val minTotalMs: Long,
     val postA2dpMs: Long,
     val maxWaitMs: Long,
+    /** 통화 길이 열린 직후 준비 신호음 앞에 두는 무음: 기기가 통화 소리를 내보내기 시작하기 전의 첫소리가 잘리지 않게. */
+    val cueLeadMs: Int,
 ) {
     /** 일반 블루투스 이어폰·헤드셋: 전환이 빨라 최소한의 안정화만 기다린다. */
-    HEADSET("이어폰", minTotalMs = 220L, postA2dpMs = 120L, maxWaitMs = 650L),
+    HEADSET("이어폰", minTotalMs = 220L, postA2dpMs = 120L, maxWaitMs = 650L, cueLeadMs = 120),
     /** 차량 헤드유닛(HFP→A2DP 전환 및 앰프 언뮤트가 느림): 넉넉한 안정화 여유를 둔다. */
-    CAR("차량", minTotalMs = 900L, postA2dpMs = 650L, maxWaitMs = 2_000L),
+    CAR("차량", minTotalMs = 900L, postA2dpMs = 650L, maxWaitMs = 2_000L, cueLeadMs = 350),
 }
 
 /** 답·보고 낭독 동안 다른 앱의 재생 소리(팟캐스트·영어 학습·음악 등)를 다루는 오디오 포커스 모드. */
@@ -117,6 +119,10 @@ object SpeakerAudio {
 
     fun isBtCommType(type: Int?): Boolean =
         type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO || type == AudioDeviceInfo.TYPE_BLE_HEADSET
+
+    /** 지금 블루투스 통화 길(차·이어폰 마이크)로 듣고 있는지. 전화 통화 중은 제외한다. */
+    fun isListeningOverBluetooth(snapshot: AudioRouteSnapshot): Boolean =
+        snapshot.mode != AudioManager.MODE_IN_CALL && isBtCommType(snapshot.commDeviceType)
 
     /** 현재 미디어 재생이 블루투스 통화(SCO/BLE) 채널에 묶여 있거나 통신 모드인지 판별한다(실제 전화 통화 MODE_IN_CALL 은 제외). */
     fun isMediaRoutedToSco(snapshot: AudioRouteSnapshot): Boolean {
@@ -568,6 +574,52 @@ object Speaker {
         if (e == Earcon.THINKING) Diagnostics.log(ctx, "· earcon ${e.name}")
     }
     private val pcm = HashMap<Earcon, ShortArray>()
+
+    /**
+     * 블루투스 마이크가 열린 뒤 울리는 "이제 말하세요" 신호음. 통화 길이 열려 있는 동안 미디어 소리는 어디로 나갈지
+     * 기기마다 다르므로, 마이크와 같은 통화 길로 낸다. 소리가 다 나갈 때까지 걸리는 시간(ms)을 돌려준다.
+     */
+    fun readyCueOverBluetooth(ctx: Context, quiet: Boolean = Diagnostics.quiet): Int {
+        if (quiet) return 0
+        val app = ctx.applicationContext
+        val lead = currentSettleProfile(app).cueLeadMs
+        val tone = pcm.getOrPut(Earcon.LISTEN) { Earcons.render(Earcon.LISTEN) }
+        val sound = ShortArray(lead * Earcons.RATE / 1000) + tone
+        val length = sound.size * 1000 / Earcons.RATE
+        return runCatching {
+            val track = AudioTrack.Builder()
+                .setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                        .build(),
+                )
+                .setAudioFormat(
+                    AudioFormat.Builder()
+                        .setSampleRate(Earcons.RATE)
+                        .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                        .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                        .build(),
+                )
+                .setTransferMode(AudioTrack.MODE_STATIC)
+                .setBufferSizeInBytes(sound.size * 2)
+                .build()
+            track.write(sound, 0, sound.size)
+            track.play()
+            main.postDelayed({
+                val to = runCatching { track.routedDevice }.getOrNull()?.let { SpeakerAudio.deviceTypeName(it.type) } ?: "-"
+                val volume = runCatching {
+                    val am = app.getSystemService(AudioManager::class.java)
+                    "${am.getStreamVolume(AudioManager.STREAM_VOICE_CALL)}/${am.getStreamMaxVolume(AudioManager.STREAM_VOICE_CALL)}"
+                }.getOrDefault("-")
+                Diagnostics.log(app, "· 준비 신호음: 나간 곳=$to, 앞 무음 $lead ms, 통화 음량=$volume")
+            }, lead.toLong())
+            main.postDelayed({ track.release() }, length + 500L)
+            length
+        }.onFailure {
+            Diagnostics.log(app, "· 준비 신호음 재생 실패: ${it.javaClass.simpleName} ${it.message}")
+        }.getOrDefault(0)
+    }
 
     /** 폰에 깔린(받아 둔) 한국어 음성들과 엔진이 지금 쓰는 음성의 이름. 엔진이 안 뜨면 빈 목록. */
     fun koreanVoices(ctx: Context, then: (List<Voice>, String?) -> Unit) = withEngine(ctx) { t ->

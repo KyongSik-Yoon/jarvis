@@ -229,6 +229,7 @@ class HudCaptions(context: Context, private val compact: Boolean) {
         val replyText: CharSequence = when {
             said.isNotBlank() -> progress(said, saidSpoken, HudColors.alpha(lit, 0.45f), lit)
             transientText != null -> hint(transientText)
+            p == Phase.LISTENING && s.micOpening -> hint(if (compact) "마이크를 여는 중… · 코어 탭으로 취소" else "마이크를 여는 중…")
             p == Phase.LISTENING -> hint(if (compact) "말씀하세요… · 코어 탭으로 취소" else "말씀하세요…")
             p == Phase.CONFIRMING -> hint(if (compact) "코어를 누르면 취소" else "코어를 한 번 더 누르면 전송이 취소됩니다")
             p == Phase.IDLE && !alert -> hint("무엇을 도와드릴까요, 보스?")

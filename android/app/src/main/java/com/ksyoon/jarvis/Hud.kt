@@ -25,6 +25,8 @@ enum class Phase(val code: String, val ko: String) {
  */
 data class HudState(
     val listening: Boolean = false,
+    /** 듣기를 시작했지만 마이크가 아직 열리지 않았는지(차·이어폰 마이크는 통화 길로 바뀌는 데 1초 안팎이 걸린다). */
+    val micOpening: Boolean = false,
     /** 답이 끝난 뒤 이어 듣기 마이크를 열기까지 짧은 대기 중인지(화면 꺼짐 방지 동기화용; phase 는 바꾸지 않는다). */
     val followUpPending: Boolean = false,
     val user: UserTurn = UserTurn.NONE,
@@ -91,6 +93,7 @@ data class HudState(
         val p = phase()
         return when {
             alert(now) && p != Phase.LISTENING -> "ALERT" to "확인이 필요합니다"
+            p == Phase.LISTENING && micOpening -> "LINKING" to "마이크 여는 중"
             else -> p.code to p.ko
         }
     }
@@ -344,7 +347,11 @@ object Hud {
     fun unwatch(w: () -> Unit) { watchers -= w }
 
     fun listening(on: Boolean) = update {
-        if (on) it.copy(listening = true, heard = "", reply = "", alertUntil = 0L) else it.copy(listening = false)
+        if (on) {
+            it.copy(listening = true, micOpening = true, heard = "", reply = "", alertUntil = 0L)
+        } else {
+            it.copy(listening = false, micOpening = false)
+        }
     }.also {
         if (!demo) {
             if (on) speakingLevel = -1f
@@ -354,6 +361,9 @@ object Hud {
             }
         }
     }
+
+    /** 마이크가 실제로 열렸다: 이제 말해도 된다고 보여 준다. */
+    fun micReady() = update { if (it.micOpening) it.copy(micOpening = false) else it }
 
     fun followUpPending(on: Boolean) = update { if (it.followUpPending == on) it else it.copy(followUpPending = on) }
 

@@ -174,4 +174,34 @@ class SpeakerAudioTest {
             SpeakerAudio.shouldAnnounceToCar(true, SpeakerAudio.settleProfileFor(isCarUiMode = false, bluetoothDeviceNames = listOf("EV6"))),
         )
     }
+
+    @Test
+    fun 준비_신호음은_블루투스_마이크로_들을_때만_통화_길로_낸다() {
+        fun snap(mode: Int, comm: Int?) = AudioRouteSnapshot(mode, comm, hasA2dpOutput = true, mediaTargetTypes = null)
+        assertEquals(true, SpeakerAudio.isListeningOverBluetooth(snap(AudioManager.MODE_IN_COMMUNICATION, AudioDeviceInfo.TYPE_BLUETOOTH_SCO)))
+        assertEquals(true, SpeakerAudio.isListeningOverBluetooth(snap(AudioManager.MODE_IN_COMMUNICATION, AudioDeviceInfo.TYPE_BLE_HEADSET)))
+        // 차에 연결돼 있어도 폰 마이크로 들으면 지금까지와 같다.
+        assertEquals(false, SpeakerAudio.isListeningOverBluetooth(snap(AudioManager.MODE_NORMAL, AudioDeviceInfo.TYPE_BUILTIN_EARPIECE)))
+        // 전화 통화에는 소리를 섞지 않는다.
+        assertEquals(false, SpeakerAudio.isListeningOverBluetooth(snap(AudioManager.MODE_IN_CALL, AudioDeviceInfo.TYPE_BLUETOOTH_SCO)))
+    }
+
+    @Test
+    fun 준비_신호음이_마이크로_돌아와도_말소리로_치지_않는다() {
+        val loud = SpeechStartGate.SPEECH_DB + 5f
+        val end = 1_000L + 500 + SpeechStartGate.ECHO_TAIL_MS
+        // 신호음만 들리고 조용하면 끝까지 말이 시작되지 않은 것이다.
+        val quiet = SpeechStartGate().apply { cuePlaying(1_000L, 500) }
+        assertEquals(false, quiet.begin(1_400L))
+        assertEquals(false, quiet.level(1_450L, loud))
+        assertEquals(false, quiet.level(end + 60, -60f))
+        // 신호음에 겹쳐 말을 시작했으면 신호음이 끝난 뒤 이어지는 소리로 한 번 알아챈다.
+        val over = SpeechStartGate().apply { cuePlaying(1_000L, 500) }
+        assertEquals(false, over.begin(1_400L))
+        assertEquals(true, over.level(end, loud))
+        assertEquals(false, over.level(end + 60, loud))
+        // 신호음 뒤에 시작한 말과, 신호음이 없던 듣기는 곧바로 말소리다.
+        assertEquals(true, SpeechStartGate().apply { cuePlaying(1_000L, 500) }.begin(end))
+        assertEquals(true, SpeechStartGate().begin(1L))
+    }
 }
