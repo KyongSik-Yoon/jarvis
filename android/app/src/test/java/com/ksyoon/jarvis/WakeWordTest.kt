@@ -244,6 +244,21 @@ class WakeWordTest {
         }
     }
 
+    @Test
+    fun 한국어_모델은_기존_모델과_같은_규격이고_임계값을_따로_기억한다() {
+        val bytes = File("src/main/assets", WakeWordModel.KOREAN.asset).readBytes()
+        assertEquals("TFL3", String(bytes, 4, 4, Charsets.US_ASCII))
+        assertEquals(TfliteIoSpec(listOf(1, 3, 40), 9, listOf(1, 1), 3), parseTfliteIoSpec(bytes))
+
+        assertEquals(WakeWordModel.ENGLISH, WakeWordModel.fromKey(null))
+        assertEquals(WakeWordModel.ENGLISH, WakeWordModel.fromKey("없는 모델"))
+        for (m in WakeWordModel.entries) {
+            assertEquals(m, WakeWordModel.fromKey(m.key))
+            assertTrue(m.defaultThreshold in WakeWordDetector.MIN_THRESHOLD..WakeWordDetector.MAX_THRESHOLD)
+        }
+        assertEquals(WakeWordModel.entries.size, WakeWordModel.entries.map { it.thresholdPref }.toSet().size)
+    }
+
     private data class TfliteIoSpec(
         val inputShape: List<Int>,
         val inputType: Int,
