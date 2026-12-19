@@ -48,7 +48,10 @@ class WakeWordService : Service() {
     @Volatile private var bluetoothOption = false
     @Volatile private var excludedBluetoothDevices: Set<String> = emptySet()
     @Volatile private var bluetoothConnected = false
-    private var carExcluded = false
+    @Volatile private var carExcluded = false
+
+    /** 마지막으로 기록한 실제 마이크(바뀔 때만 진단에 남긴다). */
+    private var loggedMic = ""
     @Volatile private var mediaActive = false
     @Volatile private var activeBluetoothRoute = false
     @Volatile private var commDeviceHeld = false
@@ -480,11 +483,16 @@ class WakeWordService : Service() {
             if (running) main.post { if (running) updateNotification() }
             try {
                 rec.startRecording()
+                var micChecked = false
                 while (active && !paused && shouldListen() && shouldUseBluetooth() == activeBluetoothRoute) {
                     val read = readFull(rec, buf)
                     if (read <= 0) break
                     val score = eng.process(buf)
-                    WakeWord.emitScore(score)
+                    if (!micChecked) {
+                        micChecked = true
+                        noteActualMic(app, rec)
+                    }
+                    WakeWord.emitScore(score, eng.lastPeak, eng.lastVadScore)
                     if (eng.inferenceUpdated && detector.feed(score, SystemClock.elapsedRealtime(), eng.vadPassed)) {
                         val fromBt = activeBluetoothRoute
                         Diagnostics.log(
@@ -508,6 +516,17 @@ class WakeWordService : Service() {
         }
         runCatching { eng.close() }
         engine = null
+    }
+
+    /** 요청이 아니라 OS 가 실제로 이어 준 마이크와, 다른 앱 때문에 무음으로 막혔는지를 남긴다. */
+    private fun noteActualMic(app: Context, rec: AudioRecord) {
+        val type = runCatching { rec.routedDevice?.type }.getOrNull()
+        val name = type?.let { SpeakerAudio.deviceTypeName(it) } ?: "알 수 없음"
+        val silenced = runCatching { rec.activeRecordingConfiguration?.isClientSilenced }.getOrNull() == true
+        val text = name + (if (silenced) ", 다른 앱 때문에 무음" else "") + (if (carExcluded) ", 차량 연결" else "")
+        if (text == loggedMic) return
+        loggedMic = text
+        Diagnostics.log(app, "· 호출어 실제 마이크: $text")
     }
 
     /** 호출어 감지 뒤 어시스턴트를 깨운다: 블루투스 이어폰 호출이면 핸즈프리 턴으로 바로 듣고, 일반 호출은 메인 HUD가 보이지 않고 화면이 켜져 잠금 해제된 상태일 때만 오버레이 카드로 연다. */
@@ -548,6 +567,13 @@ class WakeWordService : Service() {
             ?: allowed.firstOrNull { it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO }
     }
 
+    /** 폰 본체 마이크. 여러 개면 입 쪽(bottom)을 고른다. */
+    private fun builtinMic(am: AudioManager): AudioDeviceInfo? {
+        val mics = runCatching { am.getDevices(AudioManager.GET_DEVICES_INPUTS) }.getOrNull().orEmpty()
+            .filter { it.type == AudioDeviceInfo.TYPE_BUILTIN_MIC }
+        return mics.firstOrNull { it.address == "bottom" } ?: mics.firstOrNull()
+    }
+
     private fun openRecorder(bufferBytes: Int, useBluetooth: Boolean): AudioRecord? = runCatching {
         val am = audioManager
         var btInput: AudioDeviceInfo? = null
@@ -578,6 +604,9 @@ class WakeWordService : Service() {
         if (r.state == AudioRecord.STATE_INITIALIZED) {
             if (btRouted && btInput != null) {
                 runCatching { r.setPreferredDevice(btInput) }
+            } else if (carExcluded && am != null) {
+                // 차가 연결돼 있어도 OS 의 선택에 맡기지 않고 폰 마이크로 못박는다.
+                builtinMic(am)?.let { runCatching { r.setPreferredDevice(it) } }
             }
             activeBluetoothRoute = btRouted
             bluetoothActive = btRouted
@@ -722,6 +751,18 @@ object WakeWord {
     @Volatile var lastScore = 0f
         private set
 
+    /** 마이크에 들어온 소리 크기(0..32768)와 사람 말일 확률(0..1). */
+    @Volatile var lastPeak = 0
+        private set
+
+    @Volatile var lastVad = 0f
+        private set
+
+    private val meter = WakeWordMeter()
+
+    /** 점수판을 보는 동안 마이크에 들어온 것의 요약(없으면 null). 부르면 비워진다. */
+    fun drainMeter(): String? = meter.drain()
+
     fun isEnabled(ctx: Context): Boolean = prefs(ctx).getBoolean("on", false)
 
     fun setEnabled(ctx: Context, on: Boolean) {
@@ -784,12 +825,16 @@ object WakeWord {
         synchronized(scoreWatchers) { scoreWatchers -= w }
     }
 
-    internal fun emitScore(score: Float) {
+    /** [peak] 이 음수면 마이크를 읽은 것이 아니라 막대만 비우는 것이다. 막힌 마이크(0)는 요약에 들어가야 한다. */
+    internal fun emitScore(score: Float, peak: Int = -1, vad: Float = 0f) {
         lastScore = score
+        lastPeak = peak.coerceAtLeast(0)
+        lastVad = vad
         val copy = synchronized(scoreWatchers) {
             if (scoreWatchers.isEmpty()) return
             scoreWatchers.toList()
         }
+        if (peak >= 0) meter.add(score, peak, vad)
         main.post { copy.forEach { it(score) } }
     }
 

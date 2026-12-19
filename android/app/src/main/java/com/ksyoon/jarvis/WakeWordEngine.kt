@@ -128,6 +128,42 @@ class SlidingWindowProbability(val windowSize: Int = WakeWordDetector.SLIDING_WI
 }
 
 /**
+ * 설정 화면 점수판을 보는 동안 마이크에 들어온 것의 요약(순수 로직). 호출어가 안 잡힐 때 마이크가 조용한 것인지,
+ * 소리는 들어오는데 소음에 묻혀 말로 안 들리는 것인지 가른다.
+ */
+class WakeWordMeter {
+    private var chunks = 0L
+    private var peakSum = 0L
+    private var maxPeak = 0
+    private var maxVad = 0f
+    private var maxScore = 0f
+
+    @Synchronized
+    fun add(score: Float, peak: Int, vad: Float) {
+        chunks++
+        peakSum += peak
+        if (peak > maxPeak) maxPeak = peak
+        if (vad > maxVad) maxVad = vad
+        if (score > maxScore) maxScore = score
+    }
+
+    /** 요약을 돌려주고 비운다. 들어온 것이 없으면 null. */
+    @Synchronized
+    fun drain(): String? {
+        if (chunks == 0L) return null
+        val text = "%d초, 소리 평균 %d·최대 %d, 말소리 최고 %.2f, 점수 최고 %.2f".format(
+            chunks * WakeWordEngine.CHUNK_SAMPLES / WakeWordEngine.SAMPLE_RATE, peakSum / chunks, maxPeak, maxVad, maxScore,
+        )
+        chunks = 0
+        peakSum = 0
+        maxPeak = 0
+        maxVad = 0f
+        maxScore = 0f
+        return text
+    }
+}
+
+/**
  * 호출어 감지 상태 판정(순수 로직): 워밍업 구간, VAD 통과 여부, 임계값, 쿨다운을 관리한다.
  */
 class WakeWordDetector(
@@ -353,6 +389,10 @@ class WakeWordEngine(
     var inferenceUpdated: Boolean = false
         private set
 
+    /** 직전 청크의 최대 진폭(0..32768): 마이크에 소리가 들어오는지 본다. */
+    var lastPeak: Int = 0
+        private set
+
     /** 최신 슬라이딩 윈도우 VAD 평균 확률(0..1, VAD 모델이 없으면 1.0). */
     var lastVadScore: Float = if (vadModel == null) 1f else 0f
         private set
@@ -386,12 +426,13 @@ class WakeWordEngine(
     fun process(pcm: ShortArray): Float {
         require(pcm.size == CHUNK_SAMPLES) { "expected $CHUNK_SAMPLES samples, got ${pcm.size}" }
 
+        var peak = 0
+        for (i in 0 until CHUNK_SAMPLES) {
+            val a = abs(pcm[i].toInt())
+            if (a > peak) peak = a
+        }
+        lastPeak = peak
         if (energyGate) {
-            var peak = 0
-            for (i in 0 until CHUNK_SAMPLES) {
-                val a = abs(pcm[i].toInt())
-                if (a > peak) peak = a
-            }
             if (peak < SILENCE_PEAK) {
                 silentChunks++
                 if (silentChunks > SILENT_GRACE_CHUNKS) {

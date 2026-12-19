@@ -285,4 +285,14 @@ class WakeWordTest {
         val (outShape, outType) = tensorSpec(bb.getInt(outBase))
         return TfliteIoSpec(inShape, inType, outShape, outType)
     }
+
+    @Test
+    fun 점수판_요약은_소리_크기와_말소리와_점수를_모으고_비운다() {
+        val meter = WakeWordMeter()
+        assertEquals(null, meter.drain())
+        repeat(100) { meter.add(score = 0.01f, peak = 1_000, vad = 0.10f) }
+        repeat(100) { meter.add(score = 0.25f, peak = 3_000, vad = 0.40f) }
+        assertEquals("6초, 소리 평균 2000·최대 3000, 말소리 최고 0.40, 점수 최고 0.25", meter.drain())
+        assertEquals(null, meter.drain())
+    }
 }

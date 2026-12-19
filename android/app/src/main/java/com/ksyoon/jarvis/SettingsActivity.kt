@@ -428,6 +428,7 @@ class SettingsActivity : Activity() {
 
     override fun onPause() {
         WakeWord.unwatchScore(scoreListener)
+        WakeWord.drainMeter()?.let { Diagnostics.log(this, "· 호출어 점수판: $it") }
         Diagnostics.appVisible = false
         super.onPause()
     }
@@ -828,7 +829,8 @@ class SettingsActivity : Activity() {
             WakeWordService.micPaused -> "일시중지"
             else -> "대기 중"
         }
-        wakeMeterLabel.text = "[$stateTag]  점수 ${"%.2f".format(score)}  (최고 ${"%.2f".format(peakScore)})"
+        wakeMeterLabel.text = "[$stateTag]  점수 ${"%.2f".format(score)}  (최고 ${"%.2f".format(peakScore)})\n" +
+            "들리는 소리 ${WakeWord.lastPeak}  ·  사람 말 ${(WakeWord.lastVad * 100).roundToInt()}%"
         wakeMeterLabel.setTextColor(if (score >= th) HudColors.CYAN else HudColors.DIM)
         val track = wakeMeterFill.parent as? android.view.View ?: return
         val full = track.width
