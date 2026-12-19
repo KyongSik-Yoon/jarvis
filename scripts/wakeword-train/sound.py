@@ -48,6 +48,24 @@ def denoise(x, over):
     return istft(z * g, SR, nperseg=512)[1][: len(x)]
 
 
+_CLEANER = {}
+
+
+def clean(x, model):
+    """잡소리를 먼저 지운다: 200Hz 아래 웅웅거림을 자른 뒤 GTCRN([model] onnx, 사람 말이 아닌 소리를 지우는 작은 모델).
+
+    순서가 중요하다. 저음을 남긴 채 지우면 시끄러운 차에서 효과가 절반도 안 됐다.
+    """
+    if model not in _CLEANER:
+        import sherpa_onnx as so
+
+        gtcrn = so.OfflineSpeechDenoiserGtcrnModelConfig(model=model)
+        _CLEANER[model] = so.OfflineSpeechDenoiser(so.OfflineSpeechDenoiserConfig(model=so.OfflineSpeechDenoiserModelConfig(gtcrn=gtcrn, num_threads=1)))
+    low = sosfilt(butter(4, 200, "highpass", fs=SR, output="sos"), x)
+    y = np.asarray(_CLEANER[model].run((low / 32768).astype(np.float32), SR).samples, np.float64) * 32768
+    return np.pad(y, (0, max(0, len(x) - len(y))))[: len(x)]
+
+
 def tilt(x, rng):
     f = np.fft.rfftfreq(len(x), 1 / SR)
     g = 10 ** (rng.uniform(-5, 5) * np.log2(np.maximum(f, 60) / 1000) / 20)
