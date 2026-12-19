@@ -1,6 +1,7 @@
 """특징으로 호출어 모델 하나를 학습하고 앱에 넣을 수 있는 tflite 로 바꾼다.
 
 사용: python train.py <작업 폴더> jarvis|hey [단계 수]
+작업 폴더의 mww_src/ 에 github.com/kahrendt/microWakeWord 를 받아 둔다(설치본에는 audio 부분이 빠져 있다).
 """
 import os
 import subprocess
@@ -53,4 +54,4 @@ sys.exit(subprocess.call([
     "--test_tflite_streaming_quantized", "1", "--use_weights", "best_weights", "mixednet", "--pointwise_filters", "64,64,64,64",
     "--repeat_in_block", "1, 1, 1, 1", "--mixconv_kernel_sizes", "[5], [7,11], [9,15], [23]", "--residual_connection", "0,0,0,0",
     "--first_conv_filters", "32", "--first_conv_kernel_size", "5", "--stride", "3",
-]))
+], env={**os.environ, "PYTHONPATH": f"{W}/mww_src"}))
