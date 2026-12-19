@@ -1,6 +1,6 @@
 """특징으로 호출어 모델 하나를 학습하고 앱에 넣을 수 있는 tflite 로 바꾼다.
 
-사용: python train.py <작업 폴더> jarvis|hey [단계 수]
+사용: python train.py <작업 폴더> jarvis|hey [단계 수] [결과 이름]
 작업 폴더의 mww_src/ 에 github.com/kahrendt/microWakeWord 를 받아 둔다(설치본에는 audio 부분이 빠져 있다).
 """
 import os
@@ -11,6 +11,7 @@ import yaml
 
 W, NAME = os.path.abspath(sys.argv[1]), sys.argv[2]
 STEPS = int(sys.argv[3]) if len(sys.argv) > 3 else 15000
+RUN = sys.argv[4] if len(sys.argv) > 4 else NAME
 F = os.path.join(W, "feat")
 
 
@@ -29,6 +30,11 @@ features += [
     feature("neg_nospeech", 5.0, False, "random"), feature("ambient", 0.0, False, "split"),
 ]
 
+# 두 번째 학습부터: 더 모은 말과, 앞 모델이 잘못 깬 순간들(mine.py).
+for name, weight in (("neg_yodas", 9.0), ("neg_meeting", 6.0), ("neg_korean2", 4.0), (f"neg_hard_{NAME}", 9.0)):
+    if os.path.isdir(f"{F}/{name}"):
+        features.append(feature(name, weight, False, "random"))
+
 # 학습 도구가 마지막에 찾는 시험 묶음. 진짜 시험은 evaluate.py 가 한다.
 for d in {f["features_dir"] for f in features}:
     for a, b in (("validation", "testing"), ("validation_ambient", "testing_ambient")):
@@ -37,13 +43,13 @@ for d in {f["features_dir"] for f in features}:
 
 last = STEPS // 3
 config = dict(
-    window_step_ms=10, train_dir=f"{W}/models/{NAME}", features=features, training_steps=[STEPS - last, last], learning_rates=[0.001, 0.0002],
-    positive_class_weight=[1], negative_class_weight=[20], batch_size=128, time_mask_max_size=[5], time_mask_count=[1],
+    window_step_ms=10, train_dir=f"{W}/models/{RUN}", features=features, training_steps=[STEPS - last, last], learning_rates=[0.001, 0.0002],
+    positive_class_weight=[1], negative_class_weight=[20, 30], batch_size=128, time_mask_max_size=[5], time_mask_count=[1],
     freq_mask_max_size=[4], freq_mask_count=[1], eval_step_interval=500, clip_duration_ms=1500,
     target_minimization=0.9, minimization_metric=None, maximization_metric="average_viable_recall",
 )
 os.makedirs(f"{W}/models", exist_ok=True)
-path = f"{W}/models/{NAME}.yaml"
+path = f"{W}/models/{RUN}.yaml"
 with open(path, "w") as f:
     yaml.dump(config, f)
 

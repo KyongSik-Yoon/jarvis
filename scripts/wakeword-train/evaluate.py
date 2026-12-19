@@ -77,7 +77,9 @@ def negative(job):
         feats = [np.asarray(m[arg[1]])]
         feats = [f if np.issubdtype(f.dtype, np.integer) else np.round(f / 0.0390625).astype(np.uint16) for f in feats]
     else:
-        it = {"parquet": lambda: F.parquet_audio(*arg), "wav": lambda: (F.wav(p, start, 120) for p, start in arg), "clips": lambda: clips(arg)}[kind]()
+        it = {"parquet": lambda: F.parquet_audio(*arg), "wav": lambda: (F.wav(p, start, 120) for p, start in arg), "clips": lambda: clips(arg)}.get(kind, list)()
+        if kind == "long":
+            it = (x for p in arg for x in F.long_audio(p))
         feats = [S.features(np.concatenate([np.zeros(4800), x.astype(float)])) for x in it]
     feat = np.concatenate(feats)
     out = {}
@@ -129,6 +131,8 @@ if __name__ == "__main__":
     neg = [("헷갈리는 말", "clips", sorted(glob.glob(f"{W}/clips/te_confuse-*.npz"))), ("일상 대화(만든 목소리)", "clips", sorted(glob.glob(f"{W}/clips/te_talk-*.npz")))]
     for f in ("zeroth_test", "fleurs_test"):
         neg += [("한국어 실제 말", "parquet", ([f"{f}.parquet"], k / 4, (k + 1) / 4)) for k in range(4)]
+    tube = F.yodas(True)
+    neg += [("한국어 유튜브", "long", tube[i::16]) for i in range(16) if tube[i::16]]
     for m in glob.glob(f"{W}/neg/dinner_party_eval/*/*_mmap"):
         neg += [("여럿이 떠드는 모임", "mmap", (m, i)) for i in range(len(RaggedMmap(m)))]
     neg.append(("여러 장소 소음", "wav", [(p, 200) for p in sorted(glob.glob(f"{W}/noise/demand/*/ch01.wav"))]))  # 앞 200초는 학습에 썼다

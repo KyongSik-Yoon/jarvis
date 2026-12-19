@@ -1,7 +1,8 @@
 """학습용 특징을 만든다: 호출어·헷갈리는 말·한국어 실제 말·음악·소음을 여러 모양으로 망가뜨려 넣는다.
 
-사용: python features.py <작업 폴더>   (clips/ noise/ musan_x/ dl/ 가 있어야 한다)
-시험에 쓸 것(DEMAND 뒤 100초, MUSAN 이름 해시 10%, zeroth·FLEURS test)은 여기서 절대 쓰지 않는다.
+사용: python features.py <작업 폴더> [more]   (clips/ noise/ musan_x/ dl/ 가 있어야 한다)
+more 는 두 번째 학습에 더 넣는 아닌 말만 만든다: YODAS 한국어(yodas_x/), AMI 회의(dl/ami_*.parquet), zeroth 나머지.
+시험에 쓸 것(DEMAND 뒤 100초, MUSAN·YODAS 이름 해시 10%, zeroth·FLEURS test)은 여기서 절대 쓰지 않는다.
 """
 import glob
 import io
@@ -56,6 +57,23 @@ def parquet_audio(names, lo=0.0, hi=1.0):
                 if sr != S.SR:
                     x = resample_poly(x, S.SR, sr)
                 yield (x * 32767).astype(np.int16)
+
+
+def long_audio(path, limit=3600):
+    """긴 녹음을 60초씩 16kHz 로 읽는다."""
+    import soundfile as sf
+
+    with sf.SoundFile(path) as f:
+        for _ in range(limit // 60):
+            x = f.read(60 * f.samplerate, dtype="float32", always_2d=True)
+            if len(x) < f.samplerate:
+                return
+            x = x.mean(1)
+            yield (np.clip(resample_poly(x, S.SR // 1000, f.samplerate // 1000) if f.samplerate != S.SR else x, -1, 1) * 32767).astype(np.int16)
+
+
+def yodas(held):
+    return [p for p in sorted(glob.glob(f"{W}/yodas_x/**/*.wav", recursive=True)) if held_out(p) == held]
 
 
 def bank(rng_seed=0):
@@ -135,6 +153,8 @@ def long_job(job):
     rng = np.random.default_rng(seed)
     if kind == "parquet":
         it = parquet_audio(*args)
+    elif kind == "long":
+        it = (x for p in args for x in long_audio(p))
     else:
         it = (wav(p, s, 60) for p, s in args)
     specs = []
@@ -191,6 +211,20 @@ def jobs():
     return js
 
 
+def more_jobs():
+    js, seed = [], 5000
+    files = yodas(False)
+    for i in range(48):
+        if files[i::48]:
+            js.append((long_job, ("neg_yodas", "long", files[i::48], "training", seed + i, 0.35)))
+    for n, p in enumerate(sorted(glob.glob(f"{W}/dl/ami_*.parquet")) + sorted(glob.glob(f"{W}/dl/zeroth_tr[135].parquet"))):
+        name = os.path.basename(p)
+        for k in range(6):
+            dst = "neg_meeting" if name.startswith("ami") else "neg_korean2"
+            js.append((long_job, (dst, "parquet", ([name], k / 6, (k + 1) / 6), "training", seed + 100 + n * 6 + k, 0.3)))
+    return js
+
+
 def run(j):
     return j[0](j[1])
 
@@ -198,7 +232,7 @@ def run(j):
 if __name__ == "__main__":
     total = {}
     with ProcessPoolExecutor(int(os.environ.get("JOBS", "12"))) as ex:
-        for out, split, n, hours in ex.map(run, jobs()):
+        for out, split, n, hours in ex.map(run, more_jobs() if "more" in sys.argv else jobs()):
             a = total.setdefault((out, split), [0, 0.0])
             a[0] += n
             a[1] += hours
