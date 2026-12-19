@@ -3,6 +3,7 @@
 사용: python train.py <작업 폴더> jarvis|hey [단계 수] [결과 이름] [말투 바꾼 자료의 몫 0~1] [실제 목소리 녹음 이름,이름…]
 작업 폴더의 mww_src/ 에 github.com/kahrendt/microWakeWord 를 받아 둔다(설치본에는 audio 부분이 빠져 있다).
 """
+import contextlib
 import os
 import subprocess
 import sys
@@ -55,8 +56,9 @@ if ME:
 # 학습 도구가 마지막에 찾는 시험 묶음. 진짜 시험은 evaluate.py 가 한다.
 for d in {f["features_dir"] for f in features}:
     for a, b in (("validation", "testing"), ("validation_ambient", "testing_ambient")):
-        if os.path.isdir(f"{d}/{a}") and not os.path.lexists(f"{d}/{b}"):
-            os.symlink(a, f"{d}/{b}")
+        if os.path.isdir(f"{d}/{a}"):
+            with contextlib.suppress(FileExistsError):  # 두 학습을 동시에 띄우면 서로 먼저 만든다
+                os.symlink(a, f"{d}/{b}")
 
 last = STEPS // 3
 config = dict(
