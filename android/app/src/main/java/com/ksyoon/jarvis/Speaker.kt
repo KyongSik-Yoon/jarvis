@@ -111,6 +111,10 @@ object SpeakerAudio {
             A2dpSettleProfile.HEADSET
         }
 
+    /** 말하는 동안 차에 "재생 중"을 알려야 하는지([CarPlayback]): 차량 블루투스 미디어(A2DP)로 소리가 나갈 때만. */
+    fun shouldAnnounceToCar(hasA2dpOutput: Boolean, profile: A2dpSettleProfile): Boolean =
+        hasA2dpOutput && profile == A2dpSettleProfile.CAR
+
     fun isBtCommType(type: Int?): Boolean =
         type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO || type == AudioDeviceInfo.TYPE_BLE_HEADSET
 
@@ -190,6 +194,7 @@ object SpeakerAudio {
         AudioDeviceInfo.TYPE_BLE_SPEAKER -> "BLE_SPEAKER"
         AudioDeviceInfo.TYPE_BUILTIN_SPEAKER -> "BUILTIN_SPEAKER"
         AudioDeviceInfo.TYPE_BUILTIN_EARPIECE -> "BUILTIN_EARPIECE"
+        AudioDeviceInfo.TYPE_BUILTIN_MIC -> "BUILTIN_MIC"
         AudioDeviceInfo.TYPE_WIRED_HEADSET -> "WIRED_HEADSET"
         AudioDeviceInfo.TYPE_WIRED_HEADPHONES -> "WIRED_HEADPHONES"
         AudioDeviceInfo.TYPE_USB_HEADSET -> "USB_HEADSET"
@@ -297,6 +302,10 @@ object Speaker {
         return SpeakerAudio.settleProfileFor(isCarUi, btNames)
     }
 
+    /** 지금 소리가 차량 블루투스 미디어(A2DP)로 나가는 상태인지. */
+    internal fun isCarA2dp(ctx: Context): Boolean =
+        SpeakerAudio.shouldAnnounceToCar(audioRouteSnapshot(ctx).hasA2dpOutput, currentSettleProfile(ctx))
+
     /**
      * 호출어 대기나 듣기(통화 모드 SCO)가 막 끝난 직후라면, 실제 A2DP 경로 복귀를 확인한 뒤
      * 기기 프로필(차량 vs 이어폰)에 맞는 안정화 여유까지 기다린다. 평상시 A2DP 유지 상태나 폰 스피커에서는 0ms 즉시 반환한다.
@@ -398,6 +407,7 @@ object Speaker {
         }.onFailure {
             Diagnostics.log(app, "· 오디오 포커스 요청 실패(${mode.id}): ${it.javaClass.simpleName}")
         }.getOrDefault(FocusResult(granted = true, delayed = false, request = null))
+            .also { if (it.granted && it.request != null) CarPlayback.hold(app, it.request) }
     }
 
     /** 응답 음성 재생 동안 미디어 오디오 포커스를 잡는다(기존 즉시 재생 호출용). */
@@ -406,17 +416,24 @@ object Speaker {
     /** 응답 음성 재생이 끝나면 잡아 둔 오디오 포커스를 즉시 돌려준다. */
     internal fun releaseFocus(ctx: Context, req: AudioFocusRequest?) {
         req ?: return
+        CarPlayback.release(req)
         runCatching { ctx.applicationContext.getSystemService(AudioManager::class.java)?.abandonAudioFocusRequest(req) }
     }
 
-    /** 차량·블루투스 테스트 시 실제 오디오 모드·통신 장치·출력 라우팅을 확인하기 위한 진단 문자열(기기 이름 미포함). */
+    /** 차량·블루투스 테스트 시 실제 오디오 모드·통신 장치·출력 라우팅·미디어 음량을 확인하기 위한 진단 문자열(기기 이름 미포함). */
     internal fun describeAudioRoute(ctx: Context, track: AudioTrack? = null): String {
         val am = runCatching { ctx.applicationContext.getSystemService(AudioManager::class.java) }.getOrNull()
         val mode = am?.let { SpeakerAudio.audioModeName(it.mode) } ?: "UNKNOWN"
         val comm = am?.let { runCatching { it.communicationDevice }.getOrNull() }?.let { SpeakerAudio.deviceTypeName(it.type) } ?: "none"
         val routed = track?.let { runCatching { it.routedDevice }.getOrNull() }?.let { SpeakerAudio.deviceTypeName(it.type) } ?: "-"
         val focus = audioFocusMode(ctx).id
-        return "usage=USAGE_MEDIA content=CONTENT_TYPE_SPEECH mode=$mode comm=$comm routed=$routed focus=$focus"
+        val volume = am?.let {
+            runCatching {
+                val muted = if (it.isStreamMute(AudioManager.STREAM_MUSIC)) "(음소거)" else ""
+                "${it.getStreamVolume(AudioManager.STREAM_MUSIC)}/${it.getStreamMaxVolume(AudioManager.STREAM_MUSIC)}$muted"
+            }.getOrNull()
+        } ?: "-"
+        return "usage=USAGE_MEDIA content=CONTENT_TYPE_SPEECH mode=$mode comm=$comm routed=$routed focus=$focus 음량=$volume"
     }
 
     /**

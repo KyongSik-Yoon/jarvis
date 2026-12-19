@@ -161,4 +161,17 @@ class SpeakerAudioTest {
             ),
         )
     }
+
+    @Test
+    fun 차에_재생_중_알림은_차량_A2DP로_소리가_나갈_때만_켠다() {
+        assertEquals(true, SpeakerAudio.shouldAnnounceToCar(hasA2dpOutput = true, profile = A2dpSettleProfile.CAR))
+        // 이어폰은 지금도 잘 들리므로 재생 버튼 동작을 건드리지 않는다.
+        assertEquals(false, SpeakerAudio.shouldAnnounceToCar(hasA2dpOutput = true, profile = A2dpSettleProfile.HEADSET))
+        // 차량 UI 모드라도 폰 스피커로 나가면 알릴 차가 없다.
+        assertEquals(false, SpeakerAudio.shouldAnnounceToCar(hasA2dpOutput = false, profile = A2dpSettleProfile.CAR))
+        assertEquals(
+            true,
+            SpeakerAudio.shouldAnnounceToCar(true, SpeakerAudio.settleProfileFor(isCarUiMode = false, bluetoothDeviceNames = listOf("EV6"))),
+        )
+    }
 }
