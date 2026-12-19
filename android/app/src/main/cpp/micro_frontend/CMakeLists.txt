@@ -11,6 +11,8 @@ set(KISSFFT_DIR ${THIRD_PARTY_DIR}/kissfft)
 
 set(MICRO_FRONTEND_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/micro_frontend_jni.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/speech_cleaner_jni.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/gtcrn.cpp
     ${FRONTEND_LIB_DIR}/fft.cc
     ${FRONTEND_LIB_DIR}/fft_util.cc
     ${FRONTEND_LIB_DIR}/filterbank.cc

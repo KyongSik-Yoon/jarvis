@@ -37,6 +37,8 @@
 | TensorFlow Lite Micro `microfrontend` (`tensorflow/lite/experimental/microfrontend/lib/`) | Apache License 2.0 | 16 kHz PCM → 40-bin 로그멜 피처 추출(노이즈 억제·PCAN AGC) |
 | KissFFT (`kissfft/`) | BSD-3-Clause | 16비트 고정소수점 FFT |
 
+"잡소리 지우고 듣기"의 잡음 제거 모델은 [`Xiaobin-Rong/gtcrn`](https://github.com/Xiaobin-Rong/gtcrn) (MIT License, Copyright (c) 2024 Rong Xiaobin)입니다. 설계를 `android/app/src/main/cpp/micro_frontend/gtcrn.cpp` 로 옮겨 쓰고, 공개된 학습 결과 `gtcrn_simple.onnx` 의 숫자를 `scripts/wakeword-train/export_gtcrn.py` 로 뽑아 `android/app/src/main/assets/denoise/gtcrn.bin` 에 담았습니다. 라이선스 전문은 `gtcrn.LICENSE` 에 있습니다.
+
 ## 3. 빌드 및 런타임 오픈소스 라이브러리
 
 | 라이브러리 | 라이선스 | 용도 |

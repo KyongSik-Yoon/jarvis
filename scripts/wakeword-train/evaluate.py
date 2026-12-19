@@ -1,7 +1,7 @@
 """앱과 같은 계산(전처리, 5칸 평균, 말소리 문, 2.5초 쉬기)으로 호출어 모델들을 같은 시험지로 비교한다.
 
 사용: [CLEAN=1] python evaluate.py <작업 폴더> 이름=모델.tflite ...
-CLEAN=1 이면 소리를 모델에 넘기기 전에 잡소리를 지운다(sound.clean, dl/gtcrn_simple.onnx). 모임 녹음은 특징만 있어 빠진다.
+CLEAN=1 이면 소리를 모델에 넘기기 전에 잡소리를 지운다(sound.clean). 모임 녹음은 특징만 있어 빠진다.
 시험지는 학습에 쓰지 않은 것뿐이다: F5·M5 목소리, 다른 회사 목소리(KSS), zeroth·FLEURS test, 모임 녹음, MUSAN 10%, 차 소음 뒤 100초.
 """
 import glob
@@ -20,7 +20,7 @@ W = os.path.abspath(sys.argv[1])
 F.W = W
 VAD = os.path.join(os.path.dirname(__file__), "../../android/app/src/main/assets/wakeword/vad.tflite")
 MODELS = dict(a.split("=", 1) for a in sys.argv[2:])
-CLEAN = f"{W}/dl/gtcrn_simple.onnx" if os.environ.get("CLEAN") else None
+CLEAN = bool(os.environ.get("CLEAN"))
 CUTS = np.round(np.arange(0.5, 1.0, 0.01), 2)
 CONDITIONS = ["깨끗", "차 소음 10dB", "차 소음 5dB", "차 소음 0dB", "전화 소리", "뭉갬 3kHz", "뭉갬 2kHz", "멀리+울림", "찌그러짐"]
 if CLEAN:
@@ -51,7 +51,7 @@ def scores(feat, skip=0):
 
 
 def feature(x):
-    return S.features(S.clean(x, CLEAN) if CLEAN else x)
+    return S.features(S.clean(x) if CLEAN else x)
 
 
 def spoil(x, how, rng):
@@ -60,7 +60,7 @@ def spoil(x, how, rng):
     if how.startswith("차 소음"):
         car = F.wav(f"{W}/noise/demand/TCAR/ch01.wav", 200, 100).astype(float)
         i = rng.integers(0, len(car) - len(x))
-        return S.mix(x, car[i : i + len(x)], float(how.split()[-1][:-2]), level) + noise
+        return S.fit(S.mix(x, car[i : i + len(x)], float(how.split()[-1][:-2]), level)) + noise
     x = x + noise
     return {
         "깨끗": lambda: x, "전화 소리": lambda: S.telephone(x), "뭉갬 3kHz": lambda: S.lowpass(x, 3000), "뭉갬 2kHz": lambda: S.lowpass(x, 2000),

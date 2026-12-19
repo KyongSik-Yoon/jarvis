@@ -44,7 +44,7 @@ Jarvis : "Yes, Boss."  ← context-aware closing ends follow-up cleanly (no awkw
 ## Features
 
 ### Hands-Free Invocation & HUD Core
-- **On-device wake word (`microWakeWord v2`)** — Listens locally for *"Hey Jarvis"* using ultra-light INT8 LiteRT models (`hey_jarvis` + `vad`) and native C++ `micro_frontend`, with a choice of English- or Korean-pronunciation models (the latter also wakes on just *"자비스"*), configurable power modes (screen-on, charging, always-on), Bluetooth earbud mic support, and a per-device **Bluetooth exclusion list** so car head units don't get forced into call mode.
+- **On-device wake word (`microWakeWord v2`)** — Listens locally for *"Hey Jarvis"* using ultra-light INT8 LiteRT models (`hey_jarvis` + `vad`) and native C++ `micro_frontend`, with a choice of English- or Korean-pronunciation models (the latter also wakes on just *"자비스"*), optional on-demand noise removal (GTCRN, runs only while someone is speaking) for noisy cars, configurable power modes (screen-on, charging, always-on), Bluetooth earbud mic support, and a per-device **Bluetooth exclusion list** so car head units don't get forced into call mode.
 - **Multiple entry points** — Android Digital Assistant (`VoiceInteractionService`), Bluetooth earbud voice button (`ACTION_VOICE_COMMAND` / `ACTION_VOICE_SEARCH_HANDS_FREE`), and launcher **App Shortcuts** (long-press the app icon to toggle **Watch** and **Wake** on/off with live state in the label).
 - **Safe cancel & delivery confirmation** — Speaks *"Yes, Boss."* on wake, gives a 2-second grace window before sending (tap the HUD core again or say *"cancel"* / *"stop"* to abort), confirms when Agent World receives your prompt, and announces delays or network failures verbally.
 

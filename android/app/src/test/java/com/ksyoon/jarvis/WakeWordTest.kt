@@ -259,6 +259,73 @@ class WakeWordTest {
         assertEquals(WakeWordModel.entries.size, WakeWordModel.entries.map { it.thresholdPref }.toSet().size)
     }
 
+    @Test
+    fun 잡소리_지우기는_말이_들릴_때만_앞_소리부터_지우고_말이_끊기면_쉰다() {
+        class OneFrame : FeatureFrontend {
+            override fun process(pcm: ShortArray, length: Int, outFeatures: ByteArray): Int {
+                outFeatures[0] = pcm[0].toByte()
+                return 1
+            }
+            override fun reset() {}
+            override fun close() {}
+        }
+        // 첫 샘플이 1 이면 사람 말, 2 이면 호출어로 치는 가짜 모델.
+        class Fake(val hit: (Int) -> Boolean) : StreamingTfliteModel {
+            override val stride = 1
+            var resets = 0
+            override fun invoke(inputInt8: ByteArray) = if (hit(inputInt8[0].toInt())) 255 else 0
+            override fun reset() { resets++ }
+            override fun close() {}
+        }
+        class FakeCleaner : SoundCleaner {
+            val seen = mutableListOf<Int>()
+            var resets = 0
+            override fun process(pcm: ShortArray, out: ShortArray) {
+                seen += pcm[1].toInt()
+                pcm.copyInto(out)
+            }
+            override fun reset() { resets++ }
+            override fun close() {}
+        }
+
+        val cleaner = FakeCleaner()
+        val wake = Fake { it == 2 }
+        var n = 0
+        val eng = CleaningWakeWordEngine(
+            gate = WakeWordEngine(OneFrame(), Fake { it != 0 }, slidingWindowSize = 1),
+            cleaner = cleaner,
+            inner = WakeWordEngine(OneFrame(), wake, Fake { it != 0 }, energyGate = false, slidingWindowSize = 1),
+        )
+        fun hear(kind: Int) = eng.process(ShortArray(WakeWordEngine.CHUNK_SAMPLES) { if (it == 0) kind.toShort() else if (it == 1) n.toShort() else 2_000 }).also { n++ }
+
+        repeat(100) { assertEquals(0f, hear(0), 0f) }
+        assertTrue("말이 없으면 지우개를 돌리지 않는다", cleaner.seen.isEmpty())
+
+        hear(1)
+        assertEquals("말이 들리면 앞 소리부터 순서대로 먹인다", (101 - CleaningWakeWordEngine.PREROLL_CHUNKS..100).toList(), cleaner.seen)
+        assertEquals(1f, hear(2), 0f)
+        assertTrue(eng.vadPassed && eng.inferenceUpdated)
+
+        val before = cleaner.seen.size
+        repeat(CleaningWakeWordEngine.HOLD_CHUNKS + 20) { hear(0) }
+        assertEquals("말이 끊기면 조금 더 듣고 쉰다", before + CleaningWakeWordEngine.HOLD_CHUNKS - 1, cleaner.seen.size)
+        assertFalse(eng.inferenceUpdated)
+
+        val rested = cleaner.seen.last()
+        val again = n
+        hear(1)
+        assertEquals("쉬었다 이어 갈 때는 안 넘긴 소리만, 처음부터 다시가 아니라 이어서 넘긴다", (rested + 1..again).toList(), cleaner.seen.takeLast(again - rested))
+        assertEquals(0, cleaner.resets)
+
+        // 막 듣기 시작해 앞 소리가 모자라면, 자리를 잡을 때까지 점수를 내지 않는다.
+        eng.reset()
+        repeat(CleaningWakeWordEngine.SETTLE_CHUNKS) { assertEquals(0f, hear(2), 0f) }
+        assertEquals(1f, hear(2), 0f)
+        assertTrue(eng.drainUsage(minSeconds = 1)!!.contains("초 치를 지움"))
+        assertEquals(null, eng.drainUsage(minSeconds = 1))
+        eng.close()
+    }
+
     private data class TfliteIoSpec(
         val inputShape: List<Int>,
         val inputType: Int,
