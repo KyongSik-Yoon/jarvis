@@ -16,7 +16,7 @@
 
 ### 직접 학습한 한국어 호출어 모델 (저장소에 포함)
 
-`android/app/src/main/assets/wakeword_ko/jarvis_ko.tflite` 는 이 저장소의 `scripts/wakeword-train/` 으로 학습했습니다. 학습 도구는 [`kahrendt/microWakeWord`](https://github.com/kahrendt/microWakeWord) (Apache License 2.0)이고, 아래 자료를 자르고 섞고 변형해 썼습니다. 자료 자체는 저장소와 APK 에 들어 있지 않습니다.
+`android/app/src/main/assets/wakeword_ko/jarvis_ko.tflite` 는 이 저장소의 `scripts/wakeword-train/` 으로 학습했습니다. 학습 도구는 [`kahrendt/microWakeWord`](https://github.com/kahrendt/microWakeWord) (Apache License 2.0)이고, 아래 자료를 자르고 섞고 변형해 썼습니다. 저장소 주인이 직접 부른 호출어 녹음도 본인 동의로 썼습니다. 자료와 녹음 자체는 저장소와 APK 에 들어 있지 않습니다.
 
 | 자료 | 라이선스 | 쓰임 |
 | --- | --- | --- |

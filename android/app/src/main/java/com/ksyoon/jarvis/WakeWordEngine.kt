@@ -42,8 +42,8 @@ enum class WakeWordModel(
     KOREAN(
         "jarvis_ko", "한국어식 (새)", "wakeword_ko/jarvis_ko.tflite", "자비스",
         "한국어 발음으로 배운 모델입니다. “자비스”만 불러도, “헤이 자비스”라고 불러도 깨어납니다. 비슷한 말에 더 자주 깰 수 있습니다.",
-        // 차에서 부른 녹음 41번 중 0.70 은 25번, 0.80 은 21번 알아듣고, 한국어 말 7.5시간에 잘못 깬 건 11번과 8번이다.
-        0.70f, "mww_threshold_ko", likesCleanSound = true,
+        // 학습에 쓰지 않은 차 녹음 16번을 0.80 에서 모두 알아듣고, 한국어 말 7.5시간에 2번, 떠드는 모임 15시간에 7번 잘못 깼다.
+        0.80f, "mww_threshold_ko", likesCleanSound = true,
     ),
     ;
 
