@@ -147,6 +147,9 @@ object Conversation {
     /** 답이 끝나 자동으로 연 듣기인지. 이때 아무 말도 없으면 오류음 없이 조용히 대기로 돌아간다. */
     private var autoListening = false
 
+    /** 현재 자동 이어 듣기가 질문·확인 보고에서 열렸는지(오버레이가 숨겨져도 듣기가 접히지 않게 보호하며, handsFreeTurn 전염은 막는다). */
+    private var autoListeningFromAnnouncement = false
+
     /** 현재 진행 중인 사용자 차례가 핸즈프리 호출(블루투스 오디오 연결 중 터치·이어폰·호출어 등)인지. */
     private var handsFreeTurn = false
 
@@ -216,6 +219,7 @@ object Conversation {
             Diagnostics.log(app, "· 전송 취소, 다시 듣기 (trigger=$trigger)")
         }
         autoListening = false
+        autoListeningFromAnnouncement = false
         val btAudio = bluetoothAudioConnected(app)
         handsFreeTurn = TurnPolicy.isHandsFreeTrigger(trigger, btAudio)
         Speaker.stop()
@@ -293,6 +297,7 @@ object Conversation {
         ackPending = false
         cancelling = false
         autoListening = false
+        autoListeningFromAnnouncement = false
         handsFreeTurn = false
         var changed = false
         if (mine == Mine.CONFIRMING) {
@@ -341,8 +346,7 @@ object Conversation {
      */
     private fun cancelScreenAutoListen(ctx: Context) {
         if (followUpPending && !followUpPendingHandsFree) {
-            val promoteHandsFree = followUpPendingAnnouncementQuestion &&
-                (bluetoothAudioConnected(ctx.applicationContext) || !screenInteractiveUnlocked(ctx.applicationContext))
+            val promoteHandsFree = followUpPendingAnnouncementQuestion
             if (promoteHandsFree) {
                 followUpPendingHandsFree = true
             } else {
@@ -352,8 +356,9 @@ object Conversation {
                 followUpPendingAnnouncementQuestion = false
             }
         }
-        if (autoListening && !handsFreeTurn && Listener.listening && !Listener.spoke) {
+        if (autoListening && !handsFreeTurn && !autoListeningFromAnnouncement && Listener.listening && !Listener.spoke) {
             autoListening = false
+            autoListeningFromAnnouncement = false
             handsFreeTurn = false
             Listener.cancel(ctx.applicationContext)
         }
@@ -401,7 +406,7 @@ object Conversation {
         var passiveOverlayShown = false
         if (TurnPolicy.shouldShowPassiveOverlayForAnnouncement(candidateFollowUp, uiVisible, btAudio, screenUnlocked)) {
             passiveOverlayShown = JarvisInteractionService.showPassiveOverlay()
-            Diagnostics.log(app, if (passiveOverlayShown) "· 보고 알림용 오버레이 표시 요청" else "· 보고 알림용 오버레이 미지원 — 화면 켜짐 이어 듣기 허용")
+            Diagnostics.log(app, if (passiveOverlayShown) "· 보고 알림용 오버레이 표시 요청" else "· 보고 알림용 오버레이 미지원 — 핸즈프리 이어 듣기로 진행")
         }
         return TurnPolicy.shouldHandsFreeFollowUpAnnouncement(
             candidateFollowUp = candidateFollowUp,
@@ -421,6 +426,7 @@ object Conversation {
         val cancelled = cancelling
         cancelling = false
         autoListening = false
+        autoListeningFromAnnouncement = false
         Hud.heard(text)
         Spoken.watch(text)?.let { on ->
             val said = when {
@@ -499,6 +505,7 @@ object Conversation {
         val auto = autoListening
         cancelling = false
         autoListening = false
+        autoListeningFromAnnouncement = false
         handsFreeTurn = false
         when (TurnPolicy.notHeardAction(cancelled, auto, nothingSaid)) {
             TurnPolicy.NotHeardAction.CANCELLED -> {
@@ -752,6 +759,7 @@ object Conversation {
         ackPending = false
         cancelling = false
         autoListening = false
+        autoListeningFromAnnouncement = false
         handsFreeTurn = false
         if (mine == Mine.CONFIRMING) {
             confirming++
@@ -832,7 +840,7 @@ object Conversation {
             silent = false,
             lead = null,
             followUp = candidateFollowUp,
-            handsFree = candidateFollowUp && bluetoothAudioConnected(app),
+            handsFree = candidateFollowUp,
             fromAnnouncement = true,
             isQuestion = candidateFollowUp,
             allowDuplicate = true,
@@ -999,6 +1007,7 @@ object Conversation {
         followUpPendingHandsFree = false
         followUpPendingAnnouncementQuestion = false
         autoListening = false
+        autoListeningFromAnnouncement = false
         handsFreeTurn = false
         Diagnostics.quiet = quiet
         Diagnostics.log(app, "▶ injected ${text.length} chars (quiet=$quiet)")
@@ -1394,7 +1403,12 @@ object Conversation {
             // 전환 순간에 FLAG_KEEP_SCREEN_ON 이 잠깐 풀리지 않게 한다(내부 상태는 먼저 내려 보고 보류 판정을 정확히 유지).
             setFollowUpPending(false, syncHud = false)
             autoListening = true
-            handsFreeTurn = finalHandsFree
+            autoListeningFromAnnouncement = fromAnnouncement
+            handsFreeTurn = if (fromAnnouncement) {
+                bluetoothAudioConnected(app) || !screenInteractiveUnlocked(app)
+            } else {
+                finalHandsFree
+            }
             val prefix = if (fromAnnouncement) "보고 끝" else "답 끝"
             Diagnostics.log(app, if (finalHandsFree) "· $prefix — 핸즈프리 이어서 듣기" else "· $prefix — 이어서 듣기")
             try {

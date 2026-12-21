@@ -907,8 +907,8 @@ class TurnPolicyTest {
                 screenInteractiveUnlocked = true,
             ),
         )
-        // 화면 켜짐 + 잠금 해제 + 패시브 오버레이 표시 성공 시에는 화면(uiVisible) 기반 이어 듣기 사용
-        assertFalse(
+        // 화면 켜짐 + 잠금 해제 + 패시브 오버레이 표시 성공 시에도 질문 보고는 핸즈프리 이어 듣기를 허용한다.
+        assertTrue(
             TurnPolicy.shouldHandsFreeFollowUpAnnouncement(
                 candidateFollowUp = true,
                 uiVisible = false,
@@ -917,7 +917,7 @@ class TurnPolicyTest {
                 passiveOverlayRequested = true,
             ),
         )
-        // 화면 켜짐 + 잠금 해제 + 오버레이 미지원(실패) 시 폴백으로 핸즈프리 허용
+        // 화면 켜짐 + 잠금 해제 + 오버레이 미지원(실패) 시에도 허용한다.
         assertTrue(
             TurnPolicy.shouldHandsFreeFollowUpAnnouncement(
                 candidateFollowUp = true,
@@ -927,8 +927,8 @@ class TurnPolicyTest {
                 passiveOverlayRequested = false,
             ),
         )
-        // 화면 켜짐 + 이미 HUD/오버레이가 보이는 상태에서는 화면 기반 이어 듣기 사용
-        assertFalse(
+        // 화면 켜짐 + 이미 HUD/오버레이가 보이는 상태에서 질문 보고는 낭독 중 오버레이가 내려가도 허용되도록 true.
+        assertTrue(
             TurnPolicy.shouldHandsFreeFollowUpAnnouncement(
                 candidateFollowUp = true,
                 uiVisible = true,
@@ -991,17 +991,63 @@ class TurnPolicyTest {
                 screenInteractiveUnlocked = true,
             ),
         )
-        // 화면이 켜진 채 사용자가 오버레이를 직접 닫은 경우(screenInteractiveUnlocked=true)는 승격하지 않음
-        assertFalse(
-            TurnPolicy.resolveFollowUpHandsFree(
-                initialHandsFree = false,
-                fromAnnouncement = true,
+        // 화면이 켜진 채 패시브 오버레이가 도중에 숨겨져 uiVisible=false 가 되더라도 질문 보고를 끝까지 들었으면 허용한다.
+        val promoted = TurnPolicy.resolveFollowUpHandsFree(
+            initialHandsFree = false,
+            fromAnnouncement = true,
+            isQuestion = true,
+            bluetoothAudioConnected = false,
+            screenInteractiveUnlocked = true,
+        )
+        assertTrue(promoted)
+        assertEquals(
+            null,
+            TurnPolicy.followUpBlockReason(
+                enabled = true,
+                uiVisible = false,
+                isReply = true,
+                silent = false,
+                completed = true,
+                listening = false,
+                userTurn = UserTurn.NONE,
+                awaiting = 0,
+                speakerBusy = false,
+                handsFree = promoted,
                 isQuestion = true,
-                bluetoothAudioConnected = false,
-                screenInteractiveUnlocked = true,
             ),
         )
-        // 일반 대화 응답(fromAnnouncement=false)이나 비질문 보고는 화면 꺼짐으로 승격하지 않음
+        // 코어 탭 취소(completed=false)나 옵션 꺼짐(enabled=false)이면 질문 보고라도 차단한다.
+        assertTrue(
+            TurnPolicy.followUpBlockReason(
+                enabled = true,
+                uiVisible = false,
+                isReply = true,
+                silent = false,
+                completed = false,
+                listening = false,
+                userTurn = UserTurn.NONE,
+                awaiting = 0,
+                speakerBusy = false,
+                handsFree = promoted,
+                isQuestion = true,
+            )!!.contains("completed=false"),
+        )
+        assertTrue(
+            TurnPolicy.followUpBlockReason(
+                enabled = false,
+                uiVisible = false,
+                isReply = true,
+                silent = false,
+                completed = true,
+                listening = false,
+                userTurn = UserTurn.NONE,
+                awaiting = 0,
+                speakerBusy = false,
+                handsFree = promoted,
+                isQuestion = true,
+            )!!.contains("enabled=false"),
+        )
+        // 일반 대화 응답(fromAnnouncement=false)이나 비질문 보고는 승격하지 않는다.
         assertFalse(
             TurnPolicy.resolveFollowUpHandsFree(
                 initialHandsFree = false,
@@ -1018,6 +1064,71 @@ class TurnPolicyTest {
                 isQuestion = false,
                 bluetoothAudioConnected = false,
                 screenInteractiveUnlocked = false,
+            ),
+        )
+    }
+
+    @Test
+    fun 클로드_선택지_응답_끝문장은_질문_보고로_정확히_감지한다() {
+        val raw = """
+            **그래서 이렇게 나누면 좋겠어요**
+            - 크롬은 플레이라이트로 해요.
+            - 계산기 같은 다른 앱은, 일하는 동안만 접근성 스위치를 켜요.
+
+            **고르기**
+            1. **작은 시험 먼저** (추천). 플레이라이트를 데몬에 잠깐 붙여서, 제가 만든 시험 페이지의 단추만 눌러 보게 해요.
+            2. 시험 없이 바로 만들기. Gemini가 도구를 못 알아보면 헛일이 돼요.
+
+            1번대로 데몬 설정에 플레이라이트를 잠깐 넣고 데몬을 다시 켜서, 쓰시는 크롬에서 제 시험 페이지로 시험해 볼까요?
+        """.trimIndent()
+        assertEquals(
+            "1번대로 데몬 설정에 플레이라이트를 잠깐 넣고 데몬을 다시 켜서, 쓰시는 크롬에서 제 시험 페이지로 시험해 볼까요?",
+            TurnPolicy.extractTrailingQuestion(raw),
+        )
+        assertTrue(
+            TurnPolicy.isQuestionAnnouncement(
+                kind = Notice.Kind.DONE,
+                spokenText = "gemini desktop sync, 1번대로 시험해 볼까요?",
+                rawDetail = raw,
+            ),
+        )
+    }
+
+    @Test
+    fun 질문_뒤에_짧은_선택지_목록이_이어진_응답을_감지하고_비질문과_장문_목록은_거른다() {
+        // 번호 선택지 목록
+        assertEquals(
+            "어떤 방식으로 진행할까요?",
+            TurnPolicy.extractTrailingQuestion(
+                "준비를 마쳤습니다.\n\n어떤 방식으로 진행할까요?\n\n1. 작은 시험 먼저 (추천)\n2. 바로 본 구현 진행",
+            ),
+        )
+        // 불릿 선택지 목록(들여쓴 연속 줄 포함)
+        assertEquals(
+            "어느 쪽으로 적용할까요?",
+            TurnPolicy.extractTrailingQuestion(
+                "변경안을 정리했습니다. 어느 쪽으로 적용할까요?\n- A안: 최소 수정만 반영\n  기존 정책은 유지합니다.\n- B안: 전체 정리 후 반영",
+            ),
+        )
+        // 평서문 뒤 목록은 비질문
+        assertEquals(
+            null,
+            TurnPolicy.extractTrailingQuestion(
+                "수정을 마쳤습니다.\n- 항목 1\n- 항목 2",
+            ),
+        )
+        // 수사적 질문 뒤 원인 목록은 비질문
+        assertEquals(
+            null,
+            TurnPolicy.extractTrailingQuestion(
+                "왜 실패했을까요?\n- 원인 1: 캐시 만료\n- 원인 2: 타임아웃",
+            ),
+        )
+        // 6개 초과 장문 목록은 오탐 방지를 위해 제외
+        assertEquals(
+            null,
+            TurnPolicy.extractTrailingQuestion(
+                "확인할까요?\n1. 하나\n2. 둘\n3. 셋\n4. 넷\n5. 다섯\n6. 여섯",
             ),
         )
     }

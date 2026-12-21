@@ -66,8 +66,12 @@ class JarvisInteractionService : VoiceInteractionService() {
             activeSession = session
         }
 
-        internal fun clearActiveSession(session: JarvisSession) {
-            if (activeSession === session) activeSession = null
+        internal fun clearActiveSession(session: JarvisSession): Boolean {
+            if (activeSession === session) {
+                activeSession = null
+                return true
+            }
+            return false
         }
 
         /** 메인 HUD 가 포그라운드로 올라왔을 때 이미 떠 있는 하단 오버레이 카드를 즉시 내린다. */
@@ -126,7 +130,7 @@ class JarvisSession(context: Context) : VoiceInteractionSession(context) {
         scheduleDismiss()
     }
 
-    private fun syncKeepScreenOn(on: Boolean = shown && !closing && Hud.state.keepScreenOn()) {
+    private fun syncKeepScreenOn(on: Boolean = shown && !closing && (Hud.state.keepScreenOn() || Speaker.busy)) {
         HudTheme.setKeepScreenOn(window.window, on)
     }
 
@@ -137,6 +141,10 @@ class JarvisSession(context: Context) : VoiceInteractionSession(context) {
         val now = SystemClock.elapsedRealtime()
         val s = Hud.state
         if (s.phase() != Phase.IDLE || s.followUpPending) return
+        if (Speaker.busy) {
+            main.postDelayed(autoDismiss, 1_000L)
+            return
+        }
         val wait = if (s.alert(now)) (s.alertUntil - now) + lingerMs else lingerMs
         main.postDelayed(autoDismiss, wait.coerceAtLeast(50L))
     }
@@ -152,8 +160,13 @@ class JarvisSession(context: Context) : VoiceInteractionSession(context) {
         val now = SystemClock.elapsedRealtime()
         val s = Hud.state
         if (s.phase() != Phase.IDLE || s.followUpPending) return
+        if (Speaker.busy) {
+            main.postDelayed(autoDismiss, 1_000L)
+            return
+        }
+        syncKeepScreenOn()
         if (s.alert(now)) main.postDelayed(autoDismiss, (s.alertUntil - now) + LINGER_MS)
-        else dismiss()
+        else dismiss("auto-dismiss")
     }
 
     override fun onCreate() {
@@ -174,7 +187,7 @@ class JarvisSession(context: Context) : VoiceInteractionSession(context) {
         syncKeepScreenOn()
         val cap = HudCaptions(context, compact = true).apply {
             onUserInteract = { extendDismiss() }
-            onTap = { dismiss() }
+            onTap = { dismiss("tap-caption") }
         }
         val cView = HudView(context, corners = false).apply {
             isClickable = true
@@ -202,7 +215,7 @@ class JarvisSession(context: Context) : VoiceInteractionSession(context) {
             background = bg
             isClickable = true
             contentDescription = "자비스. 누르면 이 창만 내려갑니다"
-            setOnClickListener { dismiss() }
+            setOnClickListener { dismiss("tap-card") }
             addView(cView, LinearLayout.LayoutParams((120 * dp).toInt(), (120 * dp).toInt()))
             addView(cap.view, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { leftMargin = (8 * dp).toInt() })
             setPadding(pad, pad, pad, pad)
@@ -265,8 +278,9 @@ class JarvisSession(context: Context) : VoiceInteractionSession(context) {
             shown = false
             main.removeCallbacks(autoDismiss)
             Hud.unwatch(changed)
-            JarvisInteractionService.clearActiveSession(this)
-            Conversation.setOverlayVisible(context, false)
+            if (JarvisInteractionService.clearActiveSession(this)) {
+                Conversation.setOverlayVisible(context, false)
+            }
             syncKeepScreenOn(false)
             card?.let {
                 it.animate().cancel()
@@ -309,8 +323,9 @@ class JarvisSession(context: Context) : VoiceInteractionSession(context) {
     override fun onHide() {
         main.removeCallbacks(autoDismiss)
         Hud.unwatch(changed)
-        JarvisInteractionService.clearActiveSession(this)
-        Conversation.setOverlayVisible(context, false)
+        if (JarvisInteractionService.clearActiveSession(this)) {
+            Conversation.setOverlayVisible(context, false)
+        }
         shown = false
         syncKeepScreenOn(false)
         card?.let {
@@ -322,6 +337,7 @@ class JarvisSession(context: Context) : VoiceInteractionSession(context) {
         // doHide 가 끝난 뒤 세션을 깨끗이 끝내 다음 호출이 항상 새 창을 띄우게 한다(대화와 소리는 앱 싱글톤이라 이어진다).
         if (!closing) {
             closing = true
+            Diagnostics.log(context, "· assistant session hidden (system-hide)")
             main.post { if (closing && !shown) runCatching { finish() } }
         }
     }
@@ -329,8 +345,9 @@ class JarvisSession(context: Context) : VoiceInteractionSession(context) {
     override fun onDestroy() {
         main.removeCallbacks(autoDismiss)
         Hud.unwatch(changed)
-        JarvisInteractionService.clearActiveSession(this)
-        Conversation.setOverlayVisible(context, false)
+        if (JarvisInteractionService.clearActiveSession(this)) {
+            Conversation.setOverlayVisible(context, false)
+        }
         syncKeepScreenOn(false)
         super.onDestroy()
     }
@@ -357,16 +374,18 @@ class JarvisSession(context: Context) : VoiceInteractionSession(context) {
     }
 
     internal fun dismissFromHost() {
-        main.post { dismiss() }
+        main.post { dismiss("host-hud") }
     }
 
-    private fun dismiss() {
+    private fun dismiss(reason: String = "user") {
         if (closing) return
         closing = true
+        Diagnostics.log(context, "· assistant session hidden ($reason)")
         main.removeCallbacks(autoDismiss)
         Hud.unwatch(changed)
-        JarvisInteractionService.clearActiveSession(this)
-        Conversation.setOverlayVisible(context, false)
+        if (JarvisInteractionService.clearActiveSession(this)) {
+            Conversation.setOverlayVisible(context, false)
+        }
         shown = false
         syncKeepScreenOn(false)
         card?.animate()?.cancel()

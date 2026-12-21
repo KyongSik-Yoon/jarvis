@@ -251,6 +251,7 @@ object TurnPolicy {
     private val RHETORICAL_LEAD_REGEX = Regex("""(?:^|\s)(?:왜|어째서)\s""")
     private val RHETORICAL_END_REGEX = Regex("""(?:일까요|(?:인|는)\s*걸까요)$""")
     private const val MAX_TRAILING_NOTE_CHARS = 90
+    private const val MAX_OPTION_LIST_ITEMS = 5
 
     /** 문장이 질문이나 사용자 확인 요청으로 끝나는지 판단한다. */
     fun looksLikeQuestion(text: String): Boolean {
@@ -262,18 +263,20 @@ object TurnPolicy {
         return QUESTION_ENDINGS.containsMatchIn(noPunct)
     }
 
+    private fun sanitizeForTrailingExtraction(rawText: String): String = rawText
+        .replace(CLOSING_MARKER_REGEX, "")
+        .replace(FENCED_CODE_REGEX, "\n코드 생략.\n")
+        .replace(Speakable.CONVERSATION_META_LINE_REGEX, "")
+        .replace(Speakable.REMOTE_META_LINE_REGEX, "")
+        .replace(Speakable.CONVERSATION_ID_REGEX, "")
+
     /**
      * 원문 응답(마크다운·코드 블록 포함 가능)의 마지막 문단을 음성용으로 다듬어 추출한다.
      * 의미 있는 문장이 없으면 null.
      */
     private fun extractTrailingParagraph(rawText: String): String? {
         if (rawText.isBlank()) return null
-        val sanitized = rawText
-            .replace(CLOSING_MARKER_REGEX, "")
-            .replace(FENCED_CODE_REGEX, "\n코드 생략.\n")
-            .replace(Speakable.CONVERSATION_META_LINE_REGEX, "")
-            .replace(Speakable.REMOTE_META_LINE_REGEX, "")
-            .replace(Speakable.CONVERSATION_ID_REGEX, "")
+        val sanitized = sanitizeForTrailingExtraction(rawText)
         val lines = sanitized.lines()
         var end = lines.lastIndex
         while (end >= 0 && isIgnorableTrailingLine(lines[end])) end--
@@ -351,7 +354,72 @@ object TurnPolicy {
             val prev = sentences[sentences.lastIndex - 1]
             if (isActionableQuestion(prev)) return prev
         }
-        return null
+        // 3) 행동·결정 질문 바로 뒤에 짧은 선택지 목록(1~5개)이 이어진 경우.
+        return extractQuestionBeforeTrailingList(rawText)
+    }
+
+    /**
+     * 응답이 짧은 선택지 목록(불릿·번호 1~5개)으로 끝나고 그 직전 문단이 행동·결정 질문이면 그 질문을 돌려준다.
+     * 평서문+목록, 수사적 질문+목록, 6개 초과 장문 목록은 오탐 방지를 위해 null 을 돌려준다.
+     */
+    private fun extractQuestionBeforeTrailingList(rawText: String): String? {
+        if (rawText.isBlank()) return null
+        val lines = sanitizeForTrailingExtraction(rawText).lines()
+        var end = lines.lastIndex
+        while (end >= 0 && isIgnorableTrailingLine(lines[end])) end--
+        if (end < 0) return null
+        val lastBody = stripBlockquote(lines[end])
+        if (!LIST_ITEM_REGEX.containsMatchIn(lastBody) && !INDENTED_LINE_REGEX.containsMatchIn(lastBody)) {
+            return null
+        }
+
+        var i = end
+        var itemCount = 0
+        var blankRun = 0
+        var sawListItem = false
+        while (i >= 0) {
+            val raw = lines[i]
+            if (isIgnorableTrailingLine(raw)) {
+                blankRun++
+                if (blankRun > 1) break
+                i--
+                continue
+            }
+            val body = stripBlockquote(raw)
+            if (HEADING_OR_TABLE_REGEX.containsMatchIn(body)) return null
+            if (LIST_ITEM_REGEX.containsMatchIn(body)) {
+                sawListItem = true
+                blankRun = 0
+                itemCount++
+                if (itemCount > MAX_OPTION_LIST_ITEMS) return null
+                i--
+                continue
+            }
+            if (INDENTED_LINE_REGEX.containsMatchIn(body)) {
+                blankRun = 0
+                i--
+                continue
+            }
+            break
+        }
+        if (!sawListItem || itemCount !in 1..MAX_OPTION_LIST_ITEMS || i < 0) return null
+
+        val qLines = ArrayList<String>()
+        val quoteDepth = blockquoteDepth(lines[i])
+        var j = i
+        while (j >= 0 && qLines.size < 4) {
+            val prev = lines[j]
+            if (isIgnorableTrailingLine(prev)) break
+            if (blockquoteDepth(prev) != quoteDepth) break
+            val prevBody = stripBlockquote(prev)
+            if (HEADING_OR_TABLE_REGEX.containsMatchIn(prevBody) || LIST_ITEM_REGEX.containsMatchIn(prevBody)) break
+            if (j < i && SENTENCE_END_PUNCT.containsMatchIn(prevBody.trimEnd())) break
+            qLines += prev
+            j--
+        }
+        val qParagraph = Speakable.clean(qLines.asReversed().joinToString("\n"), maxChars = Int.MAX_VALUE).ifBlank { return null }
+        val qSentence = qParagraph.split(SENTENCE_SPLIT).map { it.trim() }.lastOrNull { it.isNotEmpty() } ?: return null
+        return qSentence.takeIf { isActionableQuestion(it) }
     }
 
     /** 스스로 묻고 답하는 수사적 질문이 아니라 사용자에게 결정·진행 여부를 묻는 질문인지 판별한다. */
@@ -439,11 +507,8 @@ object TurnPolicy {
 
     /**
      * 질문형·확인 대기 보고 알림의 이어 듣기를 화면 가시성([uiVisible]) 없이 핸즈프리(`handsFree=true`)로 허용할지 판단한다.
-     * - 블루투스 오디오가 연결돼 있으면([bluetoothAudioConnected]) 항상 허용한다.
-     * - 내장 스피커더라도 화면이 꺼져 있거나 잠겨 있으면([screenInteractiveUnlocked] == false)
-     *   이미 소리로 질문·확인 보고를 들은 사용자가 화면을 켜지 않고 바로 답할 수 있게 핸즈프리 이어 듣기를 허용한다.
-     * - 화면이 켜져 있고 잠금이 풀린 상태에서는 HUD·오버레이([uiVisible] 또는 [passiveOverlayRequested]) 기반
-     *   이어 듣기를 우선하되, 오버레이 표시가 실패했을 때만 폴백으로 허용한다.
+     * 패시브 오버레이는 시각 보조 UI로 띄우되, 낭독 도중 오버레이가 시스템 숨김(`onHide`)이나 탭으로 내려가더라도
+     * 질문·확인 보고를 끝까지 들은 사용자가 바로 답할 수 있도록 질문·확인 보고([candidateFollowUp])는 항상 허용한다.
      */
     fun shouldHandsFreeFollowUpAnnouncement(
         candidateFollowUp: Boolean,
@@ -451,20 +516,13 @@ object TurnPolicy {
         bluetoothAudioConnected: Boolean,
         screenInteractiveUnlocked: Boolean,
         passiveOverlayRequested: Boolean = false,
-    ): Boolean {
-        if (!candidateFollowUp) return false
-        if (bluetoothAudioConnected) return true
-        if (!screenInteractiveUnlocked) return true
-        if (uiVisible) return false
-        return !passiveOverlayRequested
-    }
+    ): Boolean = candidateFollowUp
 
     /**
      * 낭독이 끝난 시점(또는 유예 대기 종료 시점)에 최종 핸즈프리 이어 듣기 여부를 확정한다.
-     * 질문·확인 보고([fromAnnouncement] && [isQuestion])는 낭독 시작 시 화면이 켜져 있어 패시브 오버레이 기반으로
-     * 출발했더라도([initialHandsFree] == false), 낭독 도중 화면이 꺼지거나 잠겼거나([screenInteractiveUnlocked] == false)
-     * 블루투스 오디오가 연결됐다면 핸즈프리 이어 듣기를 허용한다.
-     * 반면 화면이 켜진 채 사용자가 오버레이를 직접 닫은 경우는 [initialHandsFree] 그대로 false 를 유지한다.
+     * 질문·확인 보고([fromAnnouncement] && [isQuestion])는 낭독 도중 오버레이가 숨겨지거나 화면이 꺼져도
+     * 끝까지 낭독됐다면(`completed=true`) 핸즈프리 이어 듣기를 허용한다.
+     * 일반 대화 응답(`fromAnnouncement=false`)이나 비질문 보고(`isQuestion=false`)는 [initialHandsFree] 를 유지한다.
      */
     fun resolveFollowUpHandsFree(
         initialHandsFree: Boolean,
@@ -474,7 +532,6 @@ object TurnPolicy {
         screenInteractiveUnlocked: Boolean,
     ): Boolean {
         if (initialHandsFree) return true
-        if (!fromAnnouncement || !isQuestion) return false
-        return bluetoothAudioConnected || !screenInteractiveUnlocked
+        return fromAnnouncement && isQuestion
     }
 }
