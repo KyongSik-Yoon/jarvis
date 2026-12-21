@@ -48,11 +48,14 @@ enum class A2dpSettleProfile(
     val maxWaitMs: Long,
     /** 통화 길이 열린 직후 준비 신호음 앞에 두는 무음: 기기가 통화 소리를 내보내기 시작하기 전의 첫소리가 잘리지 않게. */
     val cueLeadMs: Int,
+    /** 준비 신호음을 몇 배로 길게 내는지. */
+    val cueStretch: Double,
 ) {
     /** 일반 블루투스 이어폰·헤드셋: 전환이 빨라 최소한의 안정화만 기다린다. */
-    HEADSET("이어폰", minTotalMs = 220L, postA2dpMs = 120L, maxWaitMs = 650L, cueLeadMs = 120),
+    HEADSET("이어폰", minTotalMs = 220L, postA2dpMs = 120L, maxWaitMs = 650L, cueLeadMs = 120, cueStretch = 1.0),
     /** 차량 헤드유닛(HFP→A2DP 전환 및 앰프 언뮤트가 느림): 넉넉한 안정화 여유를 둔다. */
-    CAR("차량", minTotalMs = 900L, postA2dpMs = 650L, maxWaitMs = 2_000L, cueLeadMs = 350),
+    // 신호음을 0.35초 뒤에 0.13초만 냈을 때는 차에서 전혀 들리지 않았다(2026-12-21): 차가 통화 소리를 틀기 시작할 때까지 더 기다리고 길게 낸다.
+    CAR("차량", minTotalMs = 900L, postA2dpMs = 650L, maxWaitMs = 2_000L, cueLeadMs = 1_000, cueStretch = 2.0),
 }
 
 /** 답·보고 낭독 동안 다른 앱의 재생 소리(팟캐스트·영어 학습·음악 등)를 다루는 오디오 포커스 모드. */
@@ -582,9 +585,10 @@ object Speaker {
     fun readyCueOverBluetooth(ctx: Context, quiet: Boolean = Diagnostics.quiet): Int {
         if (quiet) return 0
         val app = ctx.applicationContext
-        val lead = currentSettleProfile(app).cueLeadMs
-        val tone = Earcons.scaled(pcm.getOrPut(Earcon.LISTEN) { Earcons.render(Earcon.LISTEN) }, Earcons.CALL_PATH_GAIN)
-        val sound = ShortArray(lead * Earcons.RATE / 1000) + tone
+        stopReadyCue()
+        val profile = currentSettleProfile(app)
+        val lead = profile.cueLeadMs
+        val sound = Earcons.readyCue(lead, profile.cueStretch)
         val length = sound.size * 1000 / Earcons.RATE
         return runCatching {
             val track = AudioTrack.Builder()
@@ -606,20 +610,32 @@ object Speaker {
                 .build()
             track.write(sound, 0, sound.size)
             track.play()
+            readyCue = track
             main.postDelayed({
+                if (readyCue !== track) return@postDelayed
                 val to = runCatching { track.routedDevice }.getOrNull()?.let { SpeakerAudio.deviceTypeName(it.type) } ?: "-"
                 val volume = runCatching {
                     val am = app.getSystemService(AudioManager::class.java)
                     "${am.getStreamVolume(AudioManager.STREAM_VOICE_CALL)}/${am.getStreamMaxVolume(AudioManager.STREAM_VOICE_CALL)}" +
                         ", 미디어 음량=${am.getStreamVolume(AudioManager.STREAM_MUSIC)}/${am.getStreamMaxVolume(AudioManager.STREAM_MUSIC)}"
                 }.getOrDefault("-")
-                Diagnostics.log(app, "· 준비 신호음: 나간 곳=$to, 앞 무음 $lead ms, 통화 음량=$volume")
+                Diagnostics.log(app, "· 준비 신호음: 나간 곳=$to, 앞 무음 $lead ms, 길이 ${length - lead} ms, 프로필=${profile.label}, 통화 음량=$volume")
             }, lead.toLong())
-            main.postDelayed({ track.release() }, length + 500L)
+            main.postDelayed({ if (readyCue === track) stopReadyCue() }, length + 500L)
             length
         }.onFailure {
             Diagnostics.log(app, "· 준비 신호음 재생 실패: ${it.javaClass.simpleName} ${it.message}")
         }.getOrDefault(0)
+    }
+
+    private var readyCue: AudioTrack? = null
+
+    /** 준비 신호음을 거둔다. 울리기 전에 듣기가 끝났는데 뒤늦게 "이제 말하세요" 소리가 나지 않게 한다. 메인 스레드에서 부른다. */
+    fun stopReadyCue() {
+        val track = readyCue ?: return
+        readyCue = null
+        runCatching { track.pause() }
+        runCatching { track.release() }
     }
 
     /** 폰에 깔린(받아 둔) 한국어 음성들과 엔진이 지금 쓰는 음성의 이름. 엔진이 안 뜨면 빈 목록. */
