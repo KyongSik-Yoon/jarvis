@@ -50,6 +50,12 @@ object Listener {
     /** 속삭이 알리는 소리 크기의 바닥. 막힌 마이크는 0 만 주므로 이 값에 머문다. */
     private const val SILENT_DB = -90f
 
+    /** 준비 신호음이 끝나기까지 이만큼 걸리면(차) 늦게 알린 것으로 본다. */
+    private const val LATE_CUE_MS = 1_000
+
+    /** 말하라는 신호를 늦게 냈으면, 말을 기다리는 시간도 신호음이 끝난 때부터 잰다. 곧바로 알린 때(이어폰·폰)는 그대로다. */
+    internal fun noSpeechAfterCue(limitMs: Long, cueMs: Int): Long = if (cueMs >= LATE_CUE_MS) limitMs + cueMs else limitMs
+
     val listening: Boolean get() = recognizer != null
 
     /** 지금 듣는 동안 말소리가 시작됐는지(자동 이어 듣기 취소 시 말하기 시작한 턴을 끊지 않으려고 쓴다). */
@@ -74,6 +80,7 @@ object Listener {
         watchdog = null
         noSpeechTimer?.let(handler::removeCallbacks)
         noSpeechTimer = null
+        Speaker.stopReadyCue()
         runCatching { r.cancel() }
         runCatching { r.destroy() }
         recognizer = null
@@ -101,6 +108,7 @@ object Listener {
             stopping = true
             noSpeechTimer?.let(handler::removeCallbacks)
             noSpeechTimer = null
+            Speaker.stopReadyCue()
             Diagnostics.log(app, "· stop requested (trigger=$trigger)")
             it.stopListening()
             return
@@ -131,7 +139,6 @@ object Listener {
                 alive(app, c)
                 checkListenSco(app)
                 Hud.micReady()
-                armNoSpeech(app, c, noSpeechLimit)
                 // 블루투스 마이크는 "네, 보스." 뒤로도 통화 길이 열리기까지 1초 안팎이 더 걸린다: 열린 때를 소리로 따로 알린다.
                 // 폰 마이크는 곧바로 열리므로, 음성 응답으로 이미 알린 호출에 뽕 소리를 겹치지 않는다.
                 val cueMs = when {
@@ -143,6 +150,7 @@ object Listener {
                     else -> 0
                 }
                 if (cueMs > 0) speechGate.cuePlaying(SystemClock.elapsedRealtime(), cueMs)
+                armNoSpeech(app, c, noSpeechAfterCue(noSpeechLimit, cueMs))
                 Diagnostics.log(app, "· ready after ${elapsed()} ms (무발화 제한 ${noSpeechLimit / 1000}초)")
             }
             override fun onBeginningOfSpeech() {
@@ -162,6 +170,7 @@ object Listener {
                 noSpeechTimer?.let(handler::removeCallbacks)
                 noSpeechTimer = null
                 stopping = true
+                Speaker.stopReadyCue()
                 Speaker.earcon(app, Earcon.HEARD)
                 Diagnostics.log(app, "· end of speech at ${elapsed()} ms")
             }
@@ -280,6 +289,7 @@ object Listener {
         watchdog = null
         noSpeechTimer?.let(handler::removeCallbacks)
         noSpeechTimer = null
+        Speaker.stopReadyCue()
         recognizer?.destroy()
         recognizer = null
         cell = null

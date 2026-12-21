@@ -27,7 +27,8 @@ object Earcons {
 
     /**
      * 블루투스 통화 길로 낼 때 줄이는 크기(약 -10dB, 귀에는 절반쯤). 통화 음량은 음악·답에 쓰는 미디어 음량과 따로 맞춰지고
-     * 더 크게 되어 있기 쉬워, 같은 크기로 내면 신호음만 튈 수 있다(2026-12-19 사용자가 듣고 알려 줌).
+     * 더 크게 되어 있기 쉬워, 같은 크기로 내면 신호음만 튈 수 있다(2026-12-19 사용자가 이어폰으로 듣고 알려 줌).
+     * 차에서도 이 크기를 그대로 쓴다(2026-12-21 사용자 결정).
      */
     const val CALL_PATH_GAIN = 0.32f
 
@@ -46,7 +47,10 @@ object Earcons {
         val release: Double = 0.05,
         val decay: Double = 0.0,
         val partials: List<Pair<Double, Double>> = GLASS,
-    )
+    ) {
+        /** 높이의 흐름과 크기는 그대로 두고 [k] 배로 늘인다. 시작과 끝의 매끈함도 함께 늘어난다. */
+        fun stretched(k: Double) = Note(at * k, length * k, from, to, gain, attack * k, release * k, decay / k, partials)
+    }
 
     /** 맑은 소리: 바탕음에 옥타브 위를 조금. */
     private val GLASS = listOf(1.0 to 1.0, 2.0 to 0.12)
@@ -86,9 +90,10 @@ object Earcons {
         ) to 0.16
     }
 
-    /** 신호음 하나를 16비트 모노 PCM([RATE])으로. 같은 입력이면 늘 같은 소리다. */
-    fun render(e: Earcon): ShortArray {
-        val (notes, peak) = score(e)
+    /** 신호음 하나를 16비트 모노 PCM([RATE])으로. 같은 입력이면 늘 같은 소리다. [stretch] 배로 길게 낼 수 있다(크기는 같다). */
+    fun render(e: Earcon, stretch: Double = 1.0): ShortArray {
+        val (score, peak) = score(e)
+        val notes = if (stretch == 1.0) score else score.map { it.stretched(stretch) }
         val total = ((notes.maxOf { it.at + it.length } + TAIL) * RATE).roundToInt()
         val mix = DoubleArray(total)
         for (n in notes) add(mix, n)
@@ -97,6 +102,10 @@ object Earcons {
     }
 
     fun scaled(pcm: ShortArray, gain: Float): ShortArray = ShortArray(pcm.size) { (pcm[it] * gain).roundToInt().toShort() }
+
+    /** 블루투스 마이크가 열린 뒤 통화 길로 내는 소리 전체: [leadMs] 동안 무음, 그 뒤에 [stretch] 배로 늘인 듣기 시작음. */
+    fun readyCue(leadMs: Int, stretch: Double): ShortArray =
+        ShortArray(leadMs * RATE / 1000) + scaled(render(Earcon.LISTEN, stretch), CALL_PATH_GAIN)
 
     fun durationMs(e: Earcon): Int = render(e).size * 1000 / RATE
 
