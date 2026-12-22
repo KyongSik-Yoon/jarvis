@@ -115,12 +115,12 @@ class EarconsTest {
     private fun readyCue(p: A2dpSettleProfile) = Earcons.readyCue(p.cueLeadMs)
 
     @Test
-    fun 차에서는_준비_신호음을_1초_뒤에_내고_소리는_이어폰과_똑같다() {
+    fun 차에서는_준비_신호음을_1초_반_뒤에_내고_소리는_이어폰과_똑같다() {
         fun tone(p: A2dpSettleProfile) = readyCue(p).let { it.copyOfRange(p.cueLeadMs * Earcons.RATE / 1000, it.size) }
         val car = readyCue(A2dpSettleProfile.CAR)
-        assertEquals(1_000, A2dpSettleProfile.CAR.cueLeadMs)
+        assertEquals(1_500, A2dpSettleProfile.CAR.cueLeadMs)
         val silent = car.indexOfFirst { it.toInt() != 0 } * 1000 / Earcons.RATE
-        assertTrue("차 앞 무음 $silent ms", silent in 1_000..1_010)
+        assertTrue("차 앞 무음 $silent ms", silent in 1_500..1_510)
         assertArrayEquals(tone(A2dpSettleProfile.HEADSET), tone(A2dpSettleProfile.CAR))
         File("build/earcons").apply { mkdirs() }.let { File(it, "ready-car.wav").writeBytes(Earcons.wav(car)) }
     }
