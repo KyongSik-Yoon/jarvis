@@ -55,7 +55,7 @@ object Conversation {
     private const val SENDING_SLOW_CUE_MS = 4_000L
 
     /** 호출 응답("네, 보스.")이 끝난 뒤 마이크를 열기까지의 짧은 여운(스피커/블루투스 잔향이 녹음에 섞이지 않게). */
-    private const val ACK_TO_LISTEN_MS = 120L
+    internal const val ACK_TO_LISTEN_MS = 120L
 
     private const val PREFS = "conversation"
 

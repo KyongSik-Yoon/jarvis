@@ -582,11 +582,18 @@ object Speaker {
      */
     fun readyCueOverBluetooth(ctx: Context, quiet: Boolean = Diagnostics.quiet): Int {
         if (quiet) return 0
+        val lead = currentSettleProfile(ctx).cueLeadMs
+        return playOnCallPath(ctx, Earcons.readyCue(lead), lead, "준비 신호음")
+    }
+
+    /**
+     * [sound] 를 블루투스 통화 길로 낸다. 앞의 [leadMs] 는 무음이라, 실제로 울릴 때 나간 곳을 [name] 으로 적는다.
+     * 다 나갈 때까지 걸리는 시간(ms)을, 못 냈으면 0 을 돌려준다. [stopReadyCue] 로 거둔다.
+     */
+    internal fun playOnCallPath(ctx: Context, sound: ShortArray, leadMs: Int, name: String): Int {
         val app = ctx.applicationContext
         stopReadyCue()
         val profile = currentSettleProfile(app)
-        val lead = profile.cueLeadMs
-        val sound = Earcons.readyCue(lead)
         val length = sound.size * 1000 / Earcons.RATE
         return runCatching {
             val track = AudioTrack.Builder()
@@ -617,12 +624,12 @@ object Speaker {
                     "${am.getStreamVolume(AudioManager.STREAM_VOICE_CALL)}/${am.getStreamMaxVolume(AudioManager.STREAM_VOICE_CALL)}" +
                         ", 미디어 음량=${am.getStreamVolume(AudioManager.STREAM_MUSIC)}/${am.getStreamMaxVolume(AudioManager.STREAM_MUSIC)}"
                 }.getOrDefault("-")
-                Diagnostics.log(app, "· 준비 신호음: 나간 곳=$to, 앞 무음 $lead ms, 길이 ${length - lead} ms, 프로필=${profile.label}, 통화 음량=$volume")
-            }, lead.toLong())
+                Diagnostics.log(app, "· $name: 나간 곳=$to, 앞 무음 $leadMs ms, 길이 ${length - leadMs} ms, 프로필=${profile.label}, 통화 음량=$volume")
+            }, leadMs.toLong())
             main.postDelayed({ if (readyCue === track) stopReadyCue() }, length + 500L)
             length
         }.onFailure {
-            Diagnostics.log(app, "· 준비 신호음 재생 실패: ${it.javaClass.simpleName} ${it.message}")
+            Diagnostics.log(app, "· $name 재생 실패: ${it.javaClass.simpleName} ${it.message}")
         }.getOrDefault(0)
     }
 

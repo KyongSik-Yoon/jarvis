@@ -28,6 +28,8 @@
 | [MUSAN](https://www.openslr.org/17/) | CC BY 4.0 | 음악·소음·말소리 |
 | [DEMAND](https://zenodo.org/records/1227121) | CC BY 4.0 | 차 안과 여러 장소 소음 |
 
+차 소리 시험이 읽는 숫자 `android/app/src/main/assets/callpath/count.wav` 는 [Supertonic 3](https://huggingface.co/Supertone/supertonic-3) (OpenRAIL-M)로 이 저장소의 `scripts/make-call-path-count.py` 를 돌려 만든 합성 목소리입니다.
+
 ## 2. 벤더링된 네이티브 오디오 전처리 소스
 
 `android/app/src/main/cpp/micro_frontend/third_party/`에는 [`rhasspy/pymicro-features`](https://github.com/rhasspy/pymicro-features)에서 가져온 아래 컴포넌트가 포함됩니다.

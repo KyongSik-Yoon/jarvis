@@ -47,6 +47,12 @@ object Listener {
     /** 마이크 점검이 열어 두는 시간. 화면 밖 마이크가 5초쯤 뒤에 막히는 경우가 있어 그보다 길게 둔다. */
     private const val PROBE_MS = 7_000L
 
+    /** 차 소리 시험에서 마이크가 열리기를 기다리는 가장 긴 시간. 블루투스는 보통 1~2초다. */
+    private const val OPEN_LIMIT_MS = 8_000L
+
+    /** 시험 소리를 다 낸 뒤 닫기까지의 여유: 차가 소리를 조금 늦게 틀어도 끝이 잘리지 않게. */
+    private const val CALL_PATH_TAIL_MS = 600L
+
     /** 속삭이 알리는 소리 크기의 바닥. 막힌 마이크는 0 만 주므로 이 값에 머문다. */
     private const val SILENT_DB = -90f
 
@@ -189,6 +195,80 @@ object Listener {
         })
         Diagnostics.log(app, "▶ ${c.describe()}")
         alive(app, c)
+        r.startListening(
+            Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+                .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                .putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, app.packageName),
+        )
+    }
+
+    /**
+     * [CallPathTest] 용: 부를 때와 똑같이 속삭의 마이크를 열고, 열리자마자 통화 길로 [sound] 를 낸다. 다 나가면 닫는다.
+     * 받아쓴 글은 버린다. 듣기가 어떻게 끝나든 [done] 이 한 번 불린다.
+     */
+    fun playWhileOpen(ctx: Context, sound: ShortArray, done: (CallPathTest.Outcome) -> Unit) {
+        val app = ctx.applicationContext
+        val target = Soksak.target(app)
+        val problem = when {
+            recognizer != null -> "이미 듣는 중입니다."
+            app.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED -> "마이크 권한이 없습니다."
+            !Soksak.installed(app, target) -> "속삭 설정에서 다른 앱에서 받아쓰기를 켜 주세요."
+            else -> null
+        }
+        if (problem != null) return done(CallPathTest.Outcome(0, 0, "-", problem))
+        WakeWordService.suspendMicNow()
+        val r = SpeechRecognizer.createSpeechRecognizer(app, Soksak.component(target))
+        recognizer = r
+        startedAt = SystemClock.elapsedRealtime()
+        stopping = false
+        var readyMs = 0L
+        var length = 0
+        var route = "-"
+        var error: String? = "마이크가 열리기 전에 끝났습니다."
+        var limit: Runnable? = null
+        // 끝나는 길이 여럿이라(다 냄·오류·취소) 듣기가 비는 한곳에서만 알린다.
+        whenIdle {
+            limit?.let(handler::removeCallbacks)
+            WakeWordService.resumeMic(app)
+            val played = if (length > 0) (elapsed() - readyMs).coerceAtMost(length.toLong()) else 0L
+            done(CallPathTest.Outcome(readyMs, played, route, error))
+        }
+        fun close(why: String?) {
+            if (recognizer !== r) return
+            error = why
+            val hadSco = SpeakerAudio.isMediaRoutedToSco(Speaker.audioRouteSnapshot(app))
+            Speaker.stopReadyCue()
+            runCatching { r.cancel() }
+            runCatching { r.destroy() }
+            recognizer = null
+            stopping = false
+            lastEndedAt = SystemClock.elapsedRealtime()
+            if (hadSco) Speaker.noteBluetoothScoReleased("listen-sco")
+            idle()
+        }
+        r.setRecognitionListener(object : RecognitionListener {
+            override fun onReadyForSpeech(params: Bundle?) {
+                if (recognizer !== r) return
+                readyMs = elapsed()
+                val snapshot = Speaker.audioRouteSnapshot(app)
+                route = "통화 장치=${snapshot.commDeviceType?.let(SpeakerAudio::deviceTypeName) ?: "-"}"
+                if (!SpeakerAudio.isListeningOverBluetooth(snapshot)) return close("차의 통화 소리로 이어지지 않았습니다. 폰이 차에 연결돼 있는지 봐 주세요.")
+                error = "소리를 다 내기 전에 듣기가 끝났습니다."
+                length = Speaker.playOnCallPath(app, sound, 0, "차 소리 시험")
+                if (length == 0) return close("소리를 내지 못했습니다.")
+                limit?.let(handler::removeCallbacks)
+                limit = Runnable { close(null) }.also { handler.postDelayed(it, length + CALL_PATH_TAIL_MS) }
+            }
+            override fun onBeginningOfSpeech() {}
+            override fun onRmsChanged(rmsdB: Float) {}
+            override fun onBufferReceived(buffer: ByteArray?) {}
+            override fun onEndOfSpeech() = close("속삭이 말이 끝난 줄 알고 먼저 닫았습니다.")
+            override fun onPartialResults(partialResults: Bundle?) {}
+            override fun onEvent(eventType: Int, params: Bundle?) {}
+            override fun onError(error: Int) = close("속삭 오류 ${errorName(error)}")
+            override fun onResults(results: Bundle?) = close("속삭이 먼저 끝냈습니다.")
+        })
+        limit = Runnable { close("속삭이 응답하지 않습니다.") }.also { handler.postDelayed(it, OPEN_LIMIT_MS) }
         r.startListening(
             Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
                 .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
