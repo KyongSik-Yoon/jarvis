@@ -3,6 +3,8 @@ package com.ksyoon.jarvis
 import android.Manifest
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -93,6 +95,9 @@ class SettingsActivity : Activity() {
     private lateinit var wakeWord: Switch
     private lateinit var wakeBluetooth: Switch
     private lateinit var wakeBtExcludeStatus: TextView
+    private lateinit var callPathButton: TextView
+    private lateinit var callPathStatus: TextView
+    private lateinit var callPathCopy: View
     private lateinit var wakeNote: TextView
     private lateinit var wakeModelNote: TextView
     private lateinit var wakeClean: Switch
@@ -357,6 +362,67 @@ class SettingsActivity : Activity() {
             HudTheme.button(this, "블루투스 제외 기기 설정", compact = true) { askBluetoothExcludedDevices() },
             LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = px(2) },
         )
+        btCard.addView(HudTheme.divider(this))
+        callPathButton = HudTheme.button(this, CALL_PATH_LABEL, primary = true) { toggleCallPathTest() }
+        btCard.addView(callPathButton, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        btCard.addView(note().apply {
+            text = "차를 세우고, 폰을 차에 연결한 채로 누르세요. “${Conversation.VOICE_ACK_TEXT}” 뒤에 차 스피커로 하나부터 여덟까지 세고 “뿅”을 냅니다. " +
+                "처음 또렷하게 들린 숫자를 기억했다가 고르면 됩니다. 그때그때 다를 수 있으니 다섯 번쯤 해 주세요."
+        })
+        callPathStatus = note(color = HudColors.ICE, size = 13f).also(btCard::addView)
+        callPathCopy = HudTheme.button(this, "시험 결과 복사", compact = true) {
+            getSystemService(ClipboardManager::class.java)
+                .setPrimaryClip(ClipData.newPlainText("jarvis call path", callPathText()))
+        }
+        btCard.addView(callPathCopy, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = px(6) })
+        renderCallPath()
+    }
+
+    private fun toggleCallPathTest() {
+        if (CallPathTest.running) {
+            CallPathTest.stop(this)
+            return renderCallPath()
+        }
+        CallPathTest.start(this) { outcome ->
+            if (isFinishing || isDestroyed) return@start
+            renderCallPath(outcome.error)
+            // 중간에 닫혔어도 숫자가 나갔으면 어디서부터 들렸는지는 쓸모가 있다.
+            if (outcome.playedMs > 0) askFirstHeard()
+        }
+        if (CallPathTest.running) renderCallPath("듣고 계세요…")
+    }
+
+    private fun askFirstHeard() {
+        val choices = CallPathTest.NUMBERS.mapIndexed { i, word -> word to FirstHeard(i + 1) } +
+            listOf("숫자는 안 들리고 뿅만" to FirstHeard(0), "아무것도 안 들렸어요" to FirstHeard(-1))
+        ask("처음 또렷하게 들린 숫자는?", choices.map { it.first }) { i ->
+            val first = choices[i].second
+            if (first.number < 0) return@ask recordCallPath(first, null)
+            ask("마지막 “뿅”은 어땠나요?", CueHeard.entries.map { it.answer }) { recordCallPath(first, CueHeard.entries[it]) }
+        }
+    }
+
+    private fun ask(title: String, choices: List<String>, picked: (Int) -> Unit) {
+        val dialog = AlertDialog.Builder(this)
+            .setTitle(title)
+            .setItems(choices.toTypedArray()) { _, i -> picked(i) }
+            .setNegativeButton("취소", null)
+            .show()
+        HudTheme.styleDialog(this, dialog)
+    }
+
+    private fun recordCallPath(first: FirstHeard, cue: CueHeard?) {
+        CallPathTest.record(this, first, cue)
+        renderCallPath()
+    }
+
+    private fun callPathText() = CallPathTest.history.mapIndexed { i, line -> "${i + 1}번: $line" }.joinToString("\n")
+
+    private fun renderCallPath(message: String? = null) {
+        callPathButton.text = if (CallPathTest.running) "그만하기" else CALL_PATH_LABEL
+        callPathStatus.text = listOfNotNull(message, callPathText().ifEmpty { null }).joinToString("\n")
+        callPathStatus.visibility = if (callPathStatus.text.isEmpty()) View.GONE else View.VISIBLE
+        callPathCopy.visibility = if (CallPathTest.history.isEmpty()) View.GONE else View.VISIBLE
     }
 
     private fun buildVoicePage() {
@@ -596,6 +662,8 @@ class SettingsActivity : Activity() {
         WakeWord.unwatchScore(scoreListener)
         WakeWord.cancelSample()
         micSampleButton.text = MIC_SAMPLE_LABEL
+        CallPathTest.stop(this)
+        renderCallPath()
         WakeWord.drainMeter()?.let { Diagnostics.log(this, "· 호출어 점수판: $it") }
         Diagnostics.appVisible = false
         super.onPause()
@@ -1082,6 +1150,7 @@ class SettingsActivity : Activity() {
     companion object {
         const val ASK_LINK = "askLink"
         private const val PAGE = "page"
+        private const val CALL_PATH_LABEL = "차 소리 시험"
         private const val MIC_SAMPLE_LABEL = "마이크 소리 녹음해 보기 (${MicSample.SECONDS}초)"
         private val TWIN_EFFORT_OPTIONS = listOf(
             "low" to "low",
