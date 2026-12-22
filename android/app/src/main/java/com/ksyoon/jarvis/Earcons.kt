@@ -47,10 +47,7 @@ object Earcons {
         val release: Double = 0.05,
         val decay: Double = 0.0,
         val partials: List<Pair<Double, Double>> = GLASS,
-    ) {
-        /** 높이의 흐름과 크기는 그대로 두고 [k] 배로 늘인다. 시작과 끝의 매끈함도 함께 늘어난다. */
-        fun stretched(k: Double) = Note(at * k, length * k, from, to, gain, attack * k, release * k, decay / k, partials)
-    }
+    )
 
     /** 맑은 소리: 바탕음에 옥타브 위를 조금. */
     private val GLASS = listOf(1.0 to 1.0, 2.0 to 0.12)
@@ -90,10 +87,9 @@ object Earcons {
         ) to 0.16
     }
 
-    /** 신호음 하나를 16비트 모노 PCM([RATE])으로. 같은 입력이면 늘 같은 소리다. [stretch] 배로 길게 낼 수 있다(크기는 같다). */
-    fun render(e: Earcon, stretch: Double = 1.0): ShortArray {
-        val (score, peak) = score(e)
-        val notes = if (stretch == 1.0) score else score.map { it.stretched(stretch) }
+    /** 신호음 하나를 16비트 모노 PCM([RATE])으로. 같은 입력이면 늘 같은 소리다. */
+    fun render(e: Earcon): ShortArray {
+        val (notes, peak) = score(e)
         val total = ((notes.maxOf { it.at + it.length } + TAIL) * RATE).roundToInt()
         val mix = DoubleArray(total)
         for (n in notes) add(mix, n)
@@ -103,9 +99,9 @@ object Earcons {
 
     fun scaled(pcm: ShortArray, gain: Float): ShortArray = ShortArray(pcm.size) { (pcm[it] * gain).roundToInt().toShort() }
 
-    /** 블루투스 마이크가 열린 뒤 통화 길로 내는 소리 전체: [leadMs] 동안 무음, 그 뒤에 [stretch] 배로 늘인 듣기 시작음. */
-    fun readyCue(leadMs: Int, stretch: Double): ShortArray =
-        ShortArray(leadMs * RATE / 1000) + scaled(render(Earcon.LISTEN, stretch), CALL_PATH_GAIN)
+    /** 블루투스 마이크가 열린 뒤 통화 길로 내는 소리 전체: [leadMs] 동안 무음, 그 뒤에 듣기 시작음. */
+    fun readyCue(leadMs: Int): ShortArray =
+        ShortArray(leadMs * RATE / 1000) + scaled(render(Earcon.LISTEN), CALL_PATH_GAIN)
 
     fun durationMs(e: Earcon): Int = render(e).size * 1000 / RATE
 

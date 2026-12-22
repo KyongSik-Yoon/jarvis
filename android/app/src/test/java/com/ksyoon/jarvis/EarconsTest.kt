@@ -112,23 +112,16 @@ class EarconsTest {
         assertTrue(peak(call).toDouble() > peak(Earcons.render(Earcon.THINKING)).toDouble() * 0.5)
     }
 
-    private fun readyCue(p: A2dpSettleProfile) = Earcons.readyCue(p.cueLeadMs, p.cueStretch)
-    private fun soundMs(pcm: ShortArray, leadMs: Int) = pcm.size * 1000 / Earcons.RATE - leadMs
+    private fun readyCue(p: A2dpSettleProfile) = Earcons.readyCue(p.cueLeadMs)
 
     @Test
-    fun 차에서는_준비_신호음을_1초_뒤에_더_길게_내고_크기는_이어폰과_같다() {
+    fun 차에서는_준비_신호음을_1초_뒤에_내고_소리는_이어폰과_똑같다() {
+        fun tone(p: A2dpSettleProfile) = readyCue(p).let { it.copyOfRange(p.cueLeadMs * Earcons.RATE / 1000, it.size) }
         val car = readyCue(A2dpSettleProfile.CAR)
-        val ear = readyCue(A2dpSettleProfile.HEADSET)
+        assertEquals(1_000, A2dpSettleProfile.CAR.cueLeadMs)
         val silent = car.indexOfFirst { it.toInt() != 0 } * 1000 / Earcons.RATE
         assertTrue("차 앞 무음 $silent ms", silent in 1_000..1_010)
-        assertEquals(1_000, A2dpSettleProfile.CAR.cueLeadMs)
-        assertTrue("차 신호음 길이", soundMs(car, 1_000) in 240..300)
-        assertEquals(peak(ear), peak(car), 0.002)
-        // 늘여도 오르는 소리이고, 딸깍 소리가 없다.
-        val tone = car.copyOfRange(1_000 * Earcons.RATE / 1000, car.size)
-        assertTrue(pitch(tone, 0, tone.size / 3) < pitch(tone, 2 * tone.size / 3, tone.size))
-        assertTrue(tone.takeLast(3).all { abs(it.toInt()) < full * 0.01 })
-        assertTrue((1 until tone.size).maxOf { abs(tone[it] - tone[it - 1]) } / full < 0.15)
+        assertArrayEquals(tone(A2dpSettleProfile.HEADSET), tone(A2dpSettleProfile.CAR))
         File("build/earcons").apply { mkdirs() }.let { File(it, "ready-car.wav").writeBytes(Earcons.wav(car)) }
     }
 

@@ -48,14 +48,12 @@ enum class A2dpSettleProfile(
     val maxWaitMs: Long,
     /** 통화 길이 열린 직후 준비 신호음 앞에 두는 무음: 기기가 통화 소리를 내보내기 시작하기 전의 첫소리가 잘리지 않게. */
     val cueLeadMs: Int,
-    /** 준비 신호음을 몇 배로 길게 내는지. */
-    val cueStretch: Double,
 ) {
     /** 일반 블루투스 이어폰·헤드셋: 전환이 빨라 최소한의 안정화만 기다린다. */
-    HEADSET("이어폰", minTotalMs = 220L, postA2dpMs = 120L, maxWaitMs = 650L, cueLeadMs = 120, cueStretch = 1.0),
+    HEADSET("이어폰", minTotalMs = 220L, postA2dpMs = 120L, maxWaitMs = 650L, cueLeadMs = 120),
     /** 차량 헤드유닛(HFP→A2DP 전환 및 앰프 언뮤트가 느림): 넉넉한 안정화 여유를 둔다. */
-    // 신호음을 0.35초 뒤에 0.13초만 냈을 때는 차에서 전혀 들리지 않았다(2026-12-21): 차가 통화 소리를 틀기 시작할 때까지 더 기다리고 길게 낸다.
-    CAR("차량", minTotalMs = 900L, postA2dpMs = 650L, maxWaitMs = 2_000L, cueLeadMs = 1_000, cueStretch = 2.0),
+    // 신호음을 0.35초 뒤에 냈을 때는 차에서 전혀 들리지 않았고, 1초 뒤에 두 배로 늘여 내니 들렸지만 소리가 어색했다(2026-12-22): 기다림만 두고 소리는 이어폰과 같게 낸다.
+    CAR("차량", minTotalMs = 900L, postA2dpMs = 650L, maxWaitMs = 2_000L, cueLeadMs = 1_000),
 }
 
 /** 답·보고 낭독 동안 다른 앱의 재생 소리(팟캐스트·영어 학습·음악 등)를 다루는 오디오 포커스 모드. */
@@ -588,7 +586,7 @@ object Speaker {
         stopReadyCue()
         val profile = currentSettleProfile(app)
         val lead = profile.cueLeadMs
-        val sound = Earcons.readyCue(lead, profile.cueStretch)
+        val sound = Earcons.readyCue(lead)
         val length = sound.size * 1000 / Earcons.RATE
         return runCatching {
             val track = AudioTrack.Builder()
