@@ -584,4 +584,126 @@ class AnnouncerTest {
             ),
         )
     }
+
+    @Test
+    fun 워커_완료_보고_건너뛰기_옵션은_projectRole_기반으로_워커_DONE만_건너뛰고_반장_단독_BLOCKED는_유지한다() {
+        var skipWorkers = true
+        val a = Announcer(skipWorkerDone = { skipWorkers })
+        val order = listOf("lead", "work", "solo", "j1")
+
+        // 초기 스냅샷: 반장(leader), 워커(worker), 단독(필드 없음), 상주 자비스(혹시 worker 로 표시돼도 보호)
+        a.observe(
+            "snapshot",
+            snapshot(
+                agent("lead", "working", name = "lead-1").put("projectRole", "leader"),
+                agent("work", "working", name = "work-1").put("projectRole", "worker"),
+                agent("solo", "working", name = "solo-1"),
+                agent("j1", "working", name = "jarvis", where = "jarvis-resident").put("projectRole", "worker"),
+            ),
+        )
+
+        // 1) 모두 done 전환 → 워커(work)만 건너뛰고 반장·단독·자비스는 정상 보고
+        val doneObs = a.observe(
+            "patch",
+            patch(
+                order,
+                agent("lead", "done", name = "lead-1").put("projectRole", "leader").put("lastReply", "반장 완료"),
+                agent("work", "done", name = "work-1").put("projectRole", "worker").put("lastReply", "워커 완료").put("lastTextAt", "2026-12-28T06:00:00Z"),
+                agent("solo", "done", name = "solo-1").put("lastReply", "단독 완료"),
+                agent("j1", "done", name = "jarvis", where = "jarvis-resident").put("projectRole", "worker").put("lastReply", "자비스 완료"),
+            ),
+        )
+        assertEquals(listOf("lead DONE", "solo DONE", "j1 DONE"), kinds(doneObs.notices))
+        assertEquals(setOf("work"), doneObs.skippedWorkerIds)
+
+        // 2) 워커의 BLOCKED(확인 대기)는 옵션이 켜져 있어도 반드시 알린다.
+        a.observe("patch", patch(order, agent("work", "working", name = "work-1").put("projectRole", "worker")))
+        val blockedObs = a.observe(
+            "patch",
+            patch(
+                order,
+                agent("work", "blocked", name = "work-1")
+                    .put("projectRole", "worker")
+                    .put("pending", JSONObject().put("tool", "Bash").put("detail", "git push")),
+            ),
+        )
+        assertEquals(listOf("work BLOCKED"), kinds(blockedObs.notices))
+        assertTrue(blockedObs.skippedWorkerIds.isEmpty())
+
+        // 3) 워커의 working → idle 직접 완료도 건너뛴다.
+        a.observe("patch", patch(order, agent("work", "working", name = "work-1").put("projectRole", "worker")))
+        val idleDoneObs = a.observe(
+            "patch",
+            patch(
+                order,
+                agent("work", "idle", name = "work-1").put("projectRole", "worker").put("lastReply", "워커 탭 완료").put("lastTextAt", "2026-12-28T06:05:00Z"),
+            ),
+        )
+        assertTrue(idleDoneObs.notices.isEmpty())
+        assertEquals(setOf("work"), idleDoneObs.skippedWorkerIds)
+
+        // 4) 옵션을 끄면 스트림 재연결 없이 즉시 워커 완료 보고를 다시 받되, 직전과 같은 묵은 응답은 재낭독하지 않는다.
+        skipWorkers = false
+        val staleAfterOff = a.observe(
+            "patch",
+            patch(
+                order,
+                agent("work", "done", name = "work-1").put("projectRole", "worker").put("lastReply", "워커 탭 완료").put("lastTextAt", "2026-12-28T06:05:00Z"),
+            ),
+        )
+        assertTrue(staleAfterOff.notices.isEmpty())
+
+        a.observe("patch", patch(order, agent("work", "working", name = "work-1").put("projectRole", "worker")))
+        val freshAfterOff = a.observe(
+            "patch",
+            patch(
+                order,
+                agent("work", "done", name = "work-1").put("projectRole", "worker").put("lastReply", "새 워커 완료").put("lastTextAt", "2026-12-28T06:10:00Z"),
+            ),
+        )
+        assertEquals(listOf("work DONE"), kinds(freshAfterOff.notices))
+        assertTrue(freshAfterOff.skippedWorkerIds.isEmpty())
+    }
+
+    @Test
+    fun 최상위_projects_스냅샷과_패치에서도_반장_우선_규칙과_프로젝트_해제를_정확히_반영한다() {
+        val a = Announcer(skipWorkerDone = { true })
+        val order = listOf("lead", "work", "solo")
+        val projects = JSONArray().put(
+            JSONObject()
+                .put("id", "proj-1")
+                .put("name", "마을 A")
+                .put("coordinatorPaneId", "lead")
+                .put(
+                    "members",
+                    JSONArray()
+                        // 코디네이터와 중복 기재돼 있어도 반장(leader)을 우선한다.
+                        .put(JSONObject().put("paneId", "lead"))
+                        .put(JSONObject().put("paneId", "work")),
+                ),
+        )
+
+        a.observe(
+            "snapshot",
+            snapshot(
+                agent("lead", "working"),
+                agent("work", "working"),
+                agent("solo", "working"),
+            ).put("projects", projects),
+        )
+
+        // 후속 패치에 projects 가 생략돼도 직전 프로젝트 역할 캐시를 유지해 워커 완료만 건너뛴다.
+        val doneObs = a.observe(
+            "patch",
+            patch(order, agent("lead", "done"), agent("work", "done"), agent("solo", "done")),
+        )
+        assertEquals(listOf("lead DONE", "solo DONE"), kinds(doneObs.notices))
+        assertEquals(setOf("work"), doneObs.skippedWorkerIds)
+
+        // 패치에 projects: null 이 오면 프로젝트 소속 캐시를 비워 이후 워커였던 세션도 단독 세션으로 보고한다.
+        a.observe("patch", patch(order, agent("work", "working")).put("projects", JSONObject.NULL))
+        val afterProjectRemoved = a.observe("patch", patch(order, agent("work", "done").put("lastReply", "단독 복귀")))
+        assertEquals(listOf("work DONE"), kinds(afterProjectRemoved.notices))
+        assertTrue(afterProjectRemoved.skippedWorkerIds.isEmpty())
+    }
 }

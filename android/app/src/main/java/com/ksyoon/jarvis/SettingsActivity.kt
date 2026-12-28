@@ -64,8 +64,14 @@ object SettingsSummary {
     fun voice(gemini: String?, focus: ResponseAudioFocusMode): String =
         "${gemini?.let { "Gemini $it" } ?: "기기 목소리"} · 다른 소리 ${focus.label}"
 
-    fun watch(on: Boolean, summary: Boolean, followUp: Boolean): String =
-        if (!on) "꺼짐" else listOfNotNull("켜짐", if (summary) "요약" else null, if (followUp) "이어서 듣기" else null).joinToString(" · ")
+    fun watch(on: Boolean, summary: Boolean, followUp: Boolean, skipWorkerReports: Boolean = false): String =
+        if (!on) "꺼짐"
+        else listOfNotNull(
+            "켜짐",
+            if (skipWorkerReports) "반장·단독만" else null,
+            if (summary) "요약" else null,
+            if (followUp) "이어서 듣기" else null,
+        ).joinToString(" · ")
 
     fun link(host: String?, target: String): String = if (host == null) "연결 안 됨" else "$target · $host"
 }
@@ -117,6 +123,7 @@ class SettingsActivity : Activity() {
     private lateinit var watch: Switch
     private lateinit var watchSummary: Switch
     private lateinit var watchFollowUp: Switch
+    private lateinit var watchSkipWorkers: Switch
     private lateinit var keepHudAwake: Switch
     private var rendering = false
     private var peakScore = 0f
@@ -490,6 +497,15 @@ class SettingsActivity : Activity() {
         watchCard.addView(note().apply {
             text = "켜면 보고 알림이 질문·확인으로 끝나거나 세션이 확인을 기다릴 때, 대기 중인 다른 보고보다 먼저 5초 동안 자동으로 이어서 듣습니다(화면이 꺼져 있거나 블루투스 연결 시에도 동작하며, ‘답이 끝나면 이어서 듣기’와 독립적으로 동작)."
         })
+        watchCard.addView(HudTheme.divider(this))
+        watchSkipWorkers = switch("프로젝트 워커 완료 보고 건너뛰기") { on ->
+            Watch.setSkipWorkerReports(this, on)
+            Diagnostics.log(this, "· 워커 완료 보고 건너뛰기: ${if (on) "켬" else "끔"}")
+            render()
+        }.also(watchCard::addView)
+        watchCard.addView(note().apply {
+            text = "켜면 Agent World 프로젝트에 속한 워커 세션의 일반 완료 보고는 건너뛰고, 반장(리더) 세션과 단독 세션의 보고만 받습니다. 워커가 질문·권한 승인을 기다릴 때는 계속 알려 드립니다."
+        })
     }
 
     private fun buildLinkPage() {
@@ -818,6 +834,7 @@ class SettingsActivity : Activity() {
         watch.isEnabled = facts.linked || Watch.isOn(this)
         watchSummary.isChecked = Watch.summary(this)
         watchFollowUp.isChecked = Watch.followUpOnQuestion(this)
+        watchSkipWorkers.isChecked = Watch.skipWorkerReports(this)
         keepHudAwake.isChecked = Hud.alwaysKeepScreenOn(this)
         renderSummaries()
         rendering = false
@@ -829,7 +846,7 @@ class SettingsActivity : Activity() {
         now(SettingsPage.TALK, SettingsSummary.talk(Conversation.followUp(this), Conversation.voiceAck(this), Conversation.sendAck(this), Conversation.readBack(this)))
         now(SettingsPage.BLUETOOTH, SettingsSummary.bluetooth(WakeWord.bluetoothMic(this), WakeWord.bluetoothExcludedDeviceSet(this).size))
         now(SettingsPage.VOICE, SettingsSummary.voice(if (GeminiVoice.isOn(this)) GeminiVoice.preset(this).label else null, Speaker.audioFocusMode(this)))
-        now(SettingsPage.WATCH, SettingsSummary.watch(Watch.isOn(this), Watch.summary(this), Watch.followUpOnQuestion(this)))
+        now(SettingsPage.WATCH, SettingsSummary.watch(Watch.isOn(this), Watch.summary(this), Watch.followUpOnQuestion(this), Watch.skipWorkerReports(this)))
         now(SettingsPage.LINK, SettingsSummary.link(AgentWorld.load(this)?.host, AgentWorld.targetSession(this)))
     }
 

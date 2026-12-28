@@ -71,14 +71,19 @@ class NoticeQueue {
  *
  * 상태는 연결이 끊겼다 붙어도 들고 있는다: 다시 붙어 받은 전체 스냅샷과 견주면 그사이 끝난 것이 나온다.
  */
-class Announcer(private val targetName: () -> String = { Turn.NAME }) {
+class Announcer(
+    private val skipWorkerDone: () -> Boolean = { false },
+    private val targetName: () -> String = { Turn.NAME },
+) {
     /**
-     * 한 프레임에서 새로 알릴 항목([notices])과, 이전 보류 알림·요약을 즉시 폐기해야 하는 세션 ID([invalidatedIds]).
+     * 한 프레임에서 새로 알릴 항목([notices]), 이전 보류 알림·요약을 즉시 폐기해야 하는 세션 ID([invalidatedIds]),
+     * 그리고 프로젝트 워커 완료 보고 건너뛰기 옵션으로 생략된 세션 ID([skippedWorkerIds]).
      * 세션이 다시 작업 중(`working`)으로 돌아가거나, 목록에서 사라졌거나, 확인 대기(`blocked`)가 취소(`idle`)된 경우 무효화한다.
      */
     data class Observation(
         val notices: List<Notice>,
         val invalidatedIds: Set<String>,
+        val skippedWorkerIds: Set<String> = emptySet(),
     )
 
     private data class ReplyMark(
@@ -89,6 +94,8 @@ class Announcer(private val targetName: () -> String = { Turn.NAME }) {
 
     private val statuses = HashMap<String, String>()
     private val replyMarks = HashMap<String, ReplyMark>()
+    /** 최상위 `projects` 배열이 실린 프레임(`mode=full` 등)에서 추출한 세션별 프로젝트 역할 캐시. */
+    private val projectRoles = HashMap<String, String>()
     private var primed = false
 
     /** [kind] 는 "snapshot"(전체) 또는 "patch"(바뀐 세션만). */
@@ -96,8 +103,10 @@ class Announcer(private val targetName: () -> String = { Turn.NAME }) {
 
     /** [kind] 는 "snapshot"(전체) 또는 "patch"(바뀐 세션만). 새 알림과 보류 알림 무효화 대상 세션 ID를 함께 반환한다. */
     fun observe(kind: String, frame: JSONObject): Observation {
+        updateProjectRoles(kind, frame)
         val out = ArrayList<Notice>()
         val invalidated = LinkedHashSet<String>()
+        var skippedWorkers: LinkedHashSet<String>? = null
         val agents = frame.optJSONArray("agents")
         val seen = HashSet<String>()
         for (i in 0 until (agents?.length() ?: 0)) {
@@ -126,7 +135,16 @@ class Announcer(private val targetName: () -> String = { Turn.NAME }) {
                     !isStaleReply(prevReply, currentReply) -> Notice.Kind.DONE
                 else -> continue
             }
-            out += notice(a, what)
+            val n = notice(a, what)
+            // 프로젝트 소속 워커의 일반 완료(DONE)만 건너뛰며, 확인 대기(BLOCKED)·반장(leader)·단독·상주 자비스 세션은 그대로 알린다.
+            if (what == Notice.Kind.DONE && !n.jarvis && skipWorkerDone() && isProjectWorker(a, id)) {
+                if (id.isNotBlank()) {
+                    if (skippedWorkers == null) skippedWorkers = LinkedHashSet()
+                    skippedWorkers.add(id)
+                }
+                continue
+            }
+            out += n
         }
         // 사라진 세션은 잊고 보류 알림도 무효화한다. 패치는 지금 있는 세션 전부를 `order` 로 싣고, 스냅샷은 세션을 다 싣는다.
         val present = frame.optJSONArray("order")?.let { o -> (0 until o.length()).map(o::optString).toSet() }
@@ -141,7 +159,37 @@ class Announcer(private val targetName: () -> String = { Turn.NAME }) {
             replyMarks.keys.retainAll(present)
         }
         if (kind == "snapshot") primed = true
-        return Observation(out, invalidated)
+        return Observation(out, invalidated, skippedWorkers ?: emptySet())
+    }
+
+    /** 최상위 `projects` 배열이 포함된 프레임에서만 O(프로젝트+멤버)로 역할 캐시를 갱신한다(`mode=watch` 패치는 즉시 통과). */
+    private fun updateProjectRoles(kind: String, frame: JSONObject) {
+        if (frame.has("projects")) {
+            projectRoles.clear()
+            val projects = frame.optJSONArray("projects") ?: return
+            for (i in 0 until projects.length()) {
+                val p = projects.optJSONObject(i) ?: continue
+                val coord = p.optString("coordinatorPaneId").trim()
+                if (coord.isNotEmpty()) projectRoles[coord] = ROLE_LEADER
+                val members = p.optJSONArray("members") ?: continue
+                for (j in 0 until members.length()) {
+                    val memberId = members.optJSONObject(j)?.optString("paneId")?.trim().orEmpty()
+                    if (memberId.isNotEmpty() && projectRoles[memberId] != ROLE_LEADER) {
+                        projectRoles[memberId] = ROLE_WORKER
+                    }
+                }
+            }
+        } else if (kind == "snapshot") {
+            projectRoles.clear()
+        }
+    }
+
+    /** `mode=watch` 의 `projectRole` 필드를 우선 판별하고, 없으면 `projects` 캐시로 프로젝트 워커 여부를 O(1) 확인한다. */
+    private fun isProjectWorker(a: JSONObject, id: String): Boolean {
+        val inlineRole = a.optString("projectRole").trim().lowercase()
+        if (inlineRole == ROLE_WORKER) return true
+        if (inlineRole == ROLE_LEADER) return false
+        return id.isNotBlank() && projectRoles[id] == ROLE_WORKER
     }
 
     /**
@@ -216,6 +264,8 @@ class Announcer(private val targetName: () -> String = { Turn.NAME }) {
         private const val LIST_UP_TO = 3
         private const val TITLE_CHARS = 48
         private const val MAX_OPTIONS_TO_READ = 5
+        private const val ROLE_LEADER = "leader"
+        private const val ROLE_WORKER = "worker"
 
         /** 사람에게 묻는 것이면 그 질문과 선택지(Claude `pending` · AGY `ask` 모두 지원), 도구 실행 허락이면 어떤 도구인지. 명령 줄 자체는 소리로 읽을 글이 아니다. */
         internal fun waitingFor(pending: JSONObject?, ask: JSONObject? = null): String? {

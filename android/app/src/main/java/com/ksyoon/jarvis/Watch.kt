@@ -39,6 +39,7 @@ data class WatchSessionState(
 
 object Watch {
     private const val PREFS = "watch"
+    private const val PREF_SKIP_WORKER_REPORTS = "skipWorkerReports"
     private const val CHANNEL = "watch"
     private const val NOTIFICATION = 2
     const val ACTION_OFF = "com.ksyoon.jarvis.WATCH_OFF"
@@ -58,6 +59,7 @@ object Watch {
     @Volatile private var activeConnection: HttpURLConnection? = null
     @Volatile private var generation = 0
     @Volatile private var running = false
+    @Volatile private var skipWorkerReportsCache: Boolean? = null
     @Volatile private var sessionState = WatchSessionState()
     private val sessionListeners = LinkedHashSet<(WatchSessionState) -> Unit>()
 
@@ -107,6 +109,18 @@ object Watch {
     fun setFollowUpOnQuestion(ctx: Context, on: Boolean) =
         ctx.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean("followUpOnQuestion", on).apply()
 
+    /** 프로젝트 소속 워커 세션의 일반 완료(DONE) 보고를 건너뛰고 반장·단독 세션 보고만 받을지. 기본은 끔. */
+    fun skipWorkerReports(ctx: Context): Boolean = skipWorkerReportsCache ?: ctx.applicationContext
+        .getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        .getBoolean(PREF_SKIP_WORKER_REPORTS, false)
+        .also { skipWorkerReportsCache = it }
+
+    fun setSkipWorkerReports(ctx: Context, on: Boolean) {
+        skipWorkerReportsCache = on
+        ctx.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit().putBoolean(PREF_SKIP_WORKER_REPORTS, on).apply()
+    }
+
     /** 켠다. 연결이 설정돼 있지 않으면 켜지 않고 false. [silent] 는 시험용이다. */
     fun start(ctx: Context, silent: Boolean = false): Boolean {
         val app = ctx.applicationContext
@@ -120,7 +134,7 @@ object Watch {
 
     fun stop(ctx: Context) {
         val app = ctx.applicationContext
-        // 요약(summary)·질문 보고 이어 듣기(followUpOnQuestion) 설정은 보고 모드를 껐다 켜도 유지한다.
+        // 요약(summary)·질문 보고 이어 듣기(followUpOnQuestion)·워커 완료 보고 건너뛰기(skipWorkerReports) 설정은 보고 모드를 껐다 켜도 유지한다.
         app.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().remove("since").remove("silent").apply()
         generation++
         running = false
@@ -151,7 +165,10 @@ object Watch {
         show(app)
         Diagnostics.log(app, "· watch on${if (silent(app)) " (소리 없이)" else ""}")
         thread(name = "jarvis-watch-$mine") {
-            val announcer = Announcer { AgentWorld.targetSession(app) }
+            val announcer = Announcer(
+                targetName = { AgentWorld.targetSession(app) },
+                skipWorkerDone = { skipWorkerReports(app) },
+            )
             val sessionStore = HudSessionStore()
             var drops = 0
             var frames = 0
@@ -223,6 +240,9 @@ object Watch {
                                 val obs = announcer.observe(kind, frame)
                                 if (generation == mine) {
                                     if (obs.invalidatedIds.isNotEmpty()) invalidate(app, obs.invalidatedIds)
+                                    if (obs.skippedWorkerIds.isNotEmpty()) {
+                                        obs.skippedWorkerIds.forEach { Diagnostics.log(app, "· watch $it DONE (워커 보고 건너뜀)") }
+                                    }
                                     if (obs.notices.isNotEmpty()) gather(app, obs.notices)
                                 }
                             }

@@ -19,6 +19,8 @@ class SettingsSummaryTest {
         assertEquals("폰 마이크로 대기", SettingsSummary.bluetooth(false, 0))
         assertEquals("이어폰 마이크로 대기 · 제외 2개", SettingsSummary.bluetooth(true, 2))
         assertEquals("꺼짐", SettingsSummary.watch(false, true, true))
+        assertEquals("켜짐 · 요약 · 이어서 듣기", SettingsSummary.watch(true, true, true, skipWorkerReports = false))
+        assertEquals("켜짐 · 반장·단독만 · 요약 · 이어서 듣기", SettingsSummary.watch(true, true, true, skipWorkerReports = true))
         assertEquals("연결 안 됨", SettingsSummary.link(null, "jarvis"))
     }
 }
